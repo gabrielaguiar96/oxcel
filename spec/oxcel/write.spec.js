@@ -219,6 +219,22 @@ describe('writing', function() {
     }
   });
 
+  it('gives the same style to a date that has the style object of its row', async () => {
+    const build = lib => {
+      const wb = new lib.Workbook();
+      wb.created = wb.modified = new Date(1.6e12);
+      const ws = wb.addWorksheet('a');
+      ws.addRow([1]);
+      const row = ws.addRow([new Date(1.6e12), new Date(1.6e12)]);
+      row.getCell(1).style = row.style;
+      const {style} = ws.addRow([new Date(1.6e12)]).getCell(1);
+      ws.addRow([5, new Date(1.6e12)]).style = style;
+      ws.getCell('B4').style = style;
+      return wb;
+    };
+    await compare(build(ExcelJS), build(Original));
+  });
+
   // JSZip cuts a text into pieces of 16384 characters, and half of an emoji is not UTF-8
   it('keeps each emoji of a long file, which the original does not', async () => {
     const wb = new ExcelJS.Workbook();

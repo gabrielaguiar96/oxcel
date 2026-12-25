@@ -314,3 +314,81 @@ impl Deflate {
         self.out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unpack(packed: &[u8], size: usize) -> Vec<u8> {
+        let mut out = vec![0; size];
+        let n = libdeflater::Decompressor::new()
+            .deflate_decompress(packed, &mut out)
+            .unwrap();
+        assert_eq!(n, size);
+        out
+    }
+
+    /// Each byte is there as often as the last two together: without a limit the longest code has
+    /// as many bits as there are bytes
+    #[test]
+    fn limits_the_length_of_the_codes() {
+        for kinds in 2..=24u8 {
+            let (mut a, mut b) = (1, 1);
+            let mut text = vec![];
+            let mut counts = vec![];
+            for byte in 0..kinds {
+                text.resize(text.len() + a, byte);
+                counts.push(a as u32);
+                (a, b) = (b, a + b);
+            }
+            for max in [7, 15] {
+                if (kinds as usize) < 1 << max {
+                    let mut lengths = vec![0; counts.len()];
+                    code_lengths(&counts, max, &mut lengths);
+                    assert_eq!(*lengths.iter().max().unwrap() as u32, max.min(kinds as u32 - 1));
+                    // the code is complete
+                    let total: u32 = lengths.iter().map(|l| 1 << (max - *l as u32)).sum();
+                    assert_eq!(total, 1 << max);
+                }
+            }
+            // all in one block, so that these are the counts
+            let mut deflate = Deflate::new(0);
+            text.iter().for_each(|byte| deflate.literal(*byte));
+            assert_eq!(unpack(&deflate.finish(true), text.len()), text);
+        }
+    }
+
+    /// The same for the distances, with all the lengths of a match
+    #[test]
+    fn packs_all_lengths_and_distances() {
+        let mut deflate = Deflate::new(0);
+        let mut text = vec![];
+        let mut next = 7u32;
+        for _ in 0..32768 {
+            next = next.wrapping_mul(1103515245).wrapping_add(12345);
+            text.push((next >> 16) as u8);
+            deflate.literal(*text.last().unwrap());
+        }
+        let mut distance = 1;
+        let mut repeat = 1;
+        while distance <= 32768 {
+            for k in 0..repeat {
+                let length = 3 + (text.len() + k) % 256;
+                deflate.matched(length, distance);
+                for _ in 0..length {
+                    text.push(text[text.len() - distance]);
+                }
+                deflate.check();
+            }
+            distance = if distance == 32768 {
+                32769
+            } else {
+                (distance * 5 / 4 + 1).min(32768)
+            };
+            repeat = (repeat * 5 / 4 + 1).min(2000);
+        }
+        deflate.block(false);
+        assert_eq!(unpack(&deflate.finish(true), text.len()), text);
+        assert_eq!(unpack(&Deflate::new(0).finish(true), 0), []);
+    }
+}
