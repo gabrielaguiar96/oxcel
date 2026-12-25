@@ -67,3 +67,6 @@ _SpecRunner.html
 # Ignore xlsx files generated during testing
 *.xlsx
 enpm-lock.yaml
+# Rust
+native/target
+*.node

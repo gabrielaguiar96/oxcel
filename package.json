@@ -1,19 +1,16 @@
 {
-  "name": "exceljs",
-  "version": "4.4.0",
-  "description": "Excel Workbook Manager - Read and Write xlsx and csv Files.",
-  "private": false,
+  "name": "oxcel",
+  "version": "0.0.0",
+  "description": "Drop-in replacement for ExcelJS with a Rust engine and a JavaScript fallback.",
+  "private": true,
   "license": "MIT",
-  "author": {
-    "name": "Guyon Roche",
-    "email": "guyon@live.com"
-  },
+  "author": "Gabriel Aguiar <gabrielaguiar96@gmail.com>",
   "repository": {
     "type": "git",
-    "url": "https://github.com/exceljs/exceljs.git"
+    "url": "https://github.com/gabrielaguiar96/oxcel.git"
   },
   "engines": {
-    "node": ">=8.3.0"
+    "node": ">=18"
   },
   "main": "./excel.js",
   "browser": "./dist/exceljs.min.js",
@@ -24,7 +21,7 @@
     "excel.js",
     "LICENSE",
     "README.md",
-    "README_zh.md",
+    "docs/exceljs.md",
     "index.ts",
     "index.d.ts"
   ],
@@ -49,26 +46,13 @@
     "clean-build": "npm run clean && npm run build",
     "lint": "eslint --format node_modules/eslint-friendly-formatter .",
     "lint:fix": "prettier-eslint --write $(pwd)'/**/*.js'",
-    "lint:staged": "lint-staged",
     "clean": "rm -rf build/ && rm -rf dist",
     "benchmark": "node --expose-gc benchmark",
     "benchmark:debug": "node --expose-gc --inspect-brk --trace-deopt benchmark",
     "build": "grunt build",
     "install-build": "npm install && grunt build",
-    "preversion": "npm run clean && npm run build && npm run test:version",
-    "postversion": "git push --no-verify && git push --tags --no-verify"
-  },
-  "husky": {
-    "hooks": {
-      "pre-commit": "lint-staged"
-    }
-  },
-  "lint-staged": {
-    "*.js": [
-      "prettier-eslint --write",
-      "eslint --format node_modules/eslint-friendly-formatter",
-      "git add"
-    ]
+    "build:native": "node native/build.js",
+    "test:suite": "node spec/oxcel/run.js"
   },
   "keywords": [
     "xlsx",
@@ -136,14 +120,20 @@
     "grunt-contrib-watch": "^1.1.0",
     "grunt-exorcise": "^2.1.1",
     "grunt-terser": "^1.0.0",
-    "husky": "^4.3.0",
-    "lint-staged": "^10.2.13",
     "mocha": "^7.2.0",
     "prettier-eslint": "^11.0.0",
     "prettier-eslint-cli": "^5.0.0",
     "regenerator-runtime": "^0.13.7",
     "sax": "^1.2.4",
     "ts-node": "^8.10.2",
-    "typescript": "^3.9.7"
-  }
+    "typescript": "^3.9.7",
+    "exceljs-original": "github:exceljs/exceljs#5bed18b45e824f409b08456b59b87430ded023ab"
+  },
+  "contributors": [
+    {
+      "name": "Guyon Roche",
+      "email": "guyon@live.com"
+    },
+    "ExcelJS contributors"
+  ]
 }
