@@ -14,7 +14,7 @@ pub enum Fail {
     Refused(String),
     /// an error for the user
     Error(String),
-    /// the files in the zip have this many bytes
+    /// what comes out of the zip has this many bytes more than the zip
     TooBig(usize),
 }
 

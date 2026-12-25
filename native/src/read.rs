@@ -782,7 +782,11 @@ fn is_used(name: &str) -> bool {
 
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
     let entries = crate::zip::list(bytes)?;
-    let total = entries.iter().map(|entry| entry.size).sum();
+    let total = entries
+        .iter()
+        .map(|entry| entry.size)
+        .sum::<usize>()
+        .saturating_sub(bytes.len());
     if total > limits.max_total || entries.iter().any(|entry| entry.size > limits.max_file) {
         return Err(Fail::TooBig(total));
     }

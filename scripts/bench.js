@@ -6,6 +6,7 @@ const {execFileSync} = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const {performance} = require('perf_hooks');
 
 const COLS = 20;
 
@@ -17,6 +18,7 @@ const rowOf = i => {
   return row;
 };
 
+/* eslint-disable import/no-dynamic-require */
 const adapters = {
   exceljs: () => require('exceljs-original'),
   js: () => require('../lib/exceljs.nodejs'),
@@ -93,11 +95,8 @@ const measure = async (name, work, rows, laps, file) => {
 const main = async () => {
   const [rows = 20000, laps = 7, names = 'exceljs,js,rust'] = process.argv.slice(2);
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-bench-')), 'a.xlsx');
-  const {Workbook} = adapters.exceljs();
-  const wb = new Workbook();
-  const ws = wb.addWorksheet('Relatório');
-  for (let i = 0; i < rows; i++) ws.addRow(rowOf(i));
-  await wb.xlsx.writeFile(file);
+  // not here: the peak of this process would count for the next ones
+  execFileSync(process.execPath, [__filename, '--make', rows, file].map(String));
   console.log(`${rows} rows x ${COLS}, ${laps} laps, ${process.version || ''}, ${os.availableParallelism ? os.availableParallelism() : os.cpus().length} CPUs`);
   console.log('             first     ms    cpu  blocked  peak MB   KB or cells');
   for (const work of ['write', 'read']) {
@@ -118,6 +117,11 @@ const main = async () => {
 if (process.argv[2] === '--one') {
   const [name, work, rows, laps, file] = process.argv.slice(3);
   measure(name, work, +rows, +laps, file).then(result => console.log(JSON.stringify(result)));
+} else if (process.argv[2] === '--make') {
+  const [rows, file] = process.argv.slice(3);
+  viaExcelJS(adapters.exceljs())
+    .write(+rows)
+    .then(bytes => fs.writeFileSync(file, bytes));
 } else {
   main();
 }

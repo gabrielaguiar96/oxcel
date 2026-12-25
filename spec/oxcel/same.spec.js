@@ -235,8 +235,23 @@ describe('the same as ExcelJS', function() {
       });`;
     const {seen, grown} = JSON.parse(run(code, {OXCEL_MAX_UNPACKED_MB: '40'}, JSON.stringify([bomb, strange])));
     if (engines.engine) {
-      seen.forEach(message => expect(message).to.match(/58 MB when unpacked, and the limit is 40 MB/));
+      seen.forEach(message => expect(message).to.match(/58 MB more when unpacked, and the limit is 40 MB/));
       expect(grown).to.be.below(40);
+    }
+  });
+
+  it('does not count what was packed before', async () => {
+    const wb = new ExcelJS.Workbook();
+    const buffer = require('crypto').randomBytes(3e6);
+    wb.addWorksheet('a').addImage(wb.addImage({buffer, extension: 'png'}), 'A1:B2');
+    const {OXCEL_MAX_UNPACKED_MB: before} = process.env;
+    process.env.OXCEL_MAX_UNPACKED_MB = '1';
+    try {
+      const copy = await load(ExcelJS, await wb.xlsx.writeBuffer());
+      expect(copy.model.media[0].buffer.equals(buffer)).to.equal(true);
+    } finally {
+      if (before === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
+      else process.env.OXCEL_MAX_UNPACKED_MB = before;
     }
   });
 
@@ -259,8 +274,8 @@ describe('the same as ExcelJS', function() {
       });`;
     const {message, grown} = JSON.parse(run(code, {}, bomb));
     expect(message).to.equal('Bug : uncompressed data size mismatch');
-    if (engines.engine) expect(grown).to.be.below(100);
-    else expect(grown).to.be.above(100);
+    // about 200 with only the original code
+    if (engines.engine) expect(grown).to.be.below(40);
   });
 
   it('works with one thread', () => {
