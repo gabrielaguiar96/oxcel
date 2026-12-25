@@ -52,7 +52,7 @@
     "build": "grunt build",
     "install-build": "npm install && grunt build",
     "build:native": "node native/build.js",
-    "test:suite": "node spec/oxcel/run.js"
+    "test:suite": "node scripts/test.js"
   },
   "keywords": [
     "xlsx",
