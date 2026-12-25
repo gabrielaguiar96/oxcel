@@ -29,11 +29,8 @@ pub struct Mark {
 struct Column {
     number: usize,
     end: usize,
-    /// by the last character: the last value that ended so
-    endings: [usize; 16],
-    /// by the two last characters
-    values: [usize; 16],
 }
+
 
 pub struct Packer {
     /// The end of the XML. The caller adds to it
@@ -46,6 +43,11 @@ pub struct Packer {
     deflate: Deflate,
     row: usize,
     columns: Vec<Column>,
+    /// By the last character of a value and the column of the next cell: where that character is.
+    /// The match goes on up to the name of that column
+    one: Vec<usize>,
+    /// by the two last characters
+    two: Vec<usize>,
     /// by the first bytes: where they were
     seen: Vec<usize>,
 }
@@ -79,6 +81,8 @@ impl Packer {
             deflate: Deflate::new(expected),
             row: 0,
             columns: vec![Column::default(); columns + 1],
+            one: vec![0; (columns * 16).next_power_of_two().clamp(1 << 8, 1 << 15)],
+            two: vec![0; (columns * 256).next_power_of_two().clamp(1 << 12, 1 << 15)],
             seen: vec![0; 1 << 12],
         }
     }
@@ -111,7 +115,7 @@ impl Packer {
     }
 
     /// Packs up to `stop`, or a bit more, and knows nothing about it
-    fn search(&mut self, stop: usize) {
+    fn search(&mut self, stop: usize, least: usize) {
         while self.at < stop {
             let i = self.at - self.base;
             let Some(four) = self.xml.get(i..i + 4) else {
@@ -122,7 +126,7 @@ impl Packer {
             let slot = (four.wrapping_mul(0x9E37_79B1) >> 20) as usize;
             let from = std::mem::replace(&mut self.seen[slot], self.at);
             let length = self.length(from);
-            if length >= 4 {
+            if length >= least {
                 self.matched(length, from);
             } else {
                 self.literal();
@@ -140,7 +144,7 @@ impl Packer {
                 self.matched(length, from);
                 from += length;
             } else if from == 0 || stop - self.at > 24 {
-                return self.search(stop);
+                return self.search(stop, 4);
             } else {
                 self.literal();
                 from += 1;
@@ -150,7 +154,7 @@ impl Packer {
 
     /// Packs all that is in `xml`
     pub fn text(&mut self) {
-        self.search(self.base + self.xml.len());
+        self.search(self.base + self.xml.len(), 4);
     }
 
     /// Packs a row that starts at `start` in `xml` and goes to its end. What comes after the last
@@ -175,13 +179,13 @@ impl Packer {
         for (i, mark) in marks.iter().enumerate() {
             let next = marks.get(i + 1).map_or(stop, |mark| base + mark.number);
             if mark.end == 0 {
-                self.search(next);
+                self.search(next, 4);
                 left_end = 0;
                 continue;
             }
             let (number, more) = (base + mark.number, base + mark.more);
             let (value, end) = (base + mark.value, base + mark.end);
-            let mut column = std::mem::take(&mut self.columns[mark.col as usize]);
+            let column = self.columns[mark.col as usize].clone();
 
             let eight: [u8; 8] = std::array::from_fn(|i| *self.xml.get(mark.more + i).unwrap_or(&0));
             let kind = (u64::from_le_bytes(eight).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize;
@@ -212,12 +216,8 @@ impl Packer {
             left = number;
 
             if end > value {
-                let last = self.byte(end - 1);
-                let ending = last as usize & 15;
-                let hash = (last as usize + self.byte(end - 2) as usize * 7) & 15;
-                self.value(value, end, left_end, column.values[hash], column.endings[ending]);
-                column.values[hash] = value;
-                column.endings[ending] = end - 1;
+                let next_col = marks.get(i + 1).map_or(0, |mark| mark.col as usize);
+                self.value(value, end, left_end, next_col);
                 left_end = end;
             } else {
                 left_end = 0;
@@ -232,9 +232,7 @@ impl Packer {
                 let from = if column.end > 0 { column.end + self.at - end } else { 0 };
                 self.follow(next, from);
             }
-            column.end = end;
-            column.number = number;
-            self.columns[mark.col as usize] = column;
+            self.columns[mark.col as usize] = Column { number, end };
         }
         self.deflate.check();
         if self.xml.len() > FULL {
@@ -242,45 +240,57 @@ impl Packer {
         }
     }
 
+    /// how many of the last characters of the value are the same as before `other`, a place
+    #[inline(always)]
+    fn same_end(&self, end: usize, other: usize) -> usize {
+        if other <= self.base || other >= end || end - other > FAR {
+            return 0;
+        }
+        let most = (end - self.at).min(other - self.base);
+        let mut n = 0;
+        while n < most && self.byte(end - 1 - n) == self.byte(other - 1 - n) {
+            n += 1;
+        }
+        n
+    }
+
     /// Packs a value. A match goes on after it, up to the name of the next column
     #[inline(always)]
-    fn value(&mut self, value: usize, end: usize, left_end: usize, same: usize, ending: usize) {
+    fn value(&mut self, value: usize, end: usize, left_end: usize, next_col: usize) {
+        let last = self.byte(end - 1) as usize;
+        let one = (last ^ next_col * 16) & (self.one.len() - 1);
+        // before a value of one character is a `>`
+        let two = (last * 16 ^ self.byte(end - 2) as usize ^ next_col * 256) & (self.two.len() - 1);
+        let same_one = std::mem::replace(&mut self.one[one], end);
+        let same_two = std::mem::replace(&mut self.two[two], end);
         if self.at >= end {
             return;
         }
-        // the same value in this column
-        if self.at == value && end - value >= 2 {
-            let length = self.length(same);
-            if length > end - value {
-                return self.matched(length, same);
+        // digits as in 1/3 or in a time may be there again, but not at the same place.
+        // A digit takes less than 4 bits, so a short match is no gain
+        if end - value > 9 {
+            self.search(end - 1, 7);
+            if self.at >= end {
+                return;
             }
         }
-        // the same end as the cell on the left, as in 1.50 and 2.50
-        if left_end > 0 {
-            let mut n = 0;
-            while n < end - self.at && self.byte(end - 1 - n) == self.byte(left_end - 1 - n) {
-                n += 1;
-            }
-            if n >= 2 {
-                while self.at < end - n {
-                    self.literal();
-                }
-                let from = left_end - n;
-                let length = self.length(from);
-                if length >= 4 {
-                    return self.matched(length, from);
+        // the cell on the left often ends in the same way, as in 1.50 and 2.50
+        let (mut n, mut from) = (self.same_end(end, left_end), left_end);
+        for other in [same_two, same_one] {
+            if n < 2 {
+                let same = self.same_end(end, other);
+                if same > n {
+                    (n, from) = (same, other);
                 }
             }
         }
-        while self.at < end - 1 {
+        while self.at < end - n {
             self.literal();
         }
-        if self.at < end {
-            let length = self.length(ending);
+        if n > 0 {
+            let length = self.length(from - n);
             if length >= 4 {
-                self.matched(length, ending);
-            } else {
-                self.literal();
+                self.matched(length, from - n);
             }
         }
     }
