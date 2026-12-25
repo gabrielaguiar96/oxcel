@@ -22,6 +22,7 @@ pub struct Mark {
     pub value: usize,
     /// what comes after the value. 0 if the cell is not like this: nothing is known about it then
     pub end: usize,
+    pub is_text: bool,
 }
 
 /// Places in the XML, counted from its start. 0 is no place
@@ -230,7 +231,12 @@ impl Packer {
 
             if end > value {
                 let next_col = marks.get(i + 1).map_or(0, |mark| mark.col as usize);
-                self.value(value, end, left_end, next_col);
+                if mark.is_text {
+                    let same = self.same_start(value);
+                    self.text_value(value, end, same, left_end);
+                } else {
+                    self.value(value, end, left_end, next_col);
+                }
                 left_end = end;
             } else {
                 left_end = 0;
@@ -312,16 +318,51 @@ impl Packer {
         }
     }
 
+    /// Where the last text is that starts like the one at `start`, or 0
+    #[inline(always)]
+    fn same_start(&mut self, start: usize) -> usize {
+        let at = start - self.base;
+        let first: [u8; 8] = std::array::from_fn(|i| *self.xml.get(at + i).unwrap_or(&0));
+        let hash = (u64::from_le_bytes(first) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        std::mem::replace(&mut self.starts[(hash >> 52) as usize], start)
+    }
+
+    /// Packs a text. `same` is where one starts like it, and `other` is the end of the one before
+    #[inline(always)]
+    fn text_value(&mut self, start: usize, end: usize, same: usize, other: usize) {
+        if self.at < end && same > 0 {
+            let from = same + self.at - start;
+            let length = self.length(from);
+            if length >= 4 {
+                self.matched(length, from);
+            }
+        }
+        if self.at < end {
+            // the text before this one often ends in the same way
+            let n = self.same_end(end, other);
+            if end - n - self.at > 3 {
+                self.search(end - n, 4);
+            }
+            while self.at < end - n {
+                self.literal();
+            }
+            if self.at < end {
+                let from = other + self.at - end;
+                let length = self.length(from);
+                if length >= 4 {
+                    self.matched(length, from);
+                }
+            }
+        }
+    }
+
     /// Packs shared strings. Each one is from `start` to `end` in `xml`. What comes after the last
     /// one waits for more
     pub fn strings(&mut self, places: &[(usize, usize)]) {
         let base = self.base;
         for (start, end) in places {
-            let first: [u8; 8] = std::array::from_fn(|i| *self.xml.get(start + i).unwrap_or(&0));
-            let hash = (u64::from_le_bytes(first) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let (start, end) = (base + start, base + end);
-            // the last string that starts like this
-            let same = std::mem::replace(&mut self.starts[(hash >> 52) as usize], start);
+            let same = self.same_start(start);
             let [before, left_end] = self.ends;
             self.ends = [left_end, end];
             if self.at < start {
@@ -332,30 +373,7 @@ impl Packer {
                 };
                 self.follow(start, from);
             }
-            if self.at < end && same > 0 {
-                let from = same + self.at - start;
-                let length = self.length(from);
-                if length >= 4 {
-                    self.matched(length, from);
-                }
-            }
-            if self.at < end {
-                // the string before this one often ends in the same way
-                let n = self.same_end(end, left_end);
-                if end - n - self.at > 3 {
-                    self.search(end - n, 4);
-                }
-                while self.at < end - n {
-                    self.literal();
-                }
-                if self.at < end {
-                    let from = left_end + self.at - end;
-                    let length = self.length(from);
-                    if length >= 4 {
-                        self.matched(length, from);
-                    }
-                }
-            }
+            self.text_value(start, end, same, left_end);
             self.deflate.check();
         }
         if self.xml.len() > FULL {

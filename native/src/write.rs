@@ -142,7 +142,7 @@ impl Short {
 struct Common<'a> {
     /// `<c r="A` for each column
     opens: Vec<Short>,
-    /// `" s="1" t="s"><v>` for each style and each of the first four kinds
+    /// `" s="1" t="s"><v>` for each style and each of the first four kinds, and then for texts
     tags: Vec<Short>,
     /// the final indexes of the shared strings
     ids: Option<&'a [u32]>,
@@ -155,21 +155,47 @@ struct Cursor {
     formula: usize,
 }
 
-impl Sheet<'_> {
-    /// `Packer` is for the level that nobody asks for, and for cells that it knows
-    fn is_plain(&self, level: u32) -> bool {
-        let others = self.types.iter().filter(|kind| **kind >= XML).count();
-        level == DEFAULT_LEVEL && others <= self.types.len() / 16
+/// How to compress a file, or a part of it
+#[derive(Clone, Copy)]
+pub struct Packing {
+    pub level: u32,
+    /// The fastest level: `Packer` is better for that
+    pub quick: bool,
+    /// if nothing comes after this
+    pub is_last: bool,
+}
+
+impl Packing {
+    fn whole(level: u32) -> Self {
+        Packing {
+            level,
+            quick: level == 1,
+            is_last: true,
+        }
     }
 
-    fn pack(&self, level: u32, ids: Option<&[u32]>) -> Vec<Piece> {
+    fn pack(&self, bytes: Vec<u8>, first: bool, last: bool) -> Piece {
+        let level = if self.quick { 1 } else { self.level };
+        zip::pack(bytes, level, first, last && self.is_last)
+    }
+}
+
+const TAGS: [&str; 5] = ["/>", "><v>", " t=\"s\"><v>", " t=\"b\"><v>", " t=\"str\"><v>"];
+
+impl Sheet<'_> {
+    /// `Packer` is for the level that nobody asks for, and for cells that it knows
+    fn is_plain(&self, packing: Packing) -> bool {
+        let others = self
+            .types
+            .iter()
+            .filter(|kind| **kind >= XML && **kind != RESULT)
+            .count();
+        packing.quick || (packing.level == DEFAULT_LEVEL && others <= self.types.len() / 16)
+    }
+
+    fn pack(&self, packing: Packing, ids: Option<&[u32]>) -> Vec<Piece> {
         if self.rows.is_empty() {
-            return vec![zip::pack(
-                format!("{}<sheetData/>{}", self.head, self.tail).into_bytes(),
-                level,
-                true,
-                true,
-            )];
+            return vec![packing.pack([self.head, self.tail].concat().into_bytes(), true, true)];
         }
         let max_col = self.cols.iter().max().copied().unwrap_or(0);
         let max_style = self.styles.iter().max().copied().unwrap_or(0);
@@ -178,7 +204,7 @@ impl Sheet<'_> {
                 .map(|col| Short::new(&[b"<c r=\"", &letters(col)[..]].concat()))
                 .collect(),
             tags: (0..=max_style)
-                .flat_map(|style| ["/>", "><v>", " t=\"s\"><v>", " t=\"b\"><v>"].map(|end| (style, end)))
+                .flat_map(|style| TAGS.map(|end| (style, end)))
                 .map(|(style, end)| match style {
                     0 => Short::new(format!("\"{end}").as_bytes()),
                     _ => Short::new(format!("\" s=\"{style}\"{end}").as_bytes()),
@@ -186,7 +212,7 @@ impl Sheet<'_> {
                 .collect(),
             ids,
         };
-        let plain = self.is_plain(level);
+        let plain = self.is_plain(packing);
         // `Packer` does not need the whole XML in memory
         let ranges = ranges(self.rows.len(), 512, if plain { 0 } else { self.cols.len() });
         // which formula is the first one of each range
@@ -224,12 +250,10 @@ impl Sheet<'_> {
                 let head = |out: &mut Vec<u8>| {
                     if k == 0 {
                         out.extend_from_slice(self.head.as_bytes());
-                        out.extend_from_slice(b"<sheetData>");
                     }
                 };
                 let tail = |out: &mut Vec<u8>| {
                     if k == last {
-                        out.extend_from_slice(b"</sheetData>");
                         out.extend_from_slice(self.tail.as_bytes());
                     }
                 };
@@ -246,7 +270,7 @@ impl Sheet<'_> {
                     }
                     tail(&mut packer.xml);
                     packer.text();
-                    return packer.finish(k == last);
+                    return packer.finish(k == last && packing.is_last);
                 }
                 let mut out = Vec::with_capacity(cells * 40 + range.len() * 64 + 1024);
                 head(&mut out);
@@ -254,7 +278,7 @@ impl Sheet<'_> {
                     self.render::<false>(&mut out, r, &mut cursor, &common, &mut vec![]);
                 }
                 tail(&mut out);
-                zip::pack(out, level, k == 0, k == last)
+                packing.pack(out, k == 0, k == last)
             })
             .collect()
     }
@@ -308,6 +332,7 @@ impl Sheet<'_> {
                 more: 0,
                 value: 0,
                 end: 0,
+                is_text: kind == RESULT,
             };
             if kind == XML {
                 out.extend_from_slice(self.xml[value as usize].as_bytes());
@@ -320,11 +345,13 @@ impl Sheet<'_> {
             mark.number = out.len();
             number.put(out);
             mark.more = out.len();
-            if kind < XML {
-                common.tags[self.styles[i] as usize * 4 + kind as usize].put(out);
+            if kind < XML || kind == RESULT {
+                let tag = if kind == RESULT { 4 } else { kind as usize };
+                common.tags[self.styles[i] as usize * TAGS.len() + tag].put(out);
                 mark.value = out.len();
                 match (kind, common.ids) {
                     (EMPTY, _) => {}
+                    (RESULT, _) => escape(out, self.strings[value as usize]),
                     (SHARED, Some(ids)) => put_integer(out, ids[value as usize]),
                     _ => put_number(out, value),
                 }
@@ -406,11 +433,11 @@ impl Strings<'_> {
             .collect()
     }
 
-    fn pack(&self, level: u32) -> Vec<Piece> {
+    fn pack(&self, packing: Packing) -> Vec<Piece> {
         let ranges = ranges(self.list.len(), 1024, self.list.len());
         // `Packer` is for the level that nobody asks for. In long texts a real search finds more
         let size: usize = self.list.iter().map(|text| text.len()).sum();
-        let is_short = level == DEFAULT_LEVEL && size <= self.list.len() * 48;
+        let is_short = (packing.quick || packing.level == DEFAULT_LEVEL) && size <= self.list.len() * 48;
         let last = ranges.len() - 1;
         ranges
             .into_par_iter()
@@ -459,13 +486,30 @@ impl Strings<'_> {
                     Some(mut packer) => {
                         packer.strings(&places);
                         packer.text();
-                        packer.finish(k == last)
+                        packer.finish(k == last && packing.is_last)
                     }
-                    None => zip::pack(plain, level, k == 0, k == last),
+                    None => packing.pack(plain, k == 0, k == last),
                 }
             })
             .collect()
     }
+}
+
+/// A part of a file: `Data` that `packing` says how to compress
+pub fn piece(data: Data, packing: Packing) -> Piece {
+    let mut pieces = match data {
+        Data::Bytes(bytes) => vec![packing.pack(bytes.to_vec(), true, true)],
+        Data::Sheet(sheet) => sheet.pack(packing, None),
+        Data::Strings(strings) => strings.pack(packing),
+    }
+    .into_iter();
+    let mut all = pieces.next().expect("a piece");
+    for piece in pieces {
+        all.crc.combine(&piece.crc);
+        all.size += piece.size;
+        all.data.extend(piece.data);
+    }
+    all
 }
 
 pub fn write(mut parts: Vec<(String, Data)>, level: u32) -> Result<Vec<u8>> {
@@ -478,8 +522,8 @@ pub fn write(mut parts: Vec<(String, Data)>, level: u32) -> Result<Vec<u8>> {
         .map(|(name, data)| {
             let pieces = match data {
                 Data::Bytes(bytes) => vec![zip::pack(bytes.to_vec(), level, true, true)],
-                Data::Sheet(sheet) => sheet.pack(level, ids.as_deref()),
-                Data::Strings(strings) => strings.pack(level),
+                Data::Sheet(sheet) => sheet.pack(Packing::whole(level), ids.as_deref()),
+                Data::Strings(strings) => strings.pack(Packing::whole(level)),
             };
             (name, pieces)
         })

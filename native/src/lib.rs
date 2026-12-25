@@ -12,6 +12,7 @@ use napi::bindgen_prelude::*;
 use napi::{Env, Task};
 use napi_derive::napi;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 /// lib/engine/native.js looks for these
@@ -373,4 +374,79 @@ impl Task for WriteTask {
 #[napi]
 pub fn write(parts: Vec<WritePart>, level: u32) -> AsyncTask<WriteTask> {
     AsyncTask::new(WriteTask { parts, level })
+}
+
+#[napi(object)]
+pub struct Packing {
+    pub level: u32,
+    pub is_last: bool,
+}
+
+/// A part of a file in a zip
+#[napi(object)]
+pub struct Piece {
+    pub data: Buffer,
+    pub crc: u32,
+    pub size: f64,
+}
+
+pub struct PieceTask {
+    part: WritePart,
+    packing: Packing,
+}
+
+/// how many tasks wait for a thread or are in one
+static WAITING: AtomicU32 = AtomicU32::new(0);
+
+impl PieceTask {
+    fn work(&self) -> Result<zip::Piece> {
+        let packing = write::Packing {
+            level: self.packing.level,
+            quick: self.packing.level == 1,
+            is_last: self.packing.is_last,
+        };
+        guard(|| Ok(write::piece(self.part.data(), packing)))
+    }
+}
+
+impl From<zip::Piece> for Piece {
+    fn from(piece: zip::Piece) -> Self {
+        Piece {
+            data: piece.data.into(),
+            crc: piece.crc.finalize(),
+            size: piece.size as f64,
+        }
+    }
+}
+
+impl Task for PieceTask {
+    type Output = zip::Piece;
+    type JsValue = Piece;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let piece = self.work();
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+        piece
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into())
+    }
+}
+
+#[napi]
+pub fn waiting() -> u32 {
+    WAITING.load(Ordering::Relaxed)
+}
+
+#[napi]
+pub fn piece(part: WritePart, packing: Packing) -> AsyncTask<PieceTask> {
+    WAITING.fetch_add(1, Ordering::Relaxed);
+    AsyncTask::new(PieceTask { part, packing })
+}
+
+/// The same, but JavaScript waits for it
+#[napi]
+pub fn piece_sync(part: WritePart, packing: Packing) -> Result<Piece> {
+    PieceTask { part, packing }.work().map(Piece::from)
 }

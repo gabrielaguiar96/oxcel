@@ -144,4 +144,4 @@ const apply = (lib, list, look) => {
   return {steps: edit(workbook, ws, list, look), workbook};
 };
 
-module.exports = {operations, apply, edit, snapshot};
+module.exports = {random, operations, apply, edit, snapshot};
