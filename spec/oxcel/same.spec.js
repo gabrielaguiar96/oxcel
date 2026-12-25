@@ -211,8 +211,9 @@ describe('the same as ExcelJS', function() {
   });
 
   // in another process: the limit is for the whole process
-  const run = (code, env) =>
+  const run = (code, env, input = '') =>
     execFileSync(process.execPath, ['-e', code], {
+      input,
       cwd: ROOT,
       env: {...process.env, ...env},
       encoding: 'utf8',
@@ -229,10 +230,10 @@ describe('the same as ExcelJS', function() {
       const {Workbook} = require('./lib/exceljs.nodejs');
       const before = process.memoryUsage().rss;
       const read = text => new Workbook().xlsx.load(text, {base64: true}).then(() => 'read', error => error.message);
-      Promise.all(${JSON.stringify([bomb, strange])}.map(read)).then(seen => {
+      Promise.all(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(read)).then(seen => {
         console.log(JSON.stringify({seen, grown: (process.memoryUsage().rss - before) / 1e6}));
       });`;
-    const {seen, grown} = JSON.parse(run(code, {OXCEL_MAX_UNPACKED_MB: '40'}));
+    const {seen, grown} = JSON.parse(run(code, {OXCEL_MAX_UNPACKED_MB: '40'}, JSON.stringify([bomb, strange])));
     if (engines.engine) {
       seen.forEach(message => expect(message).to.match(/58 MB when unpacked, and the limit is 40 MB/));
       expect(grown).to.be.below(40);
@@ -253,10 +254,10 @@ describe('the same as ExcelJS', function() {
       // KB, but bytes in Node 18 on a Mac
       const peak = () => process.resourceUsage().maxRSS / (process.resourceUsage().maxRSS > 1e7 ? 1e6 : 1e3);
       const before = peak();
-      new Workbook().xlsx.load('${bomb.toString('base64')}', {base64: true}).then(() => 'read', error => error.message).then(message => {
+      new Workbook().xlsx.load(require('fs').readFileSync(0)).then(() => 'read', error => error.message).then(message => {
         console.log(JSON.stringify({message, grown: peak() - before}));
       });`;
-    const {message, grown} = JSON.parse(run(code));
+    const {message, grown} = JSON.parse(run(code, {}, bomb));
     expect(message).to.equal('Bug : uncompressed data size mismatch');
     if (engines.engine) expect(grown).to.be.below(100);
     else expect(grown).to.be.above(100);
