@@ -1,6 +1,8 @@
 //! The Rust engine of oxcel. lib/engine/native.js is the other side of this file.
 //! All the work is in tasks, outside of the thread that runs JavaScript.
+mod deflate;
 mod kinds;
+mod pack;
 mod read;
 mod write;
 mod zip;

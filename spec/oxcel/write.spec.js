@@ -108,6 +108,58 @@ describe('writing', function() {
       return wb;
     })));
 
+  // the compressor of the sheets works with what it knows about their cells
+  it('gives the same parts for many kinds of tables', async () => {
+    const random = seed => () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const KINDS = [
+      r => Math.floor(r() * 10),
+      r => Math.floor(r() * 1e5) / 100,
+      r => r() * 10 ** Math.floor(r() * 40 - 20),
+      (r, n) => n,
+      (r, n) => 1e6 + (n % 7),
+      () => 0,
+      r => r() > 0.5,
+      r => `texto ${Math.floor(r() * 50)}`,
+      (r, n) => `só ${n}`,
+      r => new Date(1.6e12 + Math.floor(r() * 1e11)),
+      () => null,
+      r => (r() > 0.2 ? undefined : 5),
+      r => ({formula: `A${Math.floor(r() * 99)}`, result: r()}),
+      () => ({error: '#N/A'}),
+    ];
+    const FORMATS = ['0.00', 'dd/mm/yyyy', '#,##0'];
+    const build = (lib, seed, nRows, nCols, plain) => {
+      const r = random(seed);
+      const wb = new lib.Workbook();
+      const ws = wb.addWorksheet('tabela');
+      const kinds = Array.from({length: nCols}, () => KINDS[Math.floor(r() * (plain ? 10 : KINDS.length))]);
+      const formats = kinds.map(() => (r() > 0.6 ? FORMATS[Math.floor(r() * 3)] : undefined));
+      const mixed = r() > 0.7;
+      for (let n = 1; n <= nRows; n++) {
+        const row = ws.addRow(kinds.map(kind => (mixed && r() > 0.9 ? KINDS[Math.floor(r() * 10)] : kind)(r, n)));
+        formats.forEach((format, i) => {
+          if (format && r() > 0.1) row.getCell(i + 1).numFmt = format;
+        });
+        if (r() > 0.97) row.height = 20;
+        if (r() > 0.97) ws.addRow([]);
+      }
+      return wb;
+    };
+    const sizes = [[1, 1], [2, 1], [3, 2], [400, 3], [60, 20], [3000, 2], [1500, 12], [40, 700], [3, 9000], [700, 30]];
+    for (let seed = 1; seed <= 40; seed++) {
+      const args = [seed, ...sizes[seed % sizes.length], seed % 4 > 0];
+      try {
+        await compare(build(ExcelJS, ...args), build(Original, ...args));
+      } catch (e) {
+        e.message = `${args}: ${e.message}`;
+        throw e;
+      }
+    }
+  });
+
   it('gives the same parts after random operations', async () => {
     for (let seed = 1000; seed < 1150; seed++) {
       const [actual, expected] = [ExcelJS, Original].map(

@@ -145,9 +145,9 @@ impl Entry<'_> {
 
 /// Part of the content of a file, compressed on its own
 pub struct Piece {
-    data: Vec<u8>,
-    crc: crc32fast::Hasher,
-    size: usize,
+    pub data: Vec<u8>,
+    pub crc: crc32fast::Hasher,
+    pub size: usize,
 }
 
 /// Level 0 stores. The pieces of a file go one after the other, so all but the last end with a

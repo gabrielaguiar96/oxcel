@@ -1,5 +1,6 @@
 //! Packed sheets to xlsx. The XML is the same, byte for byte, as the XML that ExcelJS writes.
 use crate::kinds::*;
+use crate::pack::{Mark, Packer};
 use crate::zip::{self, Piece};
 use crate::WriteRowAttributes;
 use rayon::prelude::*;
@@ -33,8 +34,17 @@ pub enum Data<'a> {
     Strings(Strings<'a>),
 }
 
+/// may be more than a copy
+fn is_special(byte: u8) -> bool {
+    byte < 32 || matches!(byte, b'"' | b'&' | b'\'' | b'<' | b'>' | 127)
+}
+
 fn escape(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
+    // no early end, so the compiler can look at many bytes at a time
+    if !bytes.iter().fold(false, |found, byte| found | is_special(*byte)) {
+        return out.extend_from_slice(bytes);
+    }
     let mut last = 0;
     for (i, byte) in bytes.iter().enumerate() {
         let new: &[u8] = match byte {
@@ -80,6 +90,9 @@ fn letters(mut col: u32) -> Vec<u8> {
     out
 }
 
+/// The level of ExcelJS if the user gives none
+const DEFAULT_LEVEL: u32 = 6;
+
 /// What one piece may have if there is only one thread: about 32 MB of XML
 const MAX_CELLS: usize = 800_000;
 
@@ -96,7 +109,20 @@ fn ranges(count: usize, min: usize, cells: usize) -> Vec<std::ops::Range<usize>>
         .collect()
 }
 
+/// Where the next row starts in the lists of the sheet
+struct Cursor {
+    attribute: usize,
+    cell: usize,
+    formula: usize,
+}
+
 impl Sheet<'_> {
+    /// `Packer` is for the level that nobody asks for, and for cells that it knows
+    fn is_plain(&self, level: u32) -> bool {
+        let others = self.types.iter().filter(|kind| **kind >= XML).count();
+        level == DEFAULT_LEVEL && others <= self.types.len() / 16
+    }
+
     fn pack(&self, level: u32) -> Vec<Piece> {
         if self.rows.is_empty() {
             return vec![zip::pack(
@@ -110,11 +136,13 @@ impl Sheet<'_> {
         let opens: Vec<Vec<u8>> = (0..=max_col)
             .map(|col| [b"<c r=\"", &letters(col)[..]].concat())
             .collect();
+        let plain = self.is_plain(level);
+        // `Packer` does not need the whole XML in memory
+        let ranges = ranges(self.rows.len(), 512, if plain { 0 } else { self.cols.len() });
         // which formula is the first one of each range
-        let ranges = ranges(self.rows.len(), 512, self.cols.len());
         let mut formula = 0;
         let mut cell = 0;
-        let starts: Vec<usize> = ranges
+        let starts: Vec<Cursor> = ranges
             .iter()
             .map(|range| {
                 let first = if range.start == 0 {
@@ -127,122 +155,178 @@ impl Sheet<'_> {
                     .filter(|kind| **kind & FORMULA != 0)
                     .count();
                 cell = first;
-                formula
+                Cursor {
+                    attribute: self.attributes.partition_point(|a| (a.row as usize) < range.start),
+                    cell,
+                    formula,
+                }
             })
             .collect();
         let last = ranges.len() - 1;
         ranges
             .into_par_iter()
+            .zip(starts)
             .enumerate()
-            .map(|(k, range)| {
-                let mut out = Vec::with_capacity(range.len() * 512);
-                if k == 0 {
-                    out.extend_from_slice(self.head.as_bytes());
-                    out.extend_from_slice(b"<sheetData>");
+            .map(|(k, (range, mut cursor))| {
+                let cells = self.ends[range.end - 1] as usize - cursor.cell;
+                let head = |out: &mut Vec<u8>| {
+                    if k == 0 {
+                        out.extend_from_slice(self.head.as_bytes());
+                        out.extend_from_slice(b"<sheetData>");
+                    }
+                };
+                let tail = |out: &mut Vec<u8>| {
+                    if k == last {
+                        out.extend_from_slice(b"</sheetData>");
+                        out.extend_from_slice(self.tail.as_bytes());
+                    }
+                };
+                if plain {
+                    let mut packer = Packer::new(cells * 5 + range.len() * 8 + 1024, max_col as usize);
+                    head(&mut packer.xml);
+                    packer.text();
+                    let mut marks = vec![];
+                    for r in range {
+                        let start = packer.xml.len();
+                        marks.clear();
+                        self.render::<true>(&mut packer.xml, r, &mut cursor, &opens, &mut marks);
+                        packer.row(start, &marks);
+                    }
+                    tail(&mut packer.xml);
+                    packer.text();
+                    return packer.finish(k == last);
                 }
-                self.render(&mut out, range, starts[k], &opens);
-                if k == last {
-                    out.extend_from_slice(b"</sheetData>");
-                    out.extend_from_slice(self.tail.as_bytes());
+                let mut out = Vec::with_capacity(cells * 40 + range.len() * 64 + 1024);
+                head(&mut out);
+                for r in range {
+                    self.render::<false>(&mut out, r, &mut cursor, &opens, &mut vec![]);
                 }
+                tail(&mut out);
                 zip::pack(out, level, k == 0, k == last)
             })
             .collect()
     }
 
-    fn render(&self, out: &mut Vec<u8>, rows: std::ops::Range<usize>, mut formula: usize, opens: &[Vec<u8>]) {
-        let mut attribute = self.attributes.partition_point(|a| (a.row as usize) < rows.start);
-        let mut i = if rows.start == 0 {
-            0
-        } else {
-            self.ends[rows.start - 1] as usize
-        };
-        for r in rows {
-            let mut buffer = itoa::Buffer::new();
-            let number = buffer.format(self.rows[r]).as_bytes();
-            let attributes = self.attributes.get(attribute).filter(|a| a.row as usize == r);
-            if attributes.is_some() {
-                attribute += 1;
-            }
-            out.extend_from_slice(b"<row r=\"");
-            out.extend_from_slice(number);
+    /// Adds a row to `out`, and with `MARK` says where its cells are
+    #[inline(always)]
+    fn render<const MARK: bool>(
+        &self,
+        out: &mut Vec<u8>,
+        r: usize,
+        cursor: &mut Cursor,
+        opens: &[Vec<u8>],
+        marks: &mut Vec<Mark>,
+    ) {
+        let mut buffer = itoa::Buffer::new();
+        let number = buffer.format(self.rows[r]).as_bytes();
+        let attributes = self.attributes.get(cursor.attribute).filter(|a| a.row as usize == r);
+        if attributes.is_some() {
+            cursor.attribute += 1;
+        }
+        out.extend_from_slice(b"<row r=\"");
+        out.extend_from_slice(number);
+        out.push(b'"');
+        if let Some(a) = attributes {
+            out.extend_from_slice(a.before.as_bytes());
+        }
+        if self.spans[r * 2] > 0 {
+            out.extend_from_slice(b" spans=\"");
+            put_integer(out, self.spans[r * 2]);
+            out.push(b':');
+            put_integer(out, self.spans[r * 2 + 1]);
             out.push(b'"');
-            if let Some(a) = attributes {
-                out.extend_from_slice(a.before.as_bytes());
-            }
-            if self.spans[r * 2] > 0 {
-                out.extend_from_slice(b" spans=\"");
-                put_integer(out, self.spans[r * 2]);
-                out.push(b':');
-                put_integer(out, self.spans[r * 2 + 1]);
-                out.push(b'"');
-            }
-            if let Some(a) = attributes {
-                out.extend_from_slice(a.middle.as_bytes());
-            }
-            out.extend_from_slice(b" x14ac:dyDescent=\"0.25\"");
-            if let Some(a) = attributes {
-                out.extend_from_slice(a.after.as_bytes());
-            }
+        }
+        if let Some(a) = attributes {
+            out.extend_from_slice(a.middle.as_bytes());
+        }
+        out.extend_from_slice(b" x14ac:dyDescent=\"0.25\"");
+        if let Some(a) = attributes {
+            out.extend_from_slice(a.after.as_bytes());
+        }
 
-            let empty = out.len();
-            out.push(b'>');
-            while i < self.ends[r] as usize {
-                let (kind, value) = (self.types[i], self.values[i]);
-                if kind == XML {
-                    out.extend_from_slice(self.xml[value as usize].as_bytes());
-                    i += 1;
-                    continue;
+        let empty = out.len();
+        out.push(b'>');
+        for i in cursor.cell..self.ends[r] as usize {
+            let (kind, value) = (self.types[i], self.values[i]);
+            let mut mark = Mark {
+                col: self.cols[i],
+                number: out.len(),
+                more: 0,
+                value: 0,
+                end: 0,
+            };
+            if kind == XML {
+                out.extend_from_slice(self.xml[value as usize].as_bytes());
+                if MARK {
+                    marks.push(mark);
                 }
-                out.extend_from_slice(&opens[self.cols[i] as usize]);
-                out.extend_from_slice(number);
+                continue;
+            }
+            out.extend_from_slice(&opens[self.cols[i] as usize]);
+            mark.number = out.len();
+            out.extend_from_slice(number);
+            mark.more = out.len();
+            out.push(b'"');
+            if self.styles[i] > 0 {
+                out.extend_from_slice(b" s=\"");
+                put_integer(out, self.styles[i]);
                 out.push(b'"');
-                if self.styles[i] > 0 {
-                    out.extend_from_slice(b" s=\"");
-                    put_integer(out, self.styles[i]);
-                    out.push(b'"');
-                }
-                i += 1;
-                if kind == EMPTY {
-                    out.extend_from_slice(b"/>");
-                    continue;
-                }
-                let result = kind & !FORMULA;
-                out.extend_from_slice(match result {
-                    SHARED => b" t=\"s\">",
-                    BOOLEAN => b" t=\"b\">",
-                    RESULT => b" t=\"str\">",
-                    _ => b">",
-                });
-                if kind & FORMULA != 0 {
-                    out.extend_from_slice(b"<f>");
-                    escape(out, self.formulas[formula]);
-                    out.extend_from_slice(b"</f>");
-                    formula += 1;
-                }
-                if result != EMPTY {
-                    out.extend_from_slice(b"<v>");
-                    if result == RESULT {
-                        escape(out, self.strings[value as usize]);
-                    } else {
-                        put_number(out, value);
-                    }
-                    out.extend_from_slice(b"</v>");
-                }
-                out.extend_from_slice(b"</c>");
             }
-            if out.len() == empty + 1 {
-                out.truncate(empty);
+            if kind == EMPTY {
                 out.extend_from_slice(b"/>");
-            } else {
-                out.extend_from_slice(b"</row>");
+                if MARK {
+                    mark.value = out.len();
+                    mark.end = out.len();
+                    marks.push(mark);
+                }
+                continue;
             }
+            let result = kind & !FORMULA;
+            out.extend_from_slice(match result {
+                SHARED => b" t=\"s\">",
+                BOOLEAN => b" t=\"b\">",
+                RESULT => b" t=\"str\">",
+                _ => b">",
+            });
+            if kind & FORMULA != 0 {
+                out.extend_from_slice(b"<f>");
+                escape(out, self.formulas[cursor.formula]);
+                out.extend_from_slice(b"</f>");
+                cursor.formula += 1;
+            }
+            if result != EMPTY {
+                out.extend_from_slice(b"<v>");
+                mark.value = out.len();
+                if result == RESULT {
+                    escape(out, self.strings[value as usize]);
+                } else {
+                    put_number(out, value);
+                }
+                // of a cell with a formula or a text nothing is known
+                if kind < XML {
+                    mark.end = out.len();
+                }
+                out.extend_from_slice(b"</v>");
+            }
+            out.extend_from_slice(b"</c>");
+            if MARK {
+                marks.push(mark);
+            }
+        }
+        cursor.cell = self.ends[r] as usize;
+        if out.len() == empty + 1 {
+            out.truncate(empty);
+            out.extend_from_slice(b"/>");
+        } else {
+            out.extend_from_slice(b"</row>");
         }
     }
 }
 
 impl Strings<'_> {
     fn pack(&self, level: u32) -> Vec<Piece> {
+        // The texts differ, so a longer search finds little. This gives the size of zlib at level 6
+        let level = if level == DEFAULT_LEVEL { 4 } else { level };
         let ranges = ranges(self.list.len(), 1024, self.list.len());
         let last = ranges.len() - 1;
         ranges
