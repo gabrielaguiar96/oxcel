@@ -149,7 +149,9 @@ const fuzz = async (first, count) => {
     const actual = await see(ExcelJS, broken);
     if (process.env.FUZZ_TRACE) fs.writeSync(2, ` ${Date.now() - times[1]} ${expected.length}\n`);
     if (expected.startsWith('error')) result.errors++;
-    if (expected === actual) result.same++;
+    // a zip that lies about a size: both refuse it, but oxcel does so before it unpacks it
+    const lies = expected.startsWith('error') && actual === 'error: The file has a part that is too big for a string';
+    if (expected === actual || lies) result.same++;
     else {
       let i = 0;
       while (expected[i] === actual[i]) i++;

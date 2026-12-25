@@ -24,7 +24,12 @@ All are environment variables, and all are optional.
 | `OXCEL_THREADS` | Threads of the Rust engine. | The cores the process may use, at most 8 |
 | `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
 
-The size limit is the one intended difference from ExcelJS, which has none: a small malicious file can fill the memory of the server.
+## Known differences from ExcelJS
+
+- A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time.
+- A change made inside a rich text object while a write is still running is not in the file.
+- An image with invalid base64 text may give other bytes.
+- Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
 
