@@ -35,8 +35,10 @@ const run = ({engine, runtime, suite}) =>
     child.stdout.on('data', data => (output += data));
     child.stderr.on('data', data => (output += data));
     child.on('close', code => {
-      const [passing = 'none passing'] = /\d+ passing/.exec(output) || [];
-      console.log(`${code ? 'FAIL' : 'ok  '} ${engine.padEnd(6)} ${runtime.padEnd(4)} ${suite.padEnd(11)} ${passing}`);
+      const [passing] = /\d+ passing/.exec(output) || [];
+      // a promise that never settles ends the process early, with code 0
+      if (!passing) code = code || 1;
+      console.log(`${code ? 'FAIL' : 'ok  '} ${engine.padEnd(6)} ${runtime.padEnd(4)} ${suite.padEnd(11)} ${passing || 'did not finish'}`);
       if (code) console.log(output.slice(-6000));
       resolve(code);
     });

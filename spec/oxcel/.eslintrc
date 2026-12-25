@@ -1,0 +1,8 @@
+{
+  "rules": {
+    "no-await-in-loop": ["off"],
+    "no-bitwise": ["off"],
+    "no-mixed-operators": ["off"],
+    "quotes": ["off"]
+  }
+}

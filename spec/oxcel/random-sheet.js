@@ -76,12 +76,8 @@ const operations = (seed, n) => {
   return Array.from({length: n}, () => kinds[int(kinds.length)]());
 };
 
-// `look` reads the whole sheet after each step
-const apply = (lib, list, look) => {
-  const workbook = new lib.Workbook();
-  workbook.created = workbook.modified = new Date(1.6e12);
-  let ws = workbook.addWorksheet('test');
-  ws.columns = [{key: 'k1', header: 'One'}, {key: 'k2', style: {numFmt: '0%'}}, {key: 'k3'}];
+// does the operations and gives the errors, or everything if `look`
+const edit = (workbook, ws, list, look) => {
   const run = {
     addRow: v => ws.addRow(v),
     insertRow: (n, v, s) => ws.insertRow(n, v, s),
@@ -122,13 +118,13 @@ const apply = (lib, list, look) => {
     touch: n => ws.getRow(n).eachCell({includeEmpty: true}, cell => [cell.text, cell.style]),
     copyModel: () => {
       const copy = workbook.addWorksheet(`copy ${workbook.worksheets.length}`);
-      const name = copy.name;
+      const {name} = copy;
       copy.model = Object.assign(ws.model, {mergeCells: ws.model.merges});
       copy.name = name;
       ws = copy;
     },
   };
-  const steps = list.map(([name, ...args]) => {
+  return list.map(([name, ...args]) => {
     let error;
     try {
       run[name](...args);
@@ -137,7 +133,15 @@ const apply = (lib, list, look) => {
     }
     return look ? {name, args, error, sheet: snapshot(ws)} : error;
   });
-  return {steps, workbook};
 };
 
-module.exports = {operations, apply};
+// `look` reads the whole sheet after each step
+const apply = (lib, list, look) => {
+  const workbook = new lib.Workbook();
+  workbook.created = workbook.modified = new Date(1.6e12);
+  const ws = workbook.addWorksheet('test');
+  ws.columns = [{key: 'k1', header: 'One'}, {key: 'k2', style: {numFmt: '0%'}}, {key: 'k3'}];
+  return {steps: edit(workbook, ws, list, look), workbook};
+};
+
+module.exports = {operations, apply, edit, snapshot};
