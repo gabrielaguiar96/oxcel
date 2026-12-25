@@ -114,7 +114,12 @@ impl Entry<'_> {
         if self.stored {
             return Ok(self.data.to_vec());
         }
-        let mut content = vec![0; self.size];
+        let mut content = Vec::new();
+        // without memory this is an error, and `vec!` ends the process
+        if content.try_reserve_exact(self.size).is_err() {
+            return Err(crate::kinds::Fail::TooBig(self.size));
+        }
+        content.resize(self.size, 0);
         match libdeflater::Decompressor::new().deflate_decompress(self.data, &mut content) {
             Ok(size) if size == self.size => Ok(content),
             _ => refuse("cannot inflate"),
@@ -130,8 +135,8 @@ pub struct Piece {
 }
 
 /// Level 0 stores. The pieces of a file go one after the other, so all but the last end with a
-/// sync flush
-pub fn pack(bytes: Vec<u8>, level: u32, last: bool) -> Piece {
+/// sync flush. libdeflate is faster and packs better, but it can only do a file in one piece
+pub fn pack(bytes: Vec<u8>, level: u32, first: bool, last: bool) -> Piece {
     let mut crc = crc32fast::Hasher::new();
     crc.update(&bytes);
     let size = bytes.len();
@@ -141,6 +146,15 @@ pub fn pack(bytes: Vec<u8>, level: u32, last: bool) -> Piece {
             crc,
             size,
         };
+    }
+    if last && first {
+        let level = libdeflater::CompressionLvl::new(level as i32).expect("a level from 1 to 9");
+        let mut deflate = libdeflater::Compressor::new(level);
+        let mut data = vec![0; deflate.deflate_compress_bound(size)];
+        let packed = deflate.deflate_compress(&bytes, &mut data).expect("deflate");
+        data.truncate(packed);
+        data.shrink_to_fit();
+        return Piece { data, crc, size };
     }
     let mut deflate = flate2::Compress::new(flate2::Compression::new(level), false);
     let mut data = Vec::with_capacity(size / 4 + 256);

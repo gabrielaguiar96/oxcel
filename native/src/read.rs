@@ -18,7 +18,10 @@ impl Texts {
         self.at += if text.is_ascii() {
             text.len()
         } else {
-            text.encode_utf16().count()
+            // UTF-16 units: one for each character, two for the ones of 4 bytes
+            text.bytes()
+                .map(|b| usize::from(b & 0xc0 != 0x80) + usize::from(b >= 0xf0))
+                .sum::<usize>()
         } as u32;
         self.text.push_str(text);
         self.ends.push(self.at);
@@ -80,6 +83,8 @@ pub enum Content {
 pub struct Limits {
     pub max_rows: usize,
     pub max_cols: usize,
+    pub max_total: usize,
+    pub max_file: usize,
 }
 
 fn lossy(bytes: &[u8]) -> String {
@@ -754,8 +759,34 @@ fn is_sheet(name: &str) -> bool {
     })
 }
 
+/// ExcelJS unpacks the other files only to find out if they are broken
+fn is_used(name: &str) -> bool {
+    const FILES: [&str; 5] = [
+        "_rels/.rels",
+        "docProps/app.xml",
+        "docProps/core.xml",
+        "xl/workbook.xml",
+        "xl/styles.xml",
+    ];
+    const FOLDERS: [&str; 7] = [
+        "xl/_rels/",
+        "xl/worksheets/",
+        "xl/theme/",
+        "xl/media/",
+        "xl/drawings/",
+        "xl/comments",
+        "xl/tables/",
+    ];
+    FILES.contains(&name) || FOLDERS.iter().any(|folder| name.contains(folder))
+}
+
 pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
-    crate::zip::list(bytes)?
+    let entries = crate::zip::list(bytes)?;
+    let total = entries.iter().map(|entry| entry.size).sum();
+    if total > limits.max_total || entries.iter().any(|entry| entry.size > limits.max_file) {
+        return Err(Fail::TooBig(total));
+    }
+    entries
         .into_par_iter()
         .map(|entry| {
             let data = entry.unpack()?;
@@ -764,7 +795,7 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
             } else if entry.name == "xl/sharedStrings.xml" {
                 Content::Strings(read_strings(&data)?)
             } else {
-                Content::Bytes(data)
+                Content::Bytes(if is_used(&entry.name) { data } else { Vec::new() })
             };
             Ok((entry.name, content))
         })

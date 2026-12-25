@@ -14,6 +14,8 @@ pub enum Fail {
     Refused(String),
     /// an error for the user
     Error(String),
+    /// the files in the zip have this many bytes
+    TooBig(usize),
 }
 
 pub type Result<T> = std::result::Result<T, Fail>;

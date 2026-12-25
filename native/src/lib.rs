@@ -10,20 +10,42 @@ use napi::bindgen_prelude::*;
 use napi::{Env, Task};
 use napi_derive::napi;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::OnceLock;
 
-/// lib/engine/native.js looks for this
+/// lib/engine/native.js looks for these
 const REFUSED: &str = "REFUSED ";
+const TOO_BIG: &str = "TOO BIG ";
+
+/// Threads for this library only. Many reads and writes at the same time share them, so the
+/// process never has more of them than OXCEL_THREADS or the CPUs that the container may use
+fn threads() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let count = std::env::var("OXCEL_THREADS")
+            .ok()
+            .and_then(|count| count.parse().ok())
+            .filter(|count| *count > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |count| count.get().min(8)));
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(count)
+            .thread_name(|i| format!("oxcel-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
 
 /// Runs the work. A panic is a refusal: ExcelJS may do what this code could not
-fn guard<T>(work: impl FnOnce() -> kinds::Result<T>) -> Result<T> {
-    // nothing about it goes to the terminal. Only this library has this hook
-    static QUIET: std::sync::Once = std::sync::Once::new();
-    QUIET.call_once(|| std::panic::set_hook(Box::new(|_| {})));
-    let result =
-        catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| kinds::refuse("the engine panicked"));
+fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
+    let result = catch_unwind(AssertUnwindSafe(|| match threads() {
+        Some(pool) => pool.install(work),
+        None => kinds::refuse("no threads"),
+    }))
+    .unwrap_or_else(|_| kinds::refuse("the engine panicked"));
     result.map_err(|fail| match fail {
         Fail::Refused(why) => Error::from_reason(format!("{REFUSED}{why}")),
         Fail::Error(message) => Error::from_reason(message),
+        Fail::TooBig(total) => Error::from_reason(format!("{TOO_BIG}{total}")),
     })
 }
 
@@ -93,7 +115,7 @@ pub struct ReadEntry {
 }
 
 pub struct ReadTask {
-    input: Buffer,
+    input: Vec<u8>,
     limits: read::Limits,
 }
 
@@ -174,12 +196,25 @@ fn to_entry(name: String, content: read::Content) -> ReadEntry {
     entry
 }
 
+/// 0 in `max_rows` or `max_cols` is no limit
+#[napi(object)]
+pub struct ReadLimits {
+    pub max_rows: u32,
+    pub max_cols: u32,
+    pub max_total: f64,
+    pub max_file: f64,
+}
+
 #[napi]
-pub fn read(input: Buffer, max_rows: u32, max_cols: u32) -> AsyncTask<ReadTask> {
+pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
     let limits = read::Limits {
-        max_rows: max_rows as usize,
-        max_cols: max_cols as usize,
+        max_rows: limits.max_rows as usize,
+        max_cols: limits.max_cols as usize,
+        max_total: limits.max_total as usize,
+        max_file: limits.max_file as usize,
     };
+    // a copy: the user may change or give away the memory while the task runs
+    let input = input.to_vec();
     AsyncTask::new(ReadTask { input, limits })
 }
 
@@ -191,34 +226,36 @@ pub struct JoinedTexts {
     pub lengths: Uint32Array,
 }
 
+/// how many bytes the first `units` UTF-16 units of this UTF-8 text have
+fn bytes_of(text: &[u8], units: usize) -> usize {
+    // only this text decides, not the ones around it
+    if text.get(..units).is_some_and(<[u8]>::is_ascii) {
+        return units;
+    }
+    let (mut at, mut left) = (0, units);
+    while left > 0 {
+        let (bytes, units) = match text[at] {
+            0..=0x7f => (1, 1),
+            0x80..=0xdf => (2, 1),
+            0xe0..=0xef => (3, 1),
+            _ => (4, 2),
+        };
+        at += bytes;
+        left -= units;
+    }
+    at
+}
+
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
-        let text = self.text.as_str();
         let mut at = 0;
-        if text.is_ascii() {
-            return self
-                .lengths
-                .iter()
-                .map(|length| {
-                    let from = at;
-                    at += *length as usize + 1;
-                    &text[from..at - 1]
-                })
-                .collect();
-        }
         self.lengths
             .iter()
             .map(|length| {
                 let from = at;
-                let mut left = *length as usize;
-                let mut chars = text[from..].chars();
-                while left > 0 {
-                    let c = chars.next().expect("a text is too short");
-                    left -= c.len_utf16();
-                    at += c.len_utf8();
-                }
-                at += 1;
-                &text[from..at - 1]
+                let to = from + bytes_of(&self.text.as_bytes()[from..], *length as usize);
+                at = to + 1;
+                &self.text[from..to]
             })
             .collect()
     }

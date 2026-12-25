@@ -100,6 +100,7 @@ impl Sheet<'_> {
                 format!("{}<sheetData/>{}", self.head, self.tail).into_bytes(),
                 level,
                 true,
+                true,
             )];
         }
         let max_col = self.cols.iter().max().copied().unwrap_or(0);
@@ -141,7 +142,7 @@ impl Sheet<'_> {
                     out.extend_from_slice(b"</sheetData>");
                     out.extend_from_slice(self.tail.as_bytes());
                 }
-                zip::pack(out, level, k == last)
+                zip::pack(out, level, k == 0, k == last)
             })
             .collect()
     }
@@ -272,7 +273,7 @@ impl Strings<'_> {
                 if k == last {
                     out.extend_from_slice(b"</sst>");
                 }
-                zip::pack(out, level, k == last)
+                zip::pack(out, level, k == 0, k == last)
             })
             .collect()
     }
@@ -283,7 +284,7 @@ pub fn write(parts: Vec<(String, Data)>, level: u32) -> Result<Vec<u8>> {
         .into_par_iter()
         .map(|(name, data)| {
             let pieces = match data {
-                Data::Bytes(bytes) => vec![zip::pack(bytes.to_vec(), level, true)],
+                Data::Bytes(bytes) => vec![zip::pack(bytes.to_vec(), level, true, true)],
                 Data::Sheet(sheet) => sheet.pack(level),
                 Data::Strings(strings) => strings.pack(level),
             };
