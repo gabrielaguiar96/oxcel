@@ -37,9 +37,10 @@ exports.corpus = () =>
     .filter(name => name.endsWith('.xlsx') && !SLOW.includes(name))
     .map(name => ({name, buffer: fs.readFileSync(path.join(DATA, name))}));
 
-// The WorkbookReader of ExcelJS has two faults that show only at times: it breaks characters
-// that lie in two chunks, and it can lose the files after a sheet. This one gets each file as one
-// chunk, and waits for the real end of the zip.
+// The WorkbookReader of ExcelJS has faults that show only at times: it breaks characters that lie
+// in two chunks, it can lose the files after a sheet, and it removes a temporary file before it
+// opens it. This one gets each file as one chunk, waits for the real end of the zip, and removes
+// its files later.
 exports.originalReader = () => {
   const root = path.dirname(require.resolve('exceljs-original/package.json'));
   const mine = name => name.startsWith(root + path.sep) && !name.startsWith(path.join(root, 'node_modules'));
@@ -89,6 +90,12 @@ exports.originalReader = () => {
       else await wait();
     }
   });
+  // eslint-disable-next-line import/no-dynamic-require, node/no-extraneous-require
+  const tmp = require(require.resolve('tmp', {paths: [root]}));
+  const {file} = tmp;
+  tmp.setGracefulCleanup();
+  tmp.file = done =>
+    file((error, name, fd, remove) => done(error, name, fd, () => setTimeout(remove, 5000).unref()));
   const reader = require(path.join(root, 'lib/stream/xlsx/workbook-reader.js')); // eslint-disable-line import/no-dynamic-require
   forget();
   cached.forEach(([name, module]) => {

@@ -301,7 +301,8 @@ describe('WorkbookWriter, the same as ExcelJS', function() {
       const look = ({buffer}) => [buffer.readUInt16LE(8), buffer.lastIndexOf('PK\x05\x06') + 22 - buffer.length];
       expect(look(actual)).to.deep.equal(look(expected));
       expect(actual.buffer.includes('PK\x06\x06')).to.equal(expected.buffer.includes('PK\x06\x06'));
-      expect(actual.buffer.length).to.be.below(expected.buffer.length * 1.05);
+      // the zlib of Bun on Linux makes smaller files than the others
+      expect(actual.buffer.length).to.be.below(expected.buffer.length * 1.3);
     });
   });
 

@@ -66,11 +66,11 @@ const eventsOf = async (Reader, input, options = ALL, each = async () => {}) => 
 };
 
 const expectSame = (actual, expected) => {
+  if (actual.error && !expected.error) throw actual.error;
   for (let i = 0; i < Math.max(actual.list.length, expected.list.length); i++) {
     expect(actual.list[i], `event ${i}`).to.equal(expected.list[i]);
   }
   if (expected.error) expect(!!actual.error).to.equal(true);
-  else if (actual.error) throw actual.error;
 };
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-read-'));
