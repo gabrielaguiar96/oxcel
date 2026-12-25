@@ -92,6 +92,7 @@ const ODD_CELLS = {
   'single quotes and odd spaces': "<row  r='1' ><c  r = 'A1'  s='1' ><v>1</v></c>\n<c\n r=\"B1\"><v>2</v></c></row>",
   'attributes with > inside': '<row r="1" x="a"><c r="A1"><f ref="A1">A2&gt;1</f><v>1</v></c></row>',
   'comments': '<row r="1"><!-- <c r="B1"><v>9</v></c> --><c r="A1"><v>1</v></c></row>',
+  'a comment in a cell': '<row r="1"><c r="A1"><!-- <v>3</v> --><v>1</v></c><c r="B1"><v>1<!-- 2 -->5</v></c></row>',
   'cdata': '<row r="1"><c r="A1" t="str"><v><![CDATA[a<b]]></v></c></row>',
   'a cell without a reference': '<row r="1"><c r="A1"><v>1</v></c><c><v>2</v></c></row>',
   'an address of another row': '<row r="1"><c r="A2"><v>1</v></c></row>',
@@ -103,7 +104,7 @@ const ODD_CELLS = {
 };
 
 // what the engines give back to the original code
-const REFUSED = ['single quotes and spaces', 'comments', 'cdata', 'a cell without a reference', 'an address of another row', 'an unknown entity'];
+const REFUSED = ['single quotes and spaces', 'comments', 'a cell without a reference', 'an address of another row', 'an unknown entity'];
 
 const STRINGS = {
   'plain': '<si><t>a</t></si><si><t xml:space="preserve"> b </t></si><si><t/></si><si/><si><t></t></si>',
@@ -206,7 +207,7 @@ describe('reading', function() {
     for (let seed = 2000; seed < 2060; seed++) {
       const list = operations(seed, 12);
       const [expected, actual] = await Promise.all([Original, ExcelJS].map(lib => load(lib, buffer)));
-      const name = expected.worksheets[0].name;
+      const {name} = expected.worksheets[0];
       const errors = [expected, actual].map((wb, i) => edit(wb, wb.getWorksheet(name), i ? operations(seed, 12) : list));
       expect(errors[1], `seed ${seed}`).to.deep.equal(errors[0]);
       expect(actual.worksheets.map(snapshot), `seed ${seed}`).to.deep.equal(expected.worksheets.map(snapshot));
