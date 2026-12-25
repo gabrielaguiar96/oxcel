@@ -160,7 +160,9 @@ impl Sheet<'_> {
                     .count();
                 cell = first;
                 Cursor {
-                    attribute: self.attributes.partition_point(|a| (a.row as usize) < range.start),
+                    attribute: self
+                        .attributes
+                        .partition_point(|a| (a.row as usize) < range.start),
                     cell,
                     formula,
                 }
@@ -224,7 +226,10 @@ impl Sheet<'_> {
     ) {
         let mut buffer = itoa::Buffer::new();
         let number = buffer.format(self.rows[r]).as_bytes();
-        let attributes = self.attributes.get(cursor.attribute).filter(|a| a.row as usize == r);
+        let attributes = self
+            .attributes
+            .get(cursor.attribute)
+            .filter(|a| a.row as usize == r);
         if attributes.is_some() {
             cursor.attribute += 1;
         }
@@ -333,7 +338,8 @@ impl Sheet<'_> {
 impl Strings<'_> {
     /// Leaves each text in the list only once. Gives the new index for each old one
     fn unique(&mut self) -> Vec<u32> {
-        let mut found = HashMap::with_capacity_and_hasher(self.list.len(), foldhash::fast::RandomState::default());
+        let mut found =
+            HashMap::with_capacity_and_hasher(self.list.len(), foldhash::fast::RandomState::default());
         let mut rich = self.rich.iter_mut().peekable();
         let mut n = 0;
         (0..self.list.len())
@@ -359,27 +365,29 @@ impl Strings<'_> {
     }
 
     fn pack(&self, level: u32) -> Vec<Piece> {
-        // The texts differ, so a longer search finds little. This gives the size of zlib at level 6
-        let level = if level == DEFAULT_LEVEL { 4 } else { level };
         let ranges = ranges(self.list.len(), 1024, self.list.len());
+        // `Packer` is for the level that nobody asks for. In long texts a real search finds more
+        let size: usize = self.list.iter().map(|text| text.len()).sum();
+        let is_short = level == DEFAULT_LEVEL && size <= self.list.len() * 48;
         let last = ranges.len() - 1;
         ranges
             .into_par_iter()
             .enumerate()
             .map(|(k, range)| {
-                let mut out = Vec::with_capacity(range.len() * 48 + 256);
+                let mut packer = is_short.then(|| Packer::new(range.len() * 8 + 256, 0));
+                let mut plain = Vec::with_capacity(if packer.is_some() { 0 } else { range.len() * 48 + 256 });
                 if k == 0 {
-                    out.extend_from_slice(
-                        format!(
-                            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"{}\" uniqueCount=\"{}\">",
-                            self.count,
-                            self.list.len()
-                        )
-                        .as_bytes(),
+                    let head = format!(
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"{}\" uniqueCount=\"{}\">",
+                        self.count,
+                        self.list.len()
                     );
+                    packer.as_mut().map_or(&mut plain, |p| &mut p.xml).extend_from_slice(head.as_bytes());
                 }
+                let mut places = vec![];
                 let mut rich = self.rich.partition_point(|(index, _)| *index < range.start);
                 for i in range {
+                    let out = packer.as_mut().map_or(&mut plain, |p| &mut p.xml);
                     if self.rich.get(rich).is_some_and(|(index, _)| *index == i) {
                         out.extend_from_slice(self.rich[rich].1.as_bytes());
                         rich += 1;
@@ -388,13 +396,31 @@ impl Strings<'_> {
                     let text = self.list[i];
                     let preserve = text.starts_with(is_js_space) || text.ends_with(is_js_space) || text.contains('\n');
                     out.extend_from_slice(if preserve { b"<si><t xml:space=\"preserve\">" } else { b"<si><t>" });
-                    escape(&mut out, text);
+                    let start = out.len();
+                    escape(out, text);
+                    let end = out.len();
                     out.extend_from_slice(b"</t></si>");
+                    if let Some(packer) = &mut packer {
+                        // many at once: a match can go on into the next string
+                        places.push((start, end));
+                        if places.len() == 256 {
+                            packer.strings(&places);
+                            places.clear();
+                        }
+                    }
                 }
+                let out = packer.as_mut().map_or(&mut plain, |p| &mut p.xml);
                 if k == last {
                     out.extend_from_slice(b"</sst>");
                 }
-                zip::pack(out, level, k == 0, k == last)
+                match packer {
+                    Some(mut packer) => {
+                        packer.strings(&places);
+                        packer.text();
+                        packer.finish(k == last)
+                    }
+                    None => zip::pack(plain, level, k == 0, k == last),
+                }
             })
             .collect()
     }

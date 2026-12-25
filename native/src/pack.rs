@@ -31,7 +31,6 @@ struct Column {
     end: usize,
 }
 
-
 pub struct Packer {
     /// The end of the XML. The caller adds to it
     pub xml: Vec<u8>,
@@ -50,6 +49,10 @@ pub struct Packer {
     two: Vec<usize>,
     /// by the first bytes: where they were
     seen: Vec<usize>,
+    /// by the first characters: where the last string that starts so is
+    starts: Vec<usize>,
+    /// where the last two strings end
+    ends: [usize; 2],
 }
 
 /// how many bytes are the same from `a` and from `b` on (a < b), 258 at most
@@ -84,6 +87,8 @@ impl Packer {
             one: vec![0; (columns * 16).next_power_of_two().clamp(1 << 8, 1 << 15)],
             two: vec![0; (columns * 256).next_power_of_two().clamp(1 << 12, 1 << 15)],
             seen: vec![0; 1 << 12],
+            starts: vec![0; 1 << 12],
+            ends: [0; 2],
         }
     }
 
@@ -165,7 +170,11 @@ impl Packer {
         let stop = base + self.xml.len();
         let first = marks.first().map_or(stop, |mark| base + mark.number);
         // `at` may be before the start, in `</row>`
-        let above = if self.row > 0 { self.row + self.at - start } else { 0 };
+        let above = if self.row > 0 {
+            self.row + self.at - start
+        } else {
+            0
+        };
         self.follow(first, above);
         self.row = start;
 
@@ -207,7 +216,11 @@ impl Packer {
                     self.follow(more, (left + self.at).saturating_sub(number));
                 }
                 if self.at < value {
-                    let from = if column.number > 0 { column.number + self.at - number } else { 0 };
+                    let from = if column.number > 0 {
+                        column.number + self.at - number
+                    } else {
+                        0
+                    };
                     self.follow(value, from);
                 }
             }
@@ -229,7 +242,11 @@ impl Packer {
                     self.literal();
                 }
             } else if i + 1 < marks.len() {
-                let from = if column.end > 0 { column.end + self.at - end } else { 0 };
+                let from = if column.end > 0 {
+                    column.end + self.at - end
+                } else {
+                    0
+                };
                 self.follow(next, from);
             }
             self.columns[mark.col as usize] = Column { number, end };
@@ -292,6 +309,57 @@ impl Packer {
             if length >= 4 {
                 self.matched(length, from - n);
             }
+        }
+    }
+
+    /// Packs shared strings. Each one is from `start` to `end` in `xml`. What comes after the last
+    /// one waits for more
+    pub fn strings(&mut self, places: &[(usize, usize)]) {
+        let base = self.base;
+        for (start, end) in places {
+            let first: [u8; 8] = std::array::from_fn(|i| *self.xml.get(start + i).unwrap_or(&0));
+            let hash = (u64::from_le_bytes(first) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let (start, end) = (base + start, base + end);
+            // the last string that starts like this
+            let same = std::mem::replace(&mut self.starts[(hash >> 52) as usize], start);
+            let [before, left_end] = self.ends;
+            self.ends = [left_end, end];
+            if self.at < start {
+                let from = if before > 0 {
+                    before + self.at - left_end
+                } else {
+                    0
+                };
+                self.follow(start, from);
+            }
+            if self.at < end && same > 0 {
+                let from = same + self.at - start;
+                let length = self.length(from);
+                if length >= 4 {
+                    self.matched(length, from);
+                }
+            }
+            if self.at < end {
+                // the string before this one often ends in the same way
+                let n = self.same_end(end, left_end);
+                if end - n - self.at > 3 {
+                    self.search(end - n, 4);
+                }
+                while self.at < end - n {
+                    self.literal();
+                }
+                if self.at < end {
+                    let from = left_end + self.at - end;
+                    let length = self.length(from);
+                    if length >= 4 {
+                        self.matched(length, from);
+                    }
+                }
+            }
+            self.deflate.check();
+        }
+        if self.xml.len() > FULL {
+            self.forget();
         }
     }
 

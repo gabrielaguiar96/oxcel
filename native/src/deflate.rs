@@ -8,7 +8,8 @@ const BLOCK: usize = 1 << 16;
 
 /// base length of the codes 257 to 285, and how many more bits they have
 const LENGTH_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195,
+    227, 258,
 ];
 const LENGTH_BITS: [u8; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
@@ -94,7 +95,9 @@ fn code_lengths(counts: &[u32], max: u32, lengths: &mut [u8]) {
         }
     }
     // the ones that were too long took more than the code has: make others longer
-    let mut total: u64 = (1..=max).map(|l| (per_length[l as usize] as u64) << (max - l)).sum();
+    let mut total: u64 = (1..=max)
+        .map(|l| (per_length[l as usize] as u64) << (max - l))
+        .sum();
     while total > 1 << max {
         let mut l = max - 1;
         while per_length[l as usize] == 0 {
@@ -202,7 +205,11 @@ impl Deflate {
             if value == 0 {
                 while run >= 3 {
                     let n = run.min(138);
-                    runs.push(if n < 11 { (17, n as u32 - 3, 3) } else { (18, n as u32 - 11, 7) });
+                    runs.push(if n < 11 {
+                        (17, n as u32 - 3, 3)
+                    } else {
+                        (18, n as u32 - 11, 7)
+                    });
                     run -= n;
                 }
             } else {
@@ -264,7 +271,8 @@ impl Deflate {
                 let distance = token << 1 >> 10;
                 let (code, more) = distance_code(distance);
                 let n = distance_lengths[code as usize % DISTANCES] as u32;
-                let value = distance_codes[code as usize % DISTANCES] | ((distance - 1) & ((1 << more) - 1)) << n;
+                let value =
+                    distance_codes[code as usize % DISTANCES] | ((distance - 1) & ((1 << more) - 1)) << n;
                 if count >= 32 {
                     self.out.extend_from_slice(&(bits as u32).to_le_bytes());
                     bits >>= 32;
