@@ -7,7 +7,7 @@ const DATA = path.join(__dirname, '../integration/data');
 
 // {name: content} of the files in a zip, in order. Folders do not count.
 exports.parts = async buffer => {
-  const zip = await JSZip.loadAsync(buffer);
+  const zip = await JSZip.loadAsync(buffer, {checkCRC32: true});
   const parts = {};
   for (const file of Object.values(zip.files)) {
     if (!file.dir) parts[file.name] = await file.async('nodebuffer');

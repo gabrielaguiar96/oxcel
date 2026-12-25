@@ -239,6 +239,27 @@ describe('the same as ExcelJS', function() {
     }
   });
 
+  it('stops at the size that the zip says', async () => {
+    const zip = await JSZip.loadAsync(await abc());
+    const size = 200e6;
+    zip.file('xl/worksheets/sheet1.xml', Buffer.alloc(size, ' '));
+    const bomb = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+    // it says 100 bytes in both headers
+    const real = Buffer.alloc(4);
+    real.writeUInt32LE(size);
+    for (let at = bomb.indexOf(real); at >= 0; at = bomb.indexOf(real, at)) bomb.writeUInt32LE(100, at);
+    const code = `
+      const {Workbook} = require('./lib/exceljs.nodejs');
+      const before = process.resourceUsage().maxRSS;
+      new Workbook().xlsx.load('${bomb.toString('base64')}', {base64: true}).then(() => 'read', error => error.message).then(message => {
+        console.log(JSON.stringify({message, grown: (process.resourceUsage().maxRSS - before) / 1024}));
+      });`;
+    const {message, grown} = JSON.parse(run(code));
+    expect(message).to.equal('Bug : uncompressed data size mismatch');
+    if (engines.engine) expect(grown).to.be.below(100);
+    else expect(grown).to.be.above(100);
+  });
+
   it('works with one thread', () => {
     const code = `
       const {Workbook} = require('./lib/exceljs.nodejs');
