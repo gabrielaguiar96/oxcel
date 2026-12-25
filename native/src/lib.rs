@@ -4,6 +4,7 @@ mod deflate;
 mod kinds;
 mod pack;
 mod read;
+mod stream;
 mod write;
 mod zip;
 
@@ -13,7 +14,7 @@ use napi::{Env, Task};
 use napi_derive::napi;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// lib/engine/native.js looks for these
 const REFUSED: &str = "REFUSED ";
@@ -106,6 +107,39 @@ pub struct ReadSheet {
     pub xml: Vec<String>,
 }
 
+impl From<read::Sheet> for ReadSheet {
+    fn from(s: read::Sheet) -> Self {
+        ReadSheet {
+            count: s.cols.len() as u32,
+            rows: s.rows.into(),
+            ends: s.ends.into(),
+            attributes: s
+                .attributes
+                .into_iter()
+                .map(|(row, text)| RowText { row, text })
+                .collect(),
+            cols: s.cols.into(),
+            types: s.types.into(),
+            values: s.values.into(),
+            styles: s.styles.into(),
+            strings: s.strings.into(),
+            formulas: s.formulas.into(),
+            shares: s
+                .shares
+                .into_iter()
+                .map(|x| Share {
+                    at: x.at,
+                    cell: x.cell,
+                    kind: x.kind,
+                    si: x.si,
+                    reference: x.reference,
+                })
+                .collect(),
+            xml: s.xml,
+        }
+    }
+}
+
 #[napi(object)]
 pub struct ReadEntry {
     pub name: String,
@@ -166,34 +200,7 @@ fn to_entry(name: String, content: read::Content) -> ReadEntry {
             let file = *file;
             entry.head = Some(file.head);
             entry.tail = Some(file.tail);
-            entry.sheet = file.sheet.map(|s| ReadSheet {
-                count: s.cols.len() as u32,
-                rows: s.rows.into(),
-                ends: s.ends.into(),
-                attributes: s
-                    .attributes
-                    .into_iter()
-                    .map(|(row, text)| RowText { row, text })
-                    .collect(),
-                cols: s.cols.into(),
-                types: s.types.into(),
-                values: s.values.into(),
-                styles: s.styles.into(),
-                strings: s.strings.into(),
-                formulas: s.formulas.into(),
-                shares: s
-                    .shares
-                    .into_iter()
-                    .map(|x| Share {
-                        at: x.at,
-                        cell: x.cell,
-                        kind: x.kind,
-                        si: x.si,
-                        reference: x.reference,
-                    })
-                    .collect(),
-                xml: s.xml,
-            });
+            entry.sheet = file.sheet.map(ReadSheet::from);
         }
     }
     entry
@@ -215,6 +222,7 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
         max_cols: limits.max_cols as usize,
         max_total: limits.max_total as usize,
         max_file: limits.max_file as usize,
+        is_stream: false,
     };
     // a copy: the user may change or give away the memory while the task runs
     let input = input.to_vec();
@@ -449,4 +457,93 @@ pub fn piece(part: WritePart, packing: Packing) -> AsyncTask<PieceTask> {
 #[napi]
 pub fn piece_sync(part: WritePart, packing: Packing) -> Result<Piece> {
     PieceTask { part, packing }.work().map(Piece::from)
+}
+
+/// What comes out of some bytes of a file: text, then rows or strings, and then text again
+#[napi(object)]
+pub struct Block {
+    /// how many of the bytes these are. The caller gives the others again
+    pub used: u32,
+    /// nothing comes after this
+    pub is_end: bool,
+    pub before: Option<Buffer>,
+    pub sheet: Option<ReadSheet>,
+    pub strings: Option<Texts>,
+    pub xml: Option<Vec<IndexText>>,
+    pub after: Option<Buffer>,
+}
+
+pub struct BlockTask {
+    reader: Arc<Mutex<stream::Reader>>,
+    input: Buffer,
+}
+
+impl Task for BlockTask {
+    type Output = stream::Block;
+    type JsValue = Block;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let input: &[u8] = &self.input;
+        let reader = &self.reader;
+        guard(|| match reader.lock() {
+            Ok(mut reader) => reader.read(input),
+            Err(_) => kinds::refuse("the engine panicked"),
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, block: Self::Output) -> Result<Self::JsValue> {
+        let bytes = |bytes: Vec<u8>| (!bytes.is_empty()).then(|| bytes.into());
+        let mut out = Block {
+            used: block.used as u32,
+            is_end: block.is_end,
+            before: bytes(block.before),
+            sheet: block.sheet.map(ReadSheet::from),
+            strings: None,
+            xml: None,
+            after: bytes(block.after),
+        };
+        if let Some(strings) = block.strings {
+            out.xml = Some(
+                strings
+                    .xml
+                    .into_iter()
+                    .map(|(index, text)| IndexText { index, text })
+                    .collect(),
+            );
+            out.strings = Some(strings.strings.into());
+        }
+        Ok(out)
+    }
+}
+
+/// Reads a file in a zip piece by piece
+#[napi]
+pub struct StreamReader {
+    reader: Arc<Mutex<stream::Reader>>,
+}
+
+#[napi]
+impl StreamReader {
+    #[napi(constructor)]
+    pub fn new(is_sheet: bool, is_stored: bool) -> Self {
+        StreamReader {
+            reader: Arc::new(Mutex::new(stream::Reader::new(is_sheet, is_stored))),
+        }
+    }
+
+    #[napi]
+    pub fn stop(&self) {
+        if let Ok(mut reader) = self.reader.lock() {
+            reader.stop();
+        }
+    }
+
+    /// The caller waits for one before the next
+    #[napi]
+    pub fn read(&self, input: Buffer) -> AsyncTask<BlockTask> {
+        AsyncTask::new(BlockTask {
+            reader: self.reader.clone(),
+            input,
+        })
+    }
 }

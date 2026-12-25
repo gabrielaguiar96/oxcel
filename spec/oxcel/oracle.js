@@ -36,3 +36,63 @@ exports.corpus = () =>
     .readdirSync(DATA)
     .filter(name => name.endsWith('.xlsx') && !SLOW.includes(name))
     .map(name => ({name, buffer: fs.readFileSync(path.join(DATA, name))}));
+
+// The WorkbookReader of ExcelJS has two faults that show only at times: it breaks characters
+// that lie in two chunks, and it can lose the files after a sheet. This one gets each file as one
+// chunk, and waits for the real end of the zip.
+exports.originalReader = () => {
+  const root = path.dirname(require.resolve('exceljs-original/package.json'));
+  const mine = name => name.startsWith(root + path.sep) && !name.startsWith(path.join(root, 'node_modules'));
+  const cached = Object.keys(require.cache).filter(mine).map(name => [name, require.cache[name]]);
+  const forget = () => Object.keys(require.cache).filter(mine).forEach(name => delete require.cache[name]);
+  forget();
+  const replace = (name, change) => {
+    const file = path.join(root, 'lib/utils', name);
+    require(file); // eslint-disable-line import/no-dynamic-require
+    require.cache[file].exports = change(require.cache[file].exports);
+  };
+  const all = async stream => {
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  };
+  replace('parse-sax.js', parseSax => async function*(stream) {
+    yield* parseSax([await all(stream)]);
+  });
+  replace('iterate-stream.js', () => async function*(stream) {
+    if (!stream.readableObjectMode) {
+      yield await all(stream);
+      return;
+    }
+    const waiting = [];
+    let wake = () => {};
+    const wait = () =>
+      new Promise(resolve => {
+        wake = resolve;
+        setTimeout(resolve, 50);
+      });
+    let error;
+    let isEnd = false;
+    stream.on('data', item => waiting.push(item) && wake());
+    stream.on('error', e => {
+      error = e;
+      wake();
+    });
+    stream.on('end', () => {
+      isEnd = true;
+      wake();
+    });
+    for (;;) {
+      if (error) throw error;
+      if (waiting.length) yield waiting.shift();
+      else if (isEnd && !stream.readableLength) return;
+      else await wait();
+    }
+  });
+  const reader = require(path.join(root, 'lib/stream/xlsx/workbook-reader.js')); // eslint-disable-line import/no-dynamic-require
+  forget();
+  cached.forEach(([name, module]) => {
+    require.cache[name] = module;
+  });
+  return reader;
+};

@@ -85,6 +85,9 @@ pub struct Limits {
     pub max_cols: usize,
     pub max_total: usize,
     pub max_file: usize,
+    /// for WorksheetReader. It has rules of its own for formulas, and for texts without characters
+    /// or with white space around them. The cells where it matters it gets as text
+    pub is_stream: bool,
 }
 
 fn lossy(bytes: &[u8]) -> String {
@@ -95,7 +98,7 @@ fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\n' | b'\r' | b'\t')
 }
 
-fn ends_name(byte: u8) -> bool {
+pub fn ends_name(byte: u8) -> bool {
     is_space(byte) || byte == b'>' || byte == b'/'
 }
 
@@ -345,7 +348,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
         } else if rest.starts_with(b"</row>") && row > 0 {
             i += 6;
         } else if rest.len() > 2 && rest[1] == b'c' && ends_name(rest[2]) && row > 0 {
-            i = parse_cell(bytes, i, row, &mut s)?;
+            i = parse_cell(bytes, i, row, limits.is_stream, &mut s)?;
             cells_in_row += 1;
             if limits.max_cols > 0 && cells_in_row > limits.max_cols {
                 return Err(Fail::Error(format!(
@@ -375,7 +378,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
 }
 
 /// Parses the <c> that starts at `start`. Gives where it ends
-fn parse_cell(bytes: &[u8], start: usize, row: u32, s: &mut Sheet) -> Result<usize> {
+fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut Sheet) -> Result<usize> {
     let close = tag_end(bytes, start)?;
     let tag = &bytes[start + 2..close];
     let (mut col, mut style, mut t) = (0u32, 0, T::Number);
@@ -422,11 +425,17 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, s: &mut Sheet) -> Result<usi
         let mut formula: Option<Cow<str>> = None;
         let mut share: Option<Share> = None;
         loop {
+            let from = i;
             while i < bytes.len() && is_space(bytes[i]) {
                 i += 1;
             }
             if i < bytes.len() && bytes[i] != b'<' {
                 return refuse("text between the tags");
+            }
+            if is_stream && i > from && from > close + 1 {
+                i = skip_cell(bytes, i)?;
+                known = false;
+                break;
             }
             if i + 3 >= bytes.len() {
                 return refuse("cut cell");
@@ -507,7 +516,11 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, s: &mut Sheet) -> Result<usi
             }
         }
 
-        let has_formula = formula.as_deref().is_some_and(|f| !f.is_empty())
+        if is_stream {
+            known &= text != Some(b"") && inline.as_deref() != Some("");
+        }
+        let has_formula = (is_stream && formula.is_some())
+            || formula.as_deref().is_some_and(|f| !f.is_empty())
             || share
                 .as_ref()
                 .and_then(|share| share.kind.as_ref())
@@ -522,7 +535,9 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, s: &mut Sheet) -> Result<usi
                 }
                 T::Boolean => {
                     kind = BOOLEAN;
-                    to_integer(text).map(|n| if n == 0 { 0.0 } else { 1.0 })
+                    to_integer(text)
+                        .filter(|n| *n < 2 || !is_stream)
+                        .map(|n| if n == 0 { 0.0 } else { 1.0 })
                 }
                 T::Str | T::Error => {
                     kind = if t == T::Str { RESULT } else { ERROR };
@@ -557,7 +572,7 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, s: &mut Sheet) -> Result<usi
         } else if has_formula {
             kind |= FORMULA;
             let at = s.formulas.push(formula.as_deref().unwrap_or("")) as u32;
-            if let Some(share) = share {
+            if let Some(share) = share.filter(|_| !is_stream) {
                 s.shares.push(Share {
                     at,
                     cell: s.cols.len() as u32,
@@ -633,8 +648,15 @@ fn read_sheet(bytes: &[u8], limits: Limits) -> Result<SheetFile> {
         end = from + at;
         after = end + 12;
     }
-    let body = &bytes[from..end];
+    Ok(SheetFile {
+        head: lossy(&bytes[..open]),
+        tail: lossy(&bytes[after..]),
+        sheet: Some(read_rows(&bytes[from..end], limits)?),
+    })
+}
 
+/// What is in <sheetData>, or some rows of it
+pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
     let count = if limits.max_rows > 0 || limits.max_cols > 0 {
         1
     } else {
@@ -678,11 +700,7 @@ fn read_sheet(bytes: &[u8], limits: Limits) -> Result<SheetFile> {
         }));
         all.xml.extend(part.xml);
     }
-    Ok(SheetFile {
-        head: lossy(&bytes[..open]),
-        tail: lossy(&bytes[after..]),
-        sheet: Some(all),
-    })
+    Ok(all)
 }
 
 fn parse_strings(bytes: &[u8]) -> Result<Strings> {
@@ -727,7 +745,7 @@ fn parse_strings(bytes: &[u8]) -> Result<Strings> {
     Ok(out)
 }
 
-fn read_strings(bytes: &[u8]) -> Result<Strings> {
+pub fn read_strings(bytes: &[u8]) -> Result<Strings> {
     let from = if bytes.starts_with(b"<?xml ") { 2 } else { 0 };
     if memmem::find(bytes, b"<!").is_some() || memmem::find(&bytes[from..], b"<?").is_some() {
         return refuse("unusual shared strings");
