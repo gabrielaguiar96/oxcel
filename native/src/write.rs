@@ -80,14 +80,17 @@ fn letters(mut col: u32) -> Vec<u8> {
     out
 }
 
-/// `count` things in ranges of `min` or more
-fn ranges(count: usize, min: usize) -> Vec<std::ops::Range<usize>> {
-    let pieces = match rayon::current_num_threads() {
-        1 => 1,
-        n => n * 2,
+/// What one piece may have if there is only one thread: about 32 MB of XML
+const MAX_CELLS: usize = 800_000;
+
+/// `count` things in ranges of `min` or more. `cells` says how much XML they are
+fn ranges(count: usize, min: usize, cells: usize) -> Vec<std::ops::Range<usize>> {
+    let step = match rayon::current_num_threads() {
+        1 if cells <= MAX_CELLS => count.max(1),
+        1 => (count / cells.div_ceil(MAX_CELLS)).max(1),
+        // small enough to keep little XML in memory
+        n => (count / (n * 2)).clamp(min, min * 16),
     };
-    // small enough to keep little XML in memory
-    let step = (count / pieces).clamp(min, min * 16);
     (0..count.div_ceil(step).max(1))
         .map(|k| k * step..((k + 1) * step).min(count))
         .collect()
@@ -108,7 +111,7 @@ impl Sheet<'_> {
             .map(|col| [b"<c r=\"", &letters(col)[..]].concat())
             .collect();
         // which formula is the first one of each range
-        let ranges = ranges(self.rows.len(), 512);
+        let ranges = ranges(self.rows.len(), 512, self.cols.len());
         let mut formula = 0;
         let mut cell = 0;
         let starts: Vec<usize> = ranges
@@ -240,7 +243,7 @@ impl Sheet<'_> {
 
 impl Strings<'_> {
     fn pack(&self, level: u32) -> Vec<Piece> {
-        let ranges = ranges(self.list.len(), 1024);
+        let ranges = ranges(self.list.len(), 1024, self.list.len());
         let last = ranges.len() - 1;
         ranges
             .into_par_iter()

@@ -32,6 +32,18 @@ fn is_unusual(name: &str) -> bool {
     false
 }
 
+/// The extra fields of a file: none is cut, and none is another name for the file
+fn is_usual_extra(mut fields: &[u8]) -> bool {
+    while fields.len() >= 4 {
+        let size = 4 + u16_at(fields, 2);
+        if size > fields.len() || u16_at(fields, 0) == 0x7075 {
+            return false;
+        }
+        fields = &fields[size..];
+    }
+    true
+}
+
 /// The files in a zip, in the order of the directory
 pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
     if bytes.len() < 22 {
@@ -70,6 +82,10 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
         let raw_name = &bytes[p + 46..name_end];
         let name = String::from_utf8_lossy(raw_name);
         let name = name.strip_prefix('/').unwrap_or(&name).to_string();
+        let extra_end = name_end + u16_at(bytes, p + 30);
+        if extra_end > end || !is_usual_extra(&bytes[name_end..extra_end]) {
+            return refuse("unusual extra fields");
+        }
         let is_folder = bytes[p + 38] & 0x10 != 0;
         p = name_end + u16_at(bytes, p + 30) + u16_at(bytes, p + 32);
 

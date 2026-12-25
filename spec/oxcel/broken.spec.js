@@ -5,7 +5,7 @@ const fuzz = require('../../scripts/fuzz');
 const engines = verquire('engine');
 
 // these found a difference once
-const FOUND = [4, 7, 99, 114, 130, 275, 318, 325, 366, 457, 459, 550, 566, 666, 719, 1053, 1221, 1386, 1628, 1637, 10893, 21095, 22556];
+const FOUND = [4, 7, 99, 114, 130, 275, 318, 325, 366, 457, 459, 550, 566, 666, 719, 1053, 1221, 1386, 1628, 1637, 10893, 21095, 22556, 50019];
 
 describe('broken files', function() {
   this.timeout(60000);

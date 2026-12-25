@@ -164,6 +164,8 @@ module.exports = fuzz;
 
 if (require.main === module) {
   engines.strict = false;
+  // two errors with different texts are not what this looks for
+  process.env.OXCEL_MAX_UNPACKED_MB = 1e6;
   const [first = 1, count = 1000] = process.argv.slice(2).map(Number);
   fuzz(first, count).then(({same, errors, different}) => {
     different.slice(0, +process.env.FUZZ_SHOW || 12).forEach(({seed, name, expected, actual}) => console.log(`${seed} ${name}\n  exceljs ${expected}\n  oxcel   ${actual}`));
