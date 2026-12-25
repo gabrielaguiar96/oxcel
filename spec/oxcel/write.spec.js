@@ -134,6 +134,7 @@ describe('writing', function() {
     const build = (lib, seed, nRows, nCols, plain) => {
       const r = random(seed);
       const wb = new lib.Workbook();
+      wb.created = wb.modified = new Date(1.6e12);
       const ws = wb.addWorksheet('tabela');
       const kinds = Array.from({length: nCols}, () => KINDS[Math.floor(r() * (plain ? 10 : KINDS.length))]);
       const formats = kinds.map(() => (r() > 0.6 ? FORMATS[Math.floor(r() * 3)] : undefined));
@@ -155,6 +156,63 @@ describe('writing', function() {
         await compare(build(ExcelJS, ...args), build(Original, ...args));
       } catch (e) {
         e.message = `${args}: ${e.message}`;
+        throw e;
+      }
+    }
+  });
+
+  // the engine finds the strings that are there more than once, after the first 1024
+  it('gives the same shared strings for many kinds of texts', async () => {
+    const random = seed => () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const WORDS = ['ação', 'linha', '<b>', '&', 'x', ' ', '\n', '😀', 'Ünï', "'", '"', 'compridíssima', '1', '0'];
+    const build = (lib, seed, {nRows, different, words, special, broken}) => {
+      const r = random(seed);
+      const int = n => Math.floor(r() * n);
+      const wb = new lib.Workbook();
+      wb.created = wb.modified = new Date(1.6e12);
+      const text = () => {
+        if (broken && r() < 0.01) return ['a\ud800', 'a\udc00', '\ufffd', 'a\ufffd'][int(4)];
+        const word = random(int(different) + 1);
+        return Array.from({length: words}, () => WORDS[Math.floor(word() * WORDS.length)] + Math.floor(word() * 99)).join('');
+      };
+      for (let k = 0; k < 3; k++) {
+        const ws = wb.addWorksheet(`aba ${k}`);
+        for (let n = 1; n <= nRows; n++) {
+          const row = ws.addRow([text(), n, text(), text(), `só ${k} ${n}`, null, '']);
+          if (special && r() < special) {
+            const cell = row.getCell(1 + int(6));
+            cell.value = [
+              {richText: [{text: text()}, {font: {bold: true}, text: 'b'}]},
+              {richText: [{text: 'sempre'}]},
+              {text: text(), hyperlink: 'http://a.b/'},
+              {formula: 'A1', result: text()},
+            ][int(4)];
+            if (r() < 0.3) cell.note = text();
+          }
+        }
+        if (special) ws.mergeCells(2, 1, 3, 2);
+      }
+      return wb;
+    };
+    const cases = [
+      {nRows: 1500, different: 3000, words: 2},
+      {nRows: 1500, different: 1e9, words: 3},
+      {nRows: 900, different: 1500, words: 1, special: 0.01},
+      {nRows: 900, different: 2000, words: 2, special: 0.001},
+      {nRows: 1200, different: 2500, words: 1, broken: true},
+      {nRows: 700, different: 5000, words: 30},
+      {nRows: 3, different: 5000, words: 2000},
+      {nRows: 40, different: 5, words: 1, special: 0.3, broken: true},
+    ];
+    for (let seed = 1; seed <= 16; seed++) {
+      const args = [seed, cases[seed % cases.length]];
+      try {
+        await compare(build(ExcelJS, ...args), build(Original, ...args));
+      } catch (e) {
+        e.message = `${JSON.stringify(args)}: ${e.message}`;
         throw e;
       }
     }

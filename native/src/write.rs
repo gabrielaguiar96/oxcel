@@ -112,6 +112,42 @@ fn ranges(count: usize, min: usize, cells: usize) -> Vec<std::ops::Range<usize>>
         .collect()
 }
 
+/// A short text that is in many cells. To copy a fixed number of bytes and take back the last ones
+/// is much faster than to copy as many as there are
+struct Short {
+    bytes: [u8; 32],
+    length: usize,
+}
+
+impl Short {
+    /// `text` has 32 bytes at most
+    fn new(text: &[u8]) -> Self {
+        let mut bytes = [0; 32];
+        bytes[..text.len()].copy_from_slice(text);
+        Short {
+            bytes,
+            length: text.len(),
+        }
+    }
+
+    #[inline(always)]
+    fn put(&self, out: &mut Vec<u8>) {
+        let length = out.len() + self.length;
+        out.extend_from_slice(&self.bytes);
+        out.truncate(length);
+    }
+}
+
+/// What the cells of a sheet have in common
+struct Common<'a> {
+    /// `<c r="A` for each column
+    opens: Vec<Short>,
+    /// `" s="1" t="s"><v>` for each style and each of the first four kinds
+    tags: Vec<Short>,
+    /// the final indexes of the shared strings
+    ids: Option<&'a [u32]>,
+}
+
 /// Where the next row starts in the lists of the sheet
 struct Cursor {
     attribute: usize,
@@ -126,7 +162,6 @@ impl Sheet<'_> {
         level == DEFAULT_LEVEL && others <= self.types.len() / 16
     }
 
-    /// `ids` are the final indexes of the shared strings
     fn pack(&self, level: u32, ids: Option<&[u32]>) -> Vec<Piece> {
         if self.rows.is_empty() {
             return vec![zip::pack(
@@ -137,9 +172,20 @@ impl Sheet<'_> {
             )];
         }
         let max_col = self.cols.iter().max().copied().unwrap_or(0);
-        let opens: Vec<Vec<u8>> = (0..=max_col)
-            .map(|col| [b"<c r=\"", &letters(col)[..]].concat())
-            .collect();
+        let max_style = self.styles.iter().max().copied().unwrap_or(0);
+        let common = Common {
+            opens: (0..=max_col)
+                .map(|col| Short::new(&[b"<c r=\"", &letters(col)[..]].concat()))
+                .collect(),
+            tags: (0..=max_style)
+                .flat_map(|style| ["/>", "><v>", " t=\"s\"><v>", " t=\"b\"><v>"].map(|end| (style, end)))
+                .map(|(style, end)| match style {
+                    0 => Short::new(format!("\"{end}").as_bytes()),
+                    _ => Short::new(format!("\" s=\"{style}\"{end}").as_bytes()),
+                })
+                .collect(),
+            ids,
+        };
         let plain = self.is_plain(level);
         // `Packer` does not need the whole XML in memory
         let ranges = ranges(self.rows.len(), 512, if plain { 0 } else { self.cols.len() });
@@ -195,7 +241,7 @@ impl Sheet<'_> {
                     for r in range {
                         let start = packer.xml.len();
                         marks.clear();
-                        self.render::<true>(&mut packer.xml, r, &mut cursor, &opens, ids, &mut marks);
+                        self.render::<true>(&mut packer.xml, r, &mut cursor, &common, &mut marks);
                         packer.row(start, &marks);
                     }
                     tail(&mut packer.xml);
@@ -205,7 +251,7 @@ impl Sheet<'_> {
                 let mut out = Vec::with_capacity(cells * 40 + range.len() * 64 + 1024);
                 head(&mut out);
                 for r in range {
-                    self.render::<false>(&mut out, r, &mut cursor, &opens, ids, &mut vec![]);
+                    self.render::<false>(&mut out, r, &mut cursor, &common, &mut vec![]);
                 }
                 tail(&mut out);
                 zip::pack(out, level, k == 0, k == last)
@@ -220,12 +266,10 @@ impl Sheet<'_> {
         out: &mut Vec<u8>,
         r: usize,
         cursor: &mut Cursor,
-        opens: &[Vec<u8>],
-        ids: Option<&[u32]>,
+        common: &Common,
         marks: &mut Vec<Mark>,
     ) {
-        let mut buffer = itoa::Buffer::new();
-        let number = buffer.format(self.rows[r]).as_bytes();
+        let number = Short::new(itoa::Buffer::new().format(self.rows[r]).as_bytes());
         let attributes = self
             .attributes
             .get(cursor.attribute)
@@ -234,7 +278,7 @@ impl Sheet<'_> {
             cursor.attribute += 1;
         }
         out.extend_from_slice(b"<row r=\"");
-        out.extend_from_slice(number);
+        number.put(out);
         out.push(b'"');
         if let Some(a) = attributes {
             out.extend_from_slice(a.before.as_bytes());
@@ -272,51 +316,49 @@ impl Sheet<'_> {
                 }
                 continue;
             }
-            out.extend_from_slice(&opens[self.cols[i] as usize]);
+            common.opens[self.cols[i] as usize].put(out);
             mark.number = out.len();
-            out.extend_from_slice(number);
+            number.put(out);
             mark.more = out.len();
+            if kind < XML {
+                common.tags[self.styles[i] as usize * 4 + kind as usize].put(out);
+                mark.value = out.len();
+                match (kind, common.ids) {
+                    (EMPTY, _) => {}
+                    (SHARED, Some(ids)) => put_integer(out, ids[value as usize]),
+                    _ => put_number(out, value),
+                }
+                mark.end = out.len();
+                if kind != EMPTY {
+                    out.extend_from_slice(b"</v></c>");
+                }
+                if MARK {
+                    marks.push(mark);
+                }
+                continue;
+            }
+            // a cell with a formula. The packer does not know its parts
             out.push(b'"');
             if self.styles[i] > 0 {
                 out.extend_from_slice(b" s=\"");
                 put_integer(out, self.styles[i]);
                 out.push(b'"');
             }
-            if kind == EMPTY {
-                out.extend_from_slice(b"/>");
-                if MARK {
-                    mark.value = out.len();
-                    mark.end = out.len();
-                    marks.push(mark);
-                }
-                continue;
-            }
             let result = kind & !FORMULA;
             out.extend_from_slice(match result {
-                SHARED => b" t=\"s\">",
-                BOOLEAN => b" t=\"b\">",
-                RESULT => b" t=\"str\">",
-                _ => b">",
+                BOOLEAN => b" t=\"b\"><f>",
+                RESULT => b" t=\"str\"><f>",
+                _ => b"><f>",
             });
-            if kind & FORMULA != 0 {
-                out.extend_from_slice(b"<f>");
-                escape(out, self.formulas[cursor.formula]);
-                out.extend_from_slice(b"</f>");
-                cursor.formula += 1;
-            }
+            escape(out, self.formulas[cursor.formula]);
+            out.extend_from_slice(b"</f>");
+            cursor.formula += 1;
             if result != EMPTY {
                 out.extend_from_slice(b"<v>");
-                mark.value = out.len();
-                if let (SHARED, Some(ids)) = (result, ids) {
-                    put_integer(out, ids[value as usize]);
-                } else if result == RESULT {
+                if result == RESULT {
                     escape(out, self.strings[value as usize]);
                 } else {
                     put_number(out, value);
-                }
-                // of a cell with a formula or a text nothing is known
-                if kind < XML {
-                    mark.end = out.len();
                 }
                 out.extend_from_slice(b"</v>");
             }
