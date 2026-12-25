@@ -167,14 +167,15 @@ describe('writing', function() {
       seed = (seed * 1103515245 + 12345) % 2147483648;
       return seed / 2147483648;
     };
-    const WORDS = ['ação', 'linha', '<b>', '&', 'x', ' ', '\n', '😀', 'Ünï', "'", '"', 'compridíssima', '1', '0'];
+    // no emoji: in a long file the original breaks some of them (see the test after this one)
+    const WORDS = ['ação', 'linha', '<b>', '&', 'x', ' ', '\n', 'Ünï', "'", '"', 'compridíssima', '1', '0'];
     const build = (lib, seed, {nRows, different, words, special, broken}) => {
       const r = random(seed);
       const int = n => Math.floor(r() * n);
       const wb = new lib.Workbook();
       wb.created = wb.modified = new Date(1.6e12);
       const text = () => {
-        if (broken && r() < 0.01) return ['a\ud800', 'a\udc00', '\ufffd', 'a\ufffd'][int(4)];
+        if (broken && r() < 0.01) return ['a\ud800', 'a\udc00', '\ufffd', 'a\ufffd', '😀'][int(5)];
         const word = random(int(different) + 1);
         return Array.from({length: words}, () => WORDS[Math.floor(word() * WORDS.length)] + Math.floor(word() * 99)).join('');
       };
@@ -216,6 +217,16 @@ describe('writing', function() {
         throw e;
       }
     }
+  });
+
+  // JSZip cuts a text into pieces of 16384 characters, and half of an emoji is not UTF-8
+  it('keeps each emoji of a long file, which the original does not', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('a');
+    const texts = Array.from({length: 5000}, (_, i) => `${'x'.repeat(i % 7)}😀😀😀 ${i}`);
+    texts.forEach(text => ws.addRow([text]));
+    const xml = (await parts(await wb.xlsx.writeBuffer()))['xl/sharedStrings.xml'].toString();
+    expect(xml.match(/<t>[^<]*/g).map(t => t.slice(3))).to.deep.equal(texts);
   });
 
   it('gives the same parts after random operations', async () => {
