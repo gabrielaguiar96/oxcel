@@ -250,9 +250,11 @@ describe('the same as ExcelJS', function() {
     for (let at = bomb.indexOf(real); at >= 0; at = bomb.indexOf(real, at)) bomb.writeUInt32LE(100, at);
     const code = `
       const {Workbook} = require('./lib/exceljs.nodejs');
-      const before = process.resourceUsage().maxRSS;
+      // KB, but bytes in Node 18 on a Mac
+      const peak = () => process.resourceUsage().maxRSS / (process.resourceUsage().maxRSS > 1e7 ? 1e6 : 1e3);
+      const before = peak();
       new Workbook().xlsx.load('${bomb.toString('base64')}', {base64: true}).then(() => 'read', error => error.message).then(message => {
-        console.log(JSON.stringify({message, grown: (process.resourceUsage().maxRSS - before) / 1024}));
+        console.log(JSON.stringify({message, grown: peak() - before}));
       });`;
     const {message, grown} = JSON.parse(run(code));
     expect(message).to.equal('Bug : uncompressed data size mismatch');
