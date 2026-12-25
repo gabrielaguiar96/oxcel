@@ -302,7 +302,8 @@ describe('WorkbookWriter, the same as ExcelJS', function() {
       expect(look(actual)).to.deep.equal(look(expected));
       expect(actual.buffer.includes('PK\x06\x06')).to.equal(expected.buffer.includes('PK\x06\x06'));
       // the zlib of Bun on Linux makes smaller files than the others
-      expect(actual.buffer.length).to.be.below(expected.buffer.length * 1.3);
+      const most = process.versions.bun && process.platform === 'linux' ? 1.3 : 1.05;
+      expect(actual.buffer.length).to.be.below(expected.buffer.length * most);
     });
   });
 

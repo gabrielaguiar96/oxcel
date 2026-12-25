@@ -325,6 +325,34 @@ describe('WorkbookReader, the same as ExcelJS', function() {
     });
   });
 
+  it('the stream of the user comes to its end', async () => {
+    const buffer = await long();
+    const readAll = async input => {
+      let count = 0;
+      for await (const ws of new WorkbookReader(input, {})) {
+        for await (const row of ws) count = row.number;
+      }
+      expect(count).to.equal(60000);
+    };
+
+    let isSent = false;
+    const slow = new Readable({
+      read() {
+        if (isSent) setTimeout(() => this.push(null), 50);
+        else this.push(buffer);
+        isSent = true;
+      },
+    });
+    const end = new Promise(resolve => slow.on('end', resolve));
+    await readAll(slow);
+    await end;
+
+    const file = fs.createReadStream(toFile(buffer));
+    const close = new Promise(resolve => file.on('close', resolve));
+    await readAll(file);
+    await close;
+  });
+
   it('events, with sheets that nobody waits for', async () => {
     const reader = new WorkbookReader(toFile(await long()), {worksheets: 'emit', sharedStrings: 'cache', hyperlinks: 'emit'});
     let rows = 0;
@@ -421,6 +449,21 @@ describe('WorkbookReader, the same as ExcelJS', function() {
       closed.write((await withXml()).subarray(0, 100));
       setTimeout(() => closed.destroy(), 10);
       expect((await failure(closed)).message).to.match(/closed|premature/i);
+    });
+
+    it('of an input that was closed before', async () => {
+      const closed = new PassThrough();
+      closed.destroy();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect((await failure(closed)).message).to.match(/closed/);
+      const used = inPieces(await withXml(), 1000);
+      for await (const chunk of used) expect(chunk.length).to.be.above(0);
+      expect((await failure(used)).message).to.equal('FILE_ENDED');
+      const broken = new PassThrough();
+      broken.on('error', () => {});
+      broken.destroy(new Error('lost'));
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(!!(await failure(broken))).to.equal(true);
     });
 
     it('of a file that is not a zip, or only a part of one', async () => {
