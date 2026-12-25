@@ -1,4 +1,4 @@
-// Runs the test suites, some at a time: node scripts/test.js [js,rust,legacy] [node,bun]
+// Runs the test suites, some at a time: node scripts/test.js [js,rust,auto,legacy] [node,bun]
 // The ExcelJS suites write to fixed paths, so each run has its own folder.
 const {spawn} = require('child_process');
 const fs = require('fs');
@@ -7,7 +7,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const mocha = path.join(root, 'node_modules/mocha/bin/_mocha');
-const [engines = 'js,rust,legacy', runtimes = 'node,bun'] = process.argv.slice(2);
+const [engines = 'js,rust,auto,legacy', runtimes = 'node,bun'] = process.argv.slice(2);
 
 const SUITES = {
   unit: ['--require', './spec/config/setup-unit', 'spec/unit'],
@@ -29,7 +29,7 @@ const run = ({engine, runtime, suite}) =>
     const args = [mocha, '--exit', '--timeout', '30000', '--reporter', 'dot', '--recursive', '--require', './spec/config/setup'];
     const child = spawn(runtime, [...args, ...SUITES[suite]], {
       cwd: folder(),
-      env: {...process.env, OXCEL_ENGINE: engine},
+      env: {...process.env, OXCEL_ENGINE: engine === 'auto' ? '' : engine},
     });
     let output = '';
     child.stdout.on('data', data => (output += data));

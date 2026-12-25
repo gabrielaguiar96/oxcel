@@ -80,7 +80,8 @@ const ODD_CELLS = {
   'booleans': '<row r="1"><c r="A1" t="b"><v>1</v></c><c r="B1" t="b"><v>0</v></c><c r="C1" t="b"><v>true</v></c><c r="D1" t="b"><f>A1</f><v>0</v></c></row>',
   'entities': '<row r="1"><c r="A1" t="str"><v>a &amp;amp; b &lt;&#65;&#x42;&gt;</v></c><c r="B1" t="inlineStr"><is><t>a &amp;amp; b</t></is></c><c r="C1" t="str"><f>"&amp;amp;"&amp;"x"</f><v>&amp;lt;</v></c></row>',
   'line ends': '<row r="1"><c r="A1" t="str"><v>a\r\nb\rc&#13;d</v></c><c r="B1" t="inlineStr"><is><t xml:space="preserve"> a\r\n</t></is></c></row>',
-  'inline rich text': '<row r="1"><c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="B1" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>x</t></rPh></is></c><c r="C1" t="inlineStr"><is><t/></is></c></row>',
+  'inline rich text': '<row r="1"><c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="C1" t="inlineStr"><is><t/></is></c></row>',
+  'inline phonetic text': '<row r="1"><c r="B1" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>x</t></rPh></is></c><c r="C1"><v>1</v></c></row><row r="2"><c r="A2"><v>1</v></c></row>',
   'formulas': '<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="str"><f>"a"</f><v>a</v></c><c r="C1" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="D1"><f>A1</f></c><c r="E1"><f ca="1">NOW()</f><v>0</v></c><c r="F1"><f/><v>3</v></c><c r="G1" t="s"><f>B1</f><v>0</v></c></row>',
   'shared formulas': '<row r="1"><c r="A1"><f t="shared" ref="A1:A3" si="0">B1*2</f><v>2</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>4</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"></f><v>6</v></c><c r="B3"><f t="array" ref="B3:B4">A1:A2</f><v>1</v></c></row>',
   'errors': '<row r="1"><c r="A1" t="e"><v>#N/A</v></c></row>',
@@ -90,6 +91,7 @@ const ODD_CELLS = {
   'row attributes': '<row r="1" spans="1:2" s="1" customFormat="1" ht="20.5" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1" outlineLevel="2"/><row r="3" hidden="true" ht="0"></row><row r="4" collapsed="1"><c r="B4"><v>1</v></c></row>',
   'single quotes and spaces': "<row  r='1' ><c  r = 'A1'  s='1' ><v>1</v></c >\n<c\n r=\"B1\"><v>2</v></c></row >",
   'single quotes and odd spaces': "<row  r='1' ><c  r = 'A1'  s='1' ><v>1</v></c>\n<c\n r=\"B1\"><v>2</v></c></row>",
+  'single quotes': "<row  r='1' ><c  r='A1'  s='1' ><v>1</v></c>\n<c\n r=\"B1\"><v>2</v></c></row>",
   'attributes with > inside': '<row r="1" x="a"><c r="A1"><f ref="A1">A2&gt;1</f><v>1</v></c></row>',
   'comments': '<row r="1"><!-- <c r="B1"><v>9</v></c> --><c r="A1"><v>1</v></c></row>',
   'a comment in a cell': '<row r="1"><c r="A1"><!-- <v>3</v> --><v>1</v></c><c r="B1"><v>1<!-- 2 -->5</v></c></row>',
@@ -104,7 +106,7 @@ const ODD_CELLS = {
 };
 
 // what the engines give back to the original code
-const REFUSED = ['single quotes and spaces', 'comments', 'a cell without a reference', 'an address of another row', 'an unknown entity'];
+const REFUSED = ['inline phonetic text', 'single quotes and odd spaces', 'single quotes and spaces', 'comments', 'a cell without a reference', 'an address of another row', 'an unknown entity'];
 
 const STRINGS = {
   'plain': '<si><t>a</t></si><si><t xml:space="preserve"> b </t></si><si><t/></si><si/><si><t></t></si>',

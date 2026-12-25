@@ -8,6 +8,7 @@ const {operations, apply} = require('./random-sheet');
 const {parts, expectSameParts, corpus} = require('./oracle');
 
 const ExcelJS = verquire('exceljs');
+const engines = verquire('engine');
 
 const IMAGE = path.join(__dirname, '../integration/data/image.png');
 
@@ -72,11 +73,18 @@ const everything = (lib, {date1904, conditional = true} = {}) => {
   return wb;
 };
 
-const compare = async (actual, expected, options) =>
+const compare = async (actual, expected, options) => {
+  // a file without dates gets the time of the write
+  const now = new Date();
+  [actual, expected].forEach(wb => {
+    wb.created = wb.created || now;
+    wb.modified = wb.modified || now;
+  });
   expectSameParts(
     await parts(await actual.xlsx.writeBuffer(options)),
     await parts(await expected.xlsx.writeBuffer(options))
   );
+};
 
 describe('writing', function() {
   this.timeout(60000);
@@ -154,15 +162,32 @@ describe('writing', function() {
     await compare(actual, expected);
   });
 
-  it('takes the content of the time of the call', async () => {
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('a');
-    ws.addRow(['antes']);
-    const promise = wb.xlsx.writeBuffer();
-    ws.getCell('A1').value = 'depois';
-    const copy = new Original.Workbook();
-    await copy.xlsx.load(await promise);
-    expect(copy.getWorksheet('a').getCell('A1').value).to.equal('antes');
+  // With an engine, and when only the original code can do it. One thing is not the same: a change inside
+  // of a rich text object during the write is in the file of ExcelJS, and not in ours
+  [undefined, {zip: {comment: 'x'}}].forEach(options => {
+    it(`takes the content of the time of the call with ${JSON.stringify(options)}`, async () => {
+      const {strict} = engines;
+      engines.strict = false;
+      try {
+        const seen = [];
+        for (const lib of [ExcelJS, Original]) {
+          const wb = new lib.Workbook();
+          const ws = wb.addWorksheet('a');
+          ws.addRow(['antes', {richText: [{text: 'antes'}]}]);
+          const promise = wb.xlsx.writeBuffer(options);
+          ws.getCell('A1').value = 'depois';
+          ws.getCell('B1').value = 'depois';
+          ws.addRow(['depois']);
+          wb.addWorksheet('b');
+          const copy = new Original.Workbook();
+          await copy.xlsx.load(await promise);
+          seen.push(copy.worksheets.map(sheet => [sheet.name, sheet.getSheetValues()]));
+        }
+        expect(seen[0]).to.deep.equal(seen[1]);
+      } finally {
+        engines.strict = strict;
+      }
+    });
   });
 
   it('ends the stream and gives back the xlsx object', async () => {

@@ -1,0 +1,29 @@
+[package]
+name = "oxcel"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+itoa = "1"
+libdeflater = "1"
+memchr = "2"
+napi = "3"
+napi-derive = "3"
+rayon = "1"
+ryu-js = "1"
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# macOS does not load the library if the linker strips it
+strip = "none"
