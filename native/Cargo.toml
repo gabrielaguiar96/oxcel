@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 crc32fast = "1"
+foldhash = "0.2"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 itoa = "1"
 libdeflater = "1"

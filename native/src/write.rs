@@ -4,6 +4,7 @@ use crate::pack::{Mark, Packer};
 use crate::zip::{self, Piece};
 use crate::WriteRowAttributes;
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 pub struct Sheet<'a> {
     pub head: &'a str,
@@ -23,6 +24,8 @@ pub struct Sheet<'a> {
 
 pub struct Strings<'a> {
     pub count: u32,
+    /// `list` may have a text more than once
+    pub has_repeats: bool,
     pub list: Vec<&'a str>,
     /// index and XML of the ones with format
     pub rich: Vec<(usize, &'a str)>,
@@ -123,7 +126,8 @@ impl Sheet<'_> {
         level == DEFAULT_LEVEL && others <= self.types.len() / 16
     }
 
-    fn pack(&self, level: u32) -> Vec<Piece> {
+    /// `ids` are the final indexes of the shared strings
+    fn pack(&self, level: u32, ids: Option<&[u32]>) -> Vec<Piece> {
         if self.rows.is_empty() {
             return vec![zip::pack(
                 format!("{}<sheetData/>{}", self.head, self.tail).into_bytes(),
@@ -189,7 +193,7 @@ impl Sheet<'_> {
                     for r in range {
                         let start = packer.xml.len();
                         marks.clear();
-                        self.render::<true>(&mut packer.xml, r, &mut cursor, &opens, &mut marks);
+                        self.render::<true>(&mut packer.xml, r, &mut cursor, &opens, ids, &mut marks);
                         packer.row(start, &marks);
                     }
                     tail(&mut packer.xml);
@@ -199,7 +203,7 @@ impl Sheet<'_> {
                 let mut out = Vec::with_capacity(cells * 40 + range.len() * 64 + 1024);
                 head(&mut out);
                 for r in range {
-                    self.render::<false>(&mut out, r, &mut cursor, &opens, &mut vec![]);
+                    self.render::<false>(&mut out, r, &mut cursor, &opens, ids, &mut vec![]);
                 }
                 tail(&mut out);
                 zip::pack(out, level, k == 0, k == last)
@@ -215,6 +219,7 @@ impl Sheet<'_> {
         r: usize,
         cursor: &mut Cursor,
         opens: &[Vec<u8>],
+        ids: Option<&[u32]>,
         marks: &mut Vec<Mark>,
     ) {
         let mut buffer = itoa::Buffer::new();
@@ -297,7 +302,9 @@ impl Sheet<'_> {
             if result != EMPTY {
                 out.extend_from_slice(b"<v>");
                 mark.value = out.len();
-                if result == RESULT {
+                if let (SHARED, Some(ids)) = (result, ids) {
+                    put_integer(out, ids[value as usize]);
+                } else if result == RESULT {
                     escape(out, self.strings[value as usize]);
                 } else {
                     put_number(out, value);
@@ -324,6 +331,33 @@ impl Sheet<'_> {
 }
 
 impl Strings<'_> {
+    /// Leaves each text in the list only once. Gives the new index for each old one
+    fn unique(&mut self) -> Vec<u32> {
+        let mut found = HashMap::with_capacity_and_hasher(self.list.len(), foldhash::fast::RandomState::default());
+        let mut rich = self.rich.iter_mut().peekable();
+        let mut n = 0;
+        (0..self.list.len())
+            .map(|i| {
+                let text = self.list[i];
+                let id = match rich.next_if(|(index, _)| *index == i) {
+                    Some((index, _)) => {
+                        *index = n;
+                        n
+                    }
+                    None => *found.entry(text).or_insert(n),
+                };
+                if id == n {
+                    self.list[n] = text;
+                    n += 1;
+                }
+                if i + 1 == self.list.len() {
+                    self.list.truncate(n);
+                }
+                id as u32
+            })
+            .collect()
+    }
+
     fn pack(&self, level: u32) -> Vec<Piece> {
         // The texts differ, so a longer search finds little. This gives the size of zlib at level 6
         let level = if level == DEFAULT_LEVEL { 4 } else { level };
@@ -366,13 +400,17 @@ impl Strings<'_> {
     }
 }
 
-pub fn write(parts: Vec<(String, Data)>, level: u32) -> Result<Vec<u8>> {
+pub fn write(mut parts: Vec<(String, Data)>, level: u32) -> Result<Vec<u8>> {
+    let ids = parts.iter_mut().find_map(|(_, data)| match data {
+        Data::Strings(strings) if strings.has_repeats => Some(strings.unique()),
+        _ => None,
+    });
     let files = parts
         .into_par_iter()
         .map(|(name, data)| {
             let pieces = match data {
                 Data::Bytes(bytes) => vec![zip::pack(bytes.to_vec(), level, true, true)],
-                Data::Sheet(sheet) => sheet.pack(level),
+                Data::Sheet(sheet) => sheet.pack(level, ids.as_deref()),
                 Data::Strings(strings) => strings.pack(level),
             };
             (name, pieces)

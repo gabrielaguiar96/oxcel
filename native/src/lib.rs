@@ -291,6 +291,7 @@ pub struct WriteSheet {
 #[napi(object)]
 pub struct WriteStrings {
     pub count: u32,
+    pub has_repeats: bool,
     pub list: JoinedTexts,
     pub rich: Vec<IndexText>,
 }
@@ -331,6 +332,7 @@ impl WritePart {
         if let Some(s) = &self.strings {
             return write::Data::Strings(write::Strings {
                 count: s.count,
+                has_repeats: s.has_repeats,
                 list: s.list.list(),
                 rich: s
                     .rich
