@@ -1,6 +1,8 @@
 /* eslint-disable max-classes-per-file */
 // Things that people do with ExcelJS and that were different here once.
 const {execFileSync} = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const JSZip = require('jszip');
 const Original = require('exceljs-original');
@@ -8,6 +10,7 @@ const {parts} = require('./oracle');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
+const platform = verquire('engine/platform');
 
 const ROOT = path.join(__dirname, '../..');
 const MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
@@ -287,5 +290,17 @@ describe('the same as ExcelJS', function() {
         console.log(JSON.stringify(copy.worksheets[0].getRow(3000).values));
       });`;
     expect(run(code, {OXCEL_THREADS: '1'})).to.equal('[null,2999,"ação 2999","😀2999"]');
+  });
+
+  it('loads the binary that OXCEL_BINARY says, or fails', () => {
+    const code = 'process.stdout.write(String((require("./lib/engine").engine || {}).name))';
+    const file = path.join(os.tmpdir(), `oxcel-${process.pid}.node`);
+    fs.copyFileSync(path.join(__dirname, `../../native/oxcel.${platform()}.node`), file);
+    try {
+      expect(run(code, {OXCEL_ENGINE: '', OXCEL_BINARY: file})).to.equal('rust');
+    } finally {
+      fs.unlinkSync(file);
+    }
+    expect(() => run(code, {OXCEL_ENGINE: '', OXCEL_BINARY: file})).to.throw();
   });
 });

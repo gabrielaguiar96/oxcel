@@ -21,6 +21,7 @@ All are environment variables, and all are optional.
 | Name | What it does | Default |
 | --- | --- | --- |
 | `OXCEL_ENGINE` | `rust`, `js` or `legacy` (the original ExcelJS code). Forces one and disables the fallback. | Rust if its binary loads, else JavaScript |
+| `OXCEL_BINARY` | Path of the Rust binary (`native/oxcel.<system>.node`). Set it when a bundler puts your server in one file: the binary is not in the bundle. If it does not load, that is an error. | The one in the package |
 | `OXCEL_THREADS` | Threads of the Rust engine. | The cores the process may use, at most 8 |
 | `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
 
