@@ -1,0 +1,191 @@
+// The files must have the same parts as the files of the original ExcelJS, byte for byte.
+const {PassThrough} = require('stream');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const Original = require('exceljs-original');
+const {operations, apply} = require('./random-sheet');
+const {parts, expectSameParts, corpus} = require('./oracle');
+
+const ExcelJS = verquire('exceljs');
+
+const IMAGE = path.join(__dirname, '../integration/data/image.png');
+
+const everything = (lib, {date1904, conditional = true} = {}) => {
+  const wb = new lib.Workbook();
+  wb.created = wb.modified = new Date(1.6e12);
+  wb.creator = 'me <&>';
+  if (date1904) wb.properties.date1904 = true;
+
+  const ws = wb.addWorksheet('Tudo & "mais"', {views: [{state: 'frozen', ySplit: 1}]});
+  ws.columns = [
+    {header: 'Número', key: 'n', width: 12, style: {numFmt: '#,##0.00'}},
+    {header: 'Texto', key: 't', style: {font: {bold: true}}},
+    {header: 'Data', key: 'd'},
+    {header: 'Lógico', key: 'b', hidden: true},
+  ];
+  const numbers = [0, -0, 1, -1.5, 0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, 2 ** 53, 1 / 3, 5e-324, NaN, Infinity];
+  numbers.forEach((n, i) => {
+    ws.addRow({n, t: `linha ${i % 3}`, d: new Date(1.5e12 + i * 86400000 + i), b: i % 2 === 0});
+  });
+  const strings = ['', ' a ', 'a\nb', 'a\r\nb', 'a\tb', '<a href="x">&amp;\'</a>', 'a\0b', '\x01\x1f\x7f', 'ação', '😀', '\ud800', '\udc00', '\u00a0x', '\ufeff', '\u0085', '_x0041_', '</t>', ']]>', 'toString', '__proto__', '5'];
+  strings.forEach(s => ws.addRow([1, s, s]));
+  ws.addRow([new Date(NaN)]);
+  ws.addRow([null, null, 'depois de vazio']);
+  ws.addRow([]);
+  ws.addRow([, , , 'só a quarta']); // eslint-disable-line no-sparse-arrays
+  ws.addRow([{formula: 'A2+1', result: 1}, {formula: 'B2&"<"', result: 'x<y'}, {formula: 'NOW()', result: new Date(1.6e12)}, {formula: 'TRUE()', result: true}]);
+  ws.addRow([{formula: '1/0', result: {error: '#DIV/0!'}}, {formula: 'A1'}, {error: '#N/A'}, {json: [1]}]);
+  ws.addRow([{text: 'site', hyperlink: 'http://a.b/?c&d', tooltip: 'dica'}, {text: 5, hyperlink: 'http://n'}, {richText: [{text: 'a '}, {font: {bold: true}, text: '<b>'}]}, {richText: [{text: 'a '}, {font: {bold: true}, text: '<b>'}]}]);
+  ws.fillFormula('F2:G6', 'A2*2', (r, c) => r * c);
+  ws.fillFormula('H2:H4', 'A2:A4*2', [1, 2, 3], 'array');
+  ws.getCell('J5').value = {sharedFormula: 'A35', result: 3};
+  ws.getCell('J5').value = null;
+
+  ws.getCell('B2').note = 'nota';
+  ws.getCell('Z1').note = {texts: [{text: 'sem valor'}]};
+  ws.getCell('C3').font = {color: {argb: 'FF00FF00'}, size: 14};
+  ws.getCell('C3').fill = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFFFF00'}};
+  ws.getCell('AA2').border = {left: {style: 'thin'}};
+  ws.getRow(3).height = 30;
+  ws.getRow(4).hidden = true;
+  ws.getRow(5).outlineLevel = 1;
+  ws.getRow(6).font = {italic: true};
+  ws.getRow(90).height = 10;
+  ws.getRow(91).font = {bold: true};
+  ws.mergeCells('J10:L12');
+  ws.getCell('J10').value = 'mesclada';
+  ws.getCell('J10').alignment = {horizontal: 'center'};
+  ws.mergeCells('M1:N1');
+  ws.getCell('A2').protection = {locked: false};
+  ws.getCell('A2').name = 'nome';
+  ws.getCell('A3').dataValidation = {type: 'list', formulae: ['"a,b"']};
+  if (conditional) ws.addConditionalFormatting({ref: 'A1:A9', rules: [{type: 'expression', formulae: ['A1>1'], style: {font: {bold: true}}}]});
+  ws.autoFilter = 'A1:D1';
+
+  const image = wb.addImage({filename: IMAGE, extension: 'png'});
+  wb.addWorksheet('imagem').addImage(image, 'B2:D6');
+  const table = wb.addWorksheet('tabela', {properties: {tabColor: {argb: 'FFC0000'}}});
+  table.addTable({name: 'T', ref: 'B2', headerRow: true, totalsRow: true, columns: [{name: 'x', totalsRowLabel: 'Total'}, {name: 'y', totalsRowFunction: 'sum'}], rows: [['a', 1], ['b', 2]]});
+  wb.addWorksheet('vazia');
+  wb.addWorksheet('escondida', {state: 'hidden'}).addRow([ws.getCell('B2').value, 7]);
+  return wb;
+};
+
+const compare = async (actual, expected, options) =>
+  expectSameParts(
+    await parts(await actual.xlsx.writeBuffer(options)),
+    await parts(await expected.xlsx.writeBuffer(options))
+  );
+
+describe('writing', function() {
+  this.timeout(60000);
+
+  it('gives the same parts for a workbook with everything', async () => {
+    await compare(everything(ExcelJS), everything(Original));
+    await compare(everything(ExcelJS, {date1904: true}), everything(Original, {date1904: true}));
+    // the original fails with conditional formats here
+    const plain = {conditional: false};
+    await compare(everything(ExcelJS, plain), everything(Original, plain), {useStyles: false});
+    await compare(everything(ExcelJS), everything(Original), {zip: {compression: 'STORE'}});
+    await compare(everything(ExcelJS), everything(Original), {
+      zip: {compression: 'DEFLATE', compressionOptions: {level: 1}},
+    });
+  });
+
+  it('gives the same parts for an empty workbook', () =>
+    compare(...[ExcelJS, Original].map(lib => {
+      const wb = new lib.Workbook();
+      wb.created = wb.modified = new Date(1.6e12);
+      return wb;
+    })));
+
+  it('gives the same parts after random operations', async () => {
+    for (let seed = 1000; seed < 1150; seed++) {
+      const [actual, expected] = [ExcelJS, Original].map(
+        lib => apply(lib, operations(seed, 30)).workbook
+      );
+      let error;
+      try {
+        await expected.xlsx.writeBuffer();
+      } catch (e) {
+        error = e.message;
+      }
+      try {
+        if (error) {
+          await actual.xlsx.writeBuffer();
+          throw new Error('should fail');
+        }
+        await compare(actual, expected);
+      } catch (e) {
+        if (e.message !== error) {
+          e.message = `seed ${seed}: ${e.message}`;
+          throw e;
+        }
+      }
+    }
+  });
+
+  corpus().forEach(({name, buffer}) => {
+    it(`gives the same parts for ${name}`, async () => {
+      const expected = new Original.Workbook();
+      try {
+        await expected.xlsx.load(buffer);
+        await expected.xlsx.writeBuffer();
+      } catch (error) {
+        return; // the original cannot do it
+      }
+      const actual = new ExcelJS.Workbook();
+      await actual.xlsx.load(buffer);
+      await compare(actual, expected);
+    });
+  });
+
+  it('writes the edits made after the first write', async () => {
+    const [actual, expected] = [ExcelJS, Original].map(lib => everything(lib));
+    await compare(actual, expected);
+    [actual, expected].forEach(wb => {
+      const ws = wb.worksheets[0];
+      ws.getCell('B2').value = 'editada';
+      ws.getColumn(1).numFmt = '0.0';
+      ws.addRow([9, 'nova']);
+      ws.spliceRows(5, 2);
+    });
+    await compare(actual, expected);
+  });
+
+  it('takes the content of the time of the call', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('a');
+    ws.addRow(['antes']);
+    const promise = wb.xlsx.writeBuffer();
+    ws.getCell('A1').value = 'depois';
+    const copy = new Original.Workbook();
+    await copy.xlsx.load(await promise);
+    expect(copy.getWorksheet('a').getCell('A1').value).to.equal('antes');
+  });
+
+  it('ends the stream and gives back the xlsx object', async () => {
+    const wb = everything(ExcelJS);
+    const stream = new PassThrough();
+    const chunks = [];
+    stream.on('data', chunk => chunks.push(chunk));
+    const ended = new Promise(resolve => stream.on('end', resolve));
+    expect(await wb.xlsx.write(stream)).to.equal(wb.xlsx);
+    await ended;
+    expectSameParts(await parts(Buffer.concat(chunks)), await parts(await wb.xlsx.writeBuffer()));
+  });
+
+  it('writes a file, and fails like the original for a bad path', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-'));
+    const wb = everything(ExcelJS);
+    const filename = path.join(dir, 'a.xlsx');
+    await wb.xlsx.writeFile(filename);
+    expectSameParts(await parts(fs.readFileSync(filename)), await parts(await wb.xlsx.writeBuffer()));
+    let error;
+    await wb.xlsx.writeFile(path.join(dir, 'no/such/dir.xlsx')).catch(e => {
+      error = e;
+    });
+    expect(error.code).to.equal('ENOENT');
+  });
+});
