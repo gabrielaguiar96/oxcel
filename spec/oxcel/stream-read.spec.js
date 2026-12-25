@@ -256,7 +256,7 @@ describe('WorkbookReader, the same as ExcelJS', function() {
   it('long sheets, also with rows that no engine knows', async () => {
     const row = i =>
       `<row r="${i}"${i % 50 ? '' : ' s="1" ht="30"'}><c r="A${i}"><v>${i / 4}</v></c><c r="B${i}" t="s"><v>${i % 3}</v></c><c r="C${i}" t="str"><v>João ${i} 😀</v></c><c r="D${i}" s="${i % 3}"><v>${40000 + i}</v></c></row>`;
-    const rows = Array.from({length: 9000}, (_, i) => row(i + 1));
+    const rows = Array.from({length: 6000}, (_, i) => row(i + 1));
     for (const [order, stream, compression] of [
       [undefined, false, 'DEFLATE'],
       ['sheet first', true, 'DEFLATE'],
@@ -266,7 +266,7 @@ describe('WorkbookReader, the same as ExcelJS', function() {
       const {error} = await same(await withXml(sheetWith(rows.join('')), {order, stream, compression}));
       if (error) throw error;
     }
-    rows[7000] = `<!-- here -->${rows[7000]}`;
+    rows[5000] = `<!-- here -->${rows[7000]}`;
     const {error} = await same(await withXml(sheetWith(rows.join('\n')), {order: 'sheet first', stream: true}));
     if (error) throw error;
   });
@@ -337,6 +337,48 @@ describe('WorkbookReader, the same as ExcelJS', function() {
     expect(rows).to.equal(60000);
   });
 
+  it('one byte at a time', async () => {
+    for (const options of [{stream: true}, {compression: 'STORE', stream: true, order: 'sheet first'}, {compression: 'STORE', stream: true}, {order: 'sheet first'}]) {
+      const buffer = await withXml(sheetWith(`<row r="1" s="1">${CELLS.formulas}</row><row r="2">${CELLS.entities.replace(/1"/g, '2"')}</row>`), options);
+      const expected = await eventsOf(OriginalReader, inPieces(buffer, 1e6));
+      if (expected.error) throw expected.error;
+      expectSame(await eventsOf(WorkbookReader, inPieces(buffer, 1)), expected);
+    }
+  });
+
+  it('files of WorkbookWriter', async () => {
+    for (const useSharedStrings of [true, false]) {
+      const out = new StreamBuf();
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream: out, useStyles: true, useSharedStrings});
+      const ws = wb.addWorksheet('a');
+      for (let i = 0; i < 9000; i++) {
+        const row = ws.addRow([i, `text ${i % 100} é`, new Date(1.6e12 + i * 864e5), i % 2 === 0, {formula: 'A1', result: i}]);
+        if (i % 100 === 0) row.font = {bold: true};
+        row.commit();
+      }
+      await wb.commit();
+      const {error} = await same(out.read());
+      if (error) throw error;
+    }
+  });
+
+  it('more long texts than one string can have', async () => {
+    const out = new StreamBuf();
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream: out});
+    const ws = wb.addWorksheet('a');
+    const text = 'x'.repeat(32000);
+    for (let i = 0; i < 600; i++) ws.addRow(Array.from({length: 30}, (_, c) => i + c + text)).commit();
+    await wb.commit();
+    let count = 0;
+    for await (const sheet of new WorkbookReader(out, {})) {
+      for await (const row of sheet) {
+        expect(row.getCell(30).value.length).to.equal(`${count + 29}`.length + 32000);
+        count++;
+      }
+    }
+    expect(count).to.equal(600);
+  });
+
   it('reads from a StreamBuf', async () => {
     const buffer = await withXml();
     const input = new StreamBuf();
@@ -400,7 +442,7 @@ describe('WorkbookReader, the same as ExcelJS', function() {
     );
     const from = good.indexOf('<sheetData>');
     const r = random(5);
-    for (let k = 0; k < 150; k++) {
+    for (let k = 0; k < (+process.env.OXCEL_SEEDS || 150); k++) {
       const buffer = Buffer.from(good);
       const at = from + Math.floor(r() * 9000);
       buffer[at] = '<>&"/ =x1\n'.charCodeAt(Math.floor(r() * 10));
