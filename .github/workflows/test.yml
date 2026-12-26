@@ -35,5 +35,8 @@ jobs:
       - if: matrix.runtime == 'bun'
         uses: oven-sh/setup-bun@v2
       - run: npm install --no-audit --no-fund
+      - name: Types
+        if: matrix.runtime == 'node'
+        run: npx --no-install tsc --noEmit --target es2019 --moduleResolution node --types node index.d.ts
       - run: npm run build:native
       - run: node scripts/test.js ${{ matrix.engines }} ${{ matrix.runtime }}
