@@ -1,5 +1,5 @@
 // Text of a file or of a user must not change the prototype of all the objects of the program.
-const {load, patch, fileOf, SHEET, BOOK} = require('./patch');
+const {load, patch, fileOf, SHEET, BOOK} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 const _ = verquire('utils/under-dash');

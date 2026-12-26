@@ -1,5 +1,5 @@
 // What a cell says about its value.
-const {load} = require('./patch');
+const {load} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 

@@ -1,5 +1,6 @@
 // Defined names: very big ones, names of one sheet, and names that are not a list of ranges.
-const {load, patch, partOf, fileOf, BOOK} = require('./patch');
+const {load, patch, partOf, fileOf, BOOK} = require('./edit-xml');
+const {build, check, chart, chartFrame, anchor, drawing, rels, types} = require('./package');
 
 const ExcelJS = verquire('exceljs');
 const DefinedNames = verquire('doc/defined-names');
@@ -80,6 +81,63 @@ describe('defined names', () => {
       '<definedName name="macro" function="1" vbProcedure="1">#N/A</definedName>',
     ].join('');
     expect(await roundTrip(names)).to.equal('');
+  });
+
+  it('keeps names of macros in a file with macros, and only there', async () => {
+    const macro = '<definedName name="Total" function="1" hidden="1" vbProcedure="1">#REF!</definedName>';
+    const names = `${macro}<definedName name="tax">0.21</definedName>`;
+    const workbook = await load(
+      await build({
+        type: types.xlsm,
+        sheets: [{name: 'S'}],
+        workbookRels: {rId9: ['vba', 'vbaProject.bin']},
+        parts: {'xl/vbaProject.bin': [Buffer.from([1, 2, 3]), types.vba]},
+        names: `${names}<definedName name="old" xlm="1" function="1">Macro1!$A$1</definedName>`,
+      })
+    );
+    const book = async options => (await check(await workbook.xlsx.writeBuffer(options))).text('xl/workbook.xml');
+    expect(await book({macros: true})).to.include(`<definedNames>${names}</definedNames>`);
+    expect(await book()).to.include('<definedNames><definedName name="tax">0.21</definedName></definedNames>');
+  });
+
+  it('keeps names of another workbook while the link to it is there', async () => {
+    const names =
+      '<definedName name="far">[1]Other!$A$1</definedName><definedName name="far2">\'[1]Other one\'!$A$1</definedName>';
+    const file = await build({
+      sheets: [{name: 'S'}],
+      workbookRels: {rId7: ['externalLink', 'externalLinks/externalLink1.xml']},
+      workbook: '<externalReferences><externalReference r:id="rId7"/></externalReferences>',
+      names,
+      parts: {
+        'xl/externalLinks/externalLink1.xml': [
+          '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></externalLink>',
+          types.externalLink,
+        ],
+        'xl/externalLinks/_rels/externalLink1.xml.rels': rels({rId1: ['externalPath', 'book1.xlsx', 'External']}),
+      },
+    });
+    const workbook = await load(file);
+    const text = (await check(await workbook.xlsx.writeBuffer())).text('xl/workbook.xml');
+    expect(text.replace(/&apos;/g, "'")).to.include(`<definedNames>${names}</definedNames>`);
+  });
+
+  it('counts the chart sheets that are written too', async () => {
+    const name = place => `<definedName name="n" localSheetId="${place}">B!$A$1</definedName>`;
+    const workbook = await load(
+      await build({
+        sheets: [{name: 'A'}, {name: 'C', chartsheet: true, drawing: '../drawings/drawing1.xml'}, {name: 'B'}],
+        names: name(2),
+        parts: {
+          'xl/drawings/drawing1.xml': [drawing(anchor([0, 0], chartFrame(2, 'rId1'))), types.drawing],
+          'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['chart', '../charts/chart1.xml']}),
+          'xl/charts/chart1.xml': [chart({sheet: 'B'}), types.chart],
+        },
+      })
+    );
+    expect(workbook.model.definedNames[0].localSheetId).to.equal(1);
+    expect(await namesOf(workbook)).to.equal(name(2));
+    workbook.removeWorksheet('A');
+    expect(await namesOf(workbook)).to.equal(name(1));
   });
 
   it('keeps the same name for all the sheets and for each of them', async () => {

@@ -1,6 +1,6 @@
 // Merged cells: many of them, very big ones, and what a cell says about them.
 const {random} = require('./random-sheet');
-const {load, patch, partOf, fileOf, SHEET} = require('./patch');
+const {load, patch, partOf, fileOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 const RangeIndex = verquire('utils/range-index');

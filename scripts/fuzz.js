@@ -99,11 +99,13 @@ const breakPart = async (bytes, next) => {
   return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
-// the order of the keys does not matter, and ExcelJS forgets the results that are 0, false or ''
+// the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there. And it
+// forgets the results that are 0, false or ''
 const sorted = (key, value) => {
-  if (key === 'result' && !value) return undefined;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
+  if (key === 'preserved' || (key === 'result' && !value)) return undefined;
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
+    : value;
 };
 
 // ExcelJS drops the names that are not a list of ranges, and which sheet knows a name

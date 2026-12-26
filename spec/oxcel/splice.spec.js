@@ -1,7 +1,7 @@
 // What moves when rows, columns or cells come and go. The model here is a plain table, and knows
 // nothing of how the library does it.
 const {random} = require('./random-sheet');
-const {load, partOf, SHEET} = require('./patch');
+const {load, partOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 const colCache = verquire('utils/col-cache');

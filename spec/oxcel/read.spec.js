@@ -34,10 +34,9 @@ const look = ws => [
   ws.dimensions.model,
 ];
 
-// ExcelJS forgets the results that are 0, false or ''
-const withResults = (key, value) => (key === 'result' && !value ? undefined : value);
-
-const plain = value => JSON.parse(JSON.stringify(value));
+// ExcelJS has no `preserved`: it loses what is there. And it forgets the results that are 0, false or ''
+const known = (key, item) => (key === 'preserved' || (key === 'result' && !item) ? undefined : item);
+const plain = value => JSON.parse(JSON.stringify(value, known));
 
 // a small file with this sheet data, strings and styles
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
@@ -66,7 +65,7 @@ const same = async (buffer, options) => {
   // one sheet at a time: some have many cells
   expect(actual.value.worksheets.length).to.equal(expected.value.worksheets.length);
   expected.value.worksheets.forEach((ws, i) => {
-    const [a, b] = [actual.value.worksheets[i], ws].map(sheet => JSON.stringify(look(sheet), withResults));
+    const [a, b] = [actual.value.worksheets[i], ws].map(sheet => JSON.stringify(look(sheet), known));
     // the order of the keys may differ
     if (a !== b) expect(JSON.parse(a)).to.deep.equal(JSON.parse(b));
   });

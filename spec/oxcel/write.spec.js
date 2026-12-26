@@ -73,17 +73,22 @@ const everything = (lib, {date1904, conditional = true} = {}) => {
   return wb;
 };
 
-const compare = async (actual, expected, options) => {
+// the names that fit `except` may differ
+const compare = async (actual, expected, options, except) => {
   // a file without dates gets the time of the write
   const now = new Date();
   [actual, expected].forEach(wb => {
     wb.created = wb.created || now;
     wb.modified = wb.modified || now;
   });
-  expectSameParts(
+  const both = [
     await parts(await actual.xlsx.writeBuffer(options)),
-    await parts(await expected.xlsx.writeBuffer(options))
-  );
+    await parts(await expected.xlsx.writeBuffer(options)),
+  ];
+  if (except) {
+    both.forEach(found => Object.keys(found).filter(name => except.test(name)).forEach(name => delete found[name]));
+  }
+  expectSameParts(...both);
 };
 
 describe('writing', function() {
@@ -271,6 +276,13 @@ describe('writing', function() {
     }
   });
 
+  // files with shapes or a chart sheet, that ExcelJS loses, and the parts that say so
+  const PRESERVED = {
+    '1519293514-KRISHNAPATNAM_LINE_UP.xlsx': /^xl\/drawings\//,
+    'test-issue-880.xlsx': /^xl\/drawings\/(_rels\/)?drawing/,
+    'chart-sheet.xlsx': /^xl\/(charts|chartsheets|drawings|workbook|_rels)|Content_Types/,
+  };
+
   corpus().forEach(({name, buffer}) => {
     it(`gives the same parts for ${name}`, async () => {
       const expected = new Original.Workbook();
@@ -282,7 +294,7 @@ describe('writing', function() {
       }
       const actual = new ExcelJS.Workbook();
       await actual.xlsx.load(buffer);
-      await compare(actual, expected);
+      await compare(actual, expected, undefined, PRESERVED[name]);
     });
   });
 

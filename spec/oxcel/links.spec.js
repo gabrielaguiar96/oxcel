@@ -1,6 +1,6 @@
 // Links to a page, to a part of a page, and to a place in the same workbook.
 const {PassThrough} = require('stream');
-const {load, patch, partOf, fileOf, SHEET} = require('./patch');
+const {load, patch, partOf, fileOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 

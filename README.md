@@ -79,12 +79,49 @@ hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure T
 
 oxcel is a fork, not a rewrite: the whole API is there, and what the engine does not know goes to the original code. The test suites of ExcelJS pass, and more tests compare both libraries: random sheets, broken files, and files that other programs made. The [known differences](#known-differences-from-exceljs) are below. If you find another one, please open an issue.
 
+## Charts and macros
+
+oxcel has no API for charts or macros, but it does not lose those of a file: read it, change cells, write it, and they are there. It keeps their parts as they are, and never runs or opens them. Excel may ask to update the links to other workbooks, as it does with the first file.
+
+```js
+await workbook.xlsx.readFile('report.xlsm');
+workbook.getWorksheet('Data').getCell('B2').value = 99;
+await workbook.xlsx.writeFile('new.xlsm'); // the charts and the macros are in it
+await workbook.xlsx.writeFile('new.xlsx'); // the charts only
+await workbook.xlsx.writeBuffer({macros: true}); // send it as .xlsm
+```
+
+- **Macros.** Excel does not open a `.xlsx` with a macro in it, so the name of the file decides. A buffer or a stream has no name: without `macros: true` it is a `.xlsx` without macros, as with ExcelJS. `writeFile('new.xlsx', {macros: true})` is an error.
+- **What is kept:** charts of all types with their styles, colors, pictures and data, text boxes, shapes, lines, groups, SmartArt, chart sheets, macros with their signature, and links to other workbooks. The pictures of `getImages()` and `addImage()` live in the same drawing. A picture inside a group is in `getImages()` too, and the group writes it.
+- **Sheets.** What is in a sheet goes where the sheet goes: away with `removeWorksheet`, and to a copy with `sheet.model = otherSheet.model`. If a sheet has a new name, the charts follow it. If it is gone, they say `#REF!`, as in Excel. A chart in a copy is about the cells of the copy if it was about its own sheet. A link of a shape to a place in the workbook does not follow a new name.
+- **Rows and columns.** The charts do not move. After `spliceRows`, `insertRow` or `spliceColumns` they are in the same place and are about the same addresses, and Excel shows the new values of those cells when it opens the file.
+- **What is still lost:** slicers, form controls and ActiveX (the buttons of the Developer tab; a shape or a picture with a macro stays), the pivot tables of a file (a pivot chart becomes a normal chart of the same cells), printer settings, custom XML, custom properties, the ribbon of a macro file and Excel 4 macro sheets. A shape that needs something that is missing in the file is lost too.
+- The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this.
+
 ## How it works
 
 - Rows keep plain values (numbers, strings, booleans, dates) in compact arrays. A `Cell` object is created only when you ask for one.
 - The engine reads and writes the sheet data and the zip container in one call each, outside the main thread.
 - `stream.xlsx.WorkbookWriter` and `WorkbookReader` use the engine too, piece by piece.
 - Everything else (styles, images, tables, validations, formulas, comments...) is still ExcelJS code. If a file is unusual, the original ExcelJS path handles it.
+
+## Old .xls files
+
+`workbook.xlsx.readFile`, `read` and `load` also open an `.xls` of Excel 97 to 2003, and most of those of Excel 5.0 and 95. You get a normal workbook, to look at, to change and to save as an `.xlsx`:
+
+```js
+await workbook.xlsx.readFile('old.xls');
+workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, message));
+await workbook.xlsx.writeFile('new.xlsx');
+```
+
+The content of the file decides, not its name: an `.xlsx` with the name `.xls` opens as always.
+
+- **It reads** the values, dates and texts with more than one font, formulas with their results, number formats, fonts, colors, fills, borders, alignment, widths and heights, merged cells, frozen panes, what is hidden, links, names of cells, the setup of the paper and the protection of the sheets.
+- **It does not read** charts, images, comments, data validations, conditional formattings, pivot tables and macros. A formula that uses another workbook becomes its last value. What the file has and the workbook does not is in `workbook.warnings`.
+- As with an `.xlsx`, the saved file has Calibri 11 as its default font, and Excel measures the columns with that font. So if the default font of the old file is wider, its columns come out narrower.
+- A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
+- Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
 
 ## Options
 
@@ -95,23 +132,28 @@ All are environment variables, and all are optional.
 | `OXCEL_ENGINE` | `rust`, `js` or `legacy` (the original ExcelJS code). Forces one and disables the fallback. | Rust if its binary loads, else JavaScript |
 | `OXCEL_BINARY` | Path of the Rust binary (`oxcel.node` of the package `oxcel-<system>`). Set it when a bundler puts your server in one file and there is no `node_modules` next to it. If it does not load, that is an error. | The one that npm installed |
 | `OXCEL_THREADS` | Threads of the Rust engine. | The cores the process may use, at most 8 |
-| `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
+| `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped, or when an `.xls` becomes a workbook. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
 
 ## Known differences from ExcelJS
 
+- An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`, which is empty after an `.xlsx`.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.
 - A change made inside a rich text object while a write is still running is not in the file.
 - The parts of the file are the same, but they are compressed in another way, which is several times as fast. A file is usually between 15% smaller and 13% bigger than with ExcelJS, and up to 20% bigger for a very wide table. Bun 1.5 on Linux has a better zlib than Node, so there a file of the streaming writer with a lot of text can be 30% bigger than with ExcelJS. For the smallest file, ask for it: `writeBuffer({zip: {compression: 'DEFLATE', compressionOptions: {level: 9}}})`.
 - ExcelJS breaks an emoji now and then in a file with a lot of text. oxcel does not.
 - A sheet with a table and a note written by ExcelJS is a damaged file for Excel ([#1369](https://github.com/exceljs/exceljs/issues/1369), [#1429](https://github.com/exceljs/exceljs/issues/1429)), because two elements are in the wrong order. oxcel writes them in the order of the format, in the streaming writer too.
+- Charts, shapes, chart sheets, macros and links to other workbooks are still there after you read a file and write it. ExcelJS loses them. See [Charts and macros](#charts-and-macros).
+- `writeFile` with a name that ends with `.xlsm`, `.xltm` or `.xlam` writes a file of that type. The one of ExcelJS does not open in Excel.
+- A drawing with other prefixes than those of Excel (openpyxl writes such files) is an error in ExcelJS. oxcel reads the file and keeps the drawing. Its pictures are not in `getImages()`.
+- `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.
 - When it reads a stream (`WorkbookReader`), ExcelJS breaks some characters like `é` in a large file, can lose the shared strings, and waits for ever if the input closes too early. oxcel gives the right text and an error.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Text like `__proto__` in a file or in a note cannot change the objects of your program. In ExcelJS, a file with it as the id of a conditional format breaks other libraries in the same process.
 - A merge of more than 131,072 cells, like one of a whole sheet, does not make all these cells, so a small file with one cannot fill the memory. The same goes for merges that have more than a million cells together. The cells of such a merge are made when you ask for them. `rowCount` and `eachCell` know only the ones that are there.
-- Defined names are kept as they are in the file: constants, formulas like `OFFSET(...)`, whole columns, `hidden`, and names that only one sheet knows. ExcelJS drops the first ones and makes the last ones global, so of two with the same name only one is left. A name that needs another workbook or a macro is dropped, because oxcel does not keep those. A splice moves the names that are lists of ranges, not the formulas.
+- Defined names are kept as they are in the file: constants, formulas like `OFFSET(...)`, whole columns, `hidden`, and names that only one sheet knows. ExcelJS drops the first ones and makes the last ones global, so of two with the same name only one is left. The names of macros are in a file with macros only, and those of Excel 4 macro sheets are dropped, because oxcel does not keep these sheets. A splice moves the names that are lists of ranges, not the formulas.
 - A name with more than 10,000 cells, or more than 100,000 cells for all the names of a file, is kept as a range, so a small file with one cannot fill the memory.
 - `spliceRows`, `insertRow`, `duplicateRow`, `spliceColumns` and `row.splice` take everything that belongs to the cells with them: merges, notes, heights, hidden rows, page breaks, column keys and shared formulas. They remove the rows and columns at the end too, so `rowCount`, `columnCount` and `lastRow` are right after them. In ExcelJS these were left behind or lost, and a shared formula without its first cell made a file that could not be written.
 - A link to a place in the workbook is written as Excel does it, so it works in Google Sheets and WPS too, and it is read. The user gets it with the `#`: `#Sheet2!A1`. ExcelJS writes it as a link to a file and does not read the ones of Excel. The part of a link after the `#` is kept, and a link of many cells goes to each one that has a value.
@@ -128,4 +170,4 @@ The API reference is the [ExcelJS documentation](docs/exceljs.md).
 
 ## License
 
-MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).
+MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).

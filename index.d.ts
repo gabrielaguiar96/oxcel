@@ -1480,11 +1480,20 @@ export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
 	 * The option passed to JsZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
+
+	/**
+	 * Whether the macros of the file that was read go to the new one. Excel opens a file with macros
+	 * only if its name ends with .xlsm (or .xltm or .xlam), and one without macros only if it does not.
+	 * `writeFile` knows the name, so there the default is to keep them in such a file, and `true` with
+	 * another name of Excel is an error. For `writeBuffer` and `write` the default is `false`.
+	 */
+	macros?: boolean;
 }
 
 export interface Xlsx {
 	/**
-	 * read from a file
+	 * read from a file. An old .xls (Excel 5.0 to 2003) is read too, whatever its name is,
+	 * but only on a server with the Rust engine. See `Workbook.warnings`
 	 */
 	readFile(path: string, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
@@ -1495,7 +1504,7 @@ export interface Xlsx {
 	read(stream: import('stream').Stream, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
 	/**
-	 * load from an array buffer
+	 * load from an array buffer. It takes an old .xls too, like `readFile`
 	 * @param buffer
 	 */
 	load(buffer: Buffer, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
@@ -1724,6 +1733,28 @@ export interface WorkbookModel {
 	media: Media[];
 }
 
+/**
+ * Something that a file has and that is not in the workbook
+ */
+export interface WorkbookWarning {
+	/**
+	 * What it is, like `charts`, `comments` or `externalFormulas`
+	 */
+	feature: string;
+	/**
+	 * The name of the worksheet, if it is in one
+	 */
+	worksheet?: string;
+	/**
+	 * How many of them the file has
+	 */
+	count: number;
+	/**
+	 * The same in a sentence
+	 */
+	message: string;
+}
+
 export class Workbook {
     category: string;
     company: string;
@@ -1759,6 +1790,12 @@ export class Workbook {
 	readonly definedNames: DefinedNames;
 
 	model: WorkbookModel;
+
+	/**
+	 * What the last file had and is not in this workbook. For now only an old .xls gives
+	 * warnings: it is empty after an .xlsx
+	 */
+	warnings: WorkbookWarning[];
 
 	/**
 	 * The Workbook views controls how many separate windows Excel will open when viewing the workbook.

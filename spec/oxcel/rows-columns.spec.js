@@ -1,7 +1,7 @@
 // Rows and columns: hidden ones without cells, widths, and `columns` as an array.
 const vm = require('vm');
 const {PassThrough} = require('stream');
-const {load, partOf, SHEET} = require('./patch');
+const {load, partOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 
