@@ -1112,7 +1112,16 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
 * A new name of a sheet goes to all these formulas at once. See [Rename a Worksheet](#rename-a-worksheet).
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
 
-`row.splice` moves the cells of one row only: rules, names of ranges and formulas do not follow them.
+`row.splice` moves the cells of one row only, as "Shift cells" in Excel. They take with them their style, note, link and
+ validation, the merges of that row, and what is kept from a file about them. A validation of more rows, as one for
+ `D1:D10`, becomes some: the cell of that row leaves the others. Conditional formats, names of ranges and formulas do not
+ follow them, and neither do the validations of the other rows.
+
+These stay as they are, also in Excel or LibreOffice:
+
+* The frozen rows and columns of a view are as many as before, if some come or go in the middle of them.
+* A link to a place in the workbook, like `#Sheet2!A9`, says the same place after rows and columns move, and after its
+  sheet is gone. For a link that follows its cells give them a name and link to that: `#MyName`.
 
 ## Duplicate a Row[⬆](#contents)<!-- Link generated with jump2header -->
 
