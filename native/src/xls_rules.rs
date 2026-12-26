@@ -135,7 +135,7 @@ fn text(context: &Context, tokens: &[u8], first: (u16, u16), out: &mut String) -
         out.push_str("null");
         return Some(());
     }
-    quote(&formula::decode(context, tokens, b"", first, false).ok()?, out);
+    quote(&formula::decode(context, tokens, b"", first).ok()?, out);
     Some(())
 }
 

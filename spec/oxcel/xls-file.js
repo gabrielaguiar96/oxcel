@@ -106,4 +106,78 @@ const stream = ({sheets, globals = [font('Arial'), xf()], after = [], version}) 
 // one sheet with these records
 const file = (records, more = {}) => container({Workbook: stream({sheets: [{name: 'Sheet1', records}], ...more})});
 
-module.exports = {u8, u16, u32, f64, cat, record, characters, text8, text16, BOF, EOF, font, format, xf, number, label, shared, formula, container, stream, file};
+// A drawing. `anchor` is 0 to 3 for how it moves, and then its first column, the part of it in 1024,
+// its first row, the part in 256, and the same for the last ones
+const art = (kind, instance, version, ...data) => {
+  const all = cat(...data);
+  return cat(u16((instance << 4) | version, kind), u32(all.length), all);
+};
+// a value that is not a number comes after all the numbers
+const options = props =>
+  art(
+    0xf00b,
+    props.length,
+    3,
+    ...props.map(([id, value]) => (Buffer.isBuffer(value) ? cat(u16(id | 0x8000), u32(value.length)) : cat(u16(id), u32(value)))),
+    ...props.map(([, value]) => (Buffer.isBuffer(value) ? value : Buffer.alloc(0)))
+  );
+const object = (kind, id, {flags = 0x6011, more = []} = {}) =>
+  record(0x5d, u16(0x15, 18, kind, id, flags), Buffer.alloc(12), ...more, u32(0));
+const boxText = (text, runs = [[0, 0], [text.length, 0]], flags = 0x212) =>
+  cat(
+    record(0x1b6, u16(flags, 0, 0, 0, 0, text.length, runs.length * 8), u32(0)),
+    record(0x3c, characters(text)),
+    record(0x3c, ...runs.map(([at, id]) => u16(at, id, 0, 0)))
+  );
+// `shapes` is a list of {type, flags, props, anchor, object, text}
+const drawing = shapes => {
+  const pieces = shapes.map(({type = 75, flags = 0xa00, props = [], anchor}, i) =>
+    art(
+      0xf004,
+      0,
+      15,
+      art(0xf00a, type, 2, u32(1025 + i, flags)),
+      options(props),
+      art(0xf010, 0, 0, u16(...anchor)),
+      art(0xf011, 0, 0)
+    )
+  );
+  const root = art(0xf004, 0, 15, art(0xf009, 0, 1, u32(0, 0, 0, 0)), art(0xf00a, 0, 2, u32(1024, 5)));
+  const info = art(0xf008, 1, 0, u32(shapes.length + 1, 1024 + shapes.length));
+  const inside = art(0xf003, 0, 15, root, ...pieces);
+  const all = art(0xf002, 0, 15, info, inside);
+  const size = cat(...pieces).length;
+  const start = all.subarray(0, all.length - size);
+  return cat(
+    ...shapes.map((shape, i) =>
+      cat(record(0xec, i ? pieces[i] : cat(start, pieces[i])), shape.object, shape.text ? cat(record(0xec, art(0xf00d, 0, 0)), shape.text) : Buffer.alloc(0))
+    )
+  );
+};
+// the pictures of the workbook. Each is {kind, instance, data}
+const pictures = list =>
+  record(
+    0xeb,
+    art(
+      0xf000,
+      0,
+      15,
+      art(
+        0xf001,
+        list.length,
+        15,
+        ...list.map(({kind, instance, data}) => {
+          const blip = art(kind, instance, 0, data);
+          return art(0xf007, 6, 2, u8(6, 6), Buffer.alloc(16), u16(255), u32(blip.length, 1, 0), u8(0, 0, 0, 0), blip);
+        })
+      )
+    )
+  );
+
+module.exports = {
+  art,
+  object,
+  boxText,
+  drawing,
+  pictures,
+u8, u16, u32, f64, cat, record, characters, text8, text16, BOF, EOF, font, format, xf, number, label, shared, formula, container, stream, file};

@@ -662,7 +662,7 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         if i > 0 {
             meta.push(',');
         }
-        let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0), true);
+        let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0));
         budget.spend(name.text.len() + text.as_ref().map_or(0, String::len) + 64)?;
         meta.push('[');
         quote(&name.text, meta);
@@ -1381,7 +1381,7 @@ fn formulas(
                     is_value = group.is_array && group.first != at;
                     if !is_value {
                         budget.spend(group.formula.tokens.len())?;
-                        text = formula::decode(context, group.formula.tokens, group.formula.extra, at, false);
+                        text = formula::decode(context, group.formula.tokens, group.formula.extra, at);
                     }
                     if group.is_array {
                         share = Some(group);
@@ -1391,7 +1391,7 @@ fn formulas(
                 // the result of a data table
                 is_value = true;
             } else {
-                text = formula::decode(context, own.tokens, own.extra, at, false);
+                text = formula::decode(context, own.tokens, own.extra, at);
             }
         }
         match text {
