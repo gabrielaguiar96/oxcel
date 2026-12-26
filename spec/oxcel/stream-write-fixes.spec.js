@@ -293,3 +293,28 @@ describe('streaming writer, corrections', () => {
     });
   });
 });
+
+describe('Workbook, useSharedStrings', () => {
+  const fill = () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('a');
+    ws.addRow(['text', 1, {richText: [{font: {bold: true}, text: 'rich'}]}, {text: 'link', hyperlink: 'http://example.com'}, ' <&> ']);
+    return wb;
+  };
+  const files = async options => {
+    const buffer = await fill().xlsx.writeBuffer(options);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(buffer);
+    return {names: await parts(buffer), values: book.worksheets[0].getRow(1).values};
+  };
+
+  it('false puts the texts in the sheet', async () => {
+    const [shared, own] = [await files({}), await files({useSharedStrings: false})];
+    expect(shared.names).to.have.property('xl/sharedStrings.xml');
+    expect(own.names).not.to.have.property('xl/sharedStrings.xml');
+    expect(own.names['[Content_Types].xml'].toString()).not.to.include('sharedStrings');
+    expect(own.names['xl/_rels/workbook.xml.rels'].toString()).not.to.include('sharedStrings');
+    expect(own.names[SHEET].toString()).not.to.include('t="s"');
+    expect(own.values).to.deep.equal(shared.values);
+  });
+});

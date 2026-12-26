@@ -1927,7 +1927,8 @@ export namespace stream {
 			filename: string;
 
 			/**
-			 * 	Specifies whether to use shared strings in the workbook. Default is false
+			 * 	Specifies whether to use shared strings in the workbook. Default is false for the
+			 * 	streaming writer, and true for workbook.xlsx
 			 */
 			useSharedStrings: boolean;
 
