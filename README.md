@@ -110,6 +110,7 @@ All are environment variables, and all are optional.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Text like `__proto__` in a file or in a note cannot change the objects of your program. In ExcelJS, a file with it as the id of a conditional format breaks other libraries in the same process.
+- A merge of more than 131,072 cells, like one of a whole sheet, does not make all these cells, so a small file with one cannot fill the memory. The same goes for merges that have more than a million cells together. The cells of such a merge are made when you ask for them. `rowCount` and `eachCell` know only the ones that are there.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).

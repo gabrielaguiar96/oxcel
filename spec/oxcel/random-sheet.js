@@ -23,6 +23,9 @@ const FONTS = [{bold: true}, {italic: true, size: 9}, {name: 'Arial'}];
 const FILL = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFF0000'}};
 const BORDER = {top: {style: 'thin'}};
 
+const MOVES = ['insertRow', 'spliceRows', 'spliceColumns', 'splice', 'duplicateRow'];
+const STAYS = ['merge', 'mergeWithoutStyle', 'unmerge', 'note'];
+
 // one list of random operations, to run on both libraries
 const operations = (seed, n) => {
   const r = random(seed);
@@ -73,7 +76,11 @@ const operations = (seed, n) => {
     () => ['touch', row()],
     () => ['copyModel'],
   ];
-  return Array.from({length: n}, () => kinds[int(kinds.length)]());
+  const list = Array.from({length: n}, () => kinds[int(kinds.length)]());
+  // ExcelJS leaves merged cells and notes behind when rows move, see splice.spec.js. So a list has
+  // the ones or the others
+  const left = seed % 2 ? MOVES : STAYS;
+  return list.filter(([name]) => !left.includes(name));
 };
 
 // does the operations and gives the errors, or everything if `look`
