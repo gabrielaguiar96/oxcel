@@ -59,6 +59,9 @@ pub struct Context {
     pub sheet_refs: Vec<(u16, i16, i16)>,
     /// see `rename`: the old name in small letters, and the new one
     pub renamed: HashMap<String, String>,
+    /// The sheets that are not in the workbook. A formula with one of them is not known, if it is that of
+    /// a name: Excel repairs a file where a name has a sheet that is not there
+    pub gone: HashSet<i16>,
 }
 
 impl Context {
@@ -613,13 +616,20 @@ impl Decoder<'_> {
             tokens.take(8)?;
             let (first, last) = (tokens.i16()?, tokens.i16()?);
             // a negative number is this workbook
-            return if book < 0 { Ok(self.context.prefix(first, last)) } else { Err(Why::External) };
+            return if book < 0 { self.own_sheets(first, last) } else { Err(Why::External) };
         }
         let (book, first, last) = self.context.sheet_ref(tokens.u16()?)?;
         match book.source {
-            Source::Own => Ok(self.context.prefix(first, last)),
+            Source::Own => self.own_sheets(first, last),
             _ => Err(Why::External),
         }
+    }
+
+    fn own_sheets(&self, first: i16, last: i16) -> Result<String> {
+        if self.context.gone.contains(&first) || self.context.gone.contains(&last) {
+            return Err(Why::Unknown);
+        }
+        Ok(self.context.prefix(first, last))
     }
 
     /// a name of another workbook, or a function that the format does not know

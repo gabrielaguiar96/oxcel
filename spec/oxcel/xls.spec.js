@@ -640,6 +640,29 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(['D1', 'E1', 'F1'].map(cell => sheet.getCell(cell).hyperlink)).to.deep.equal(['#__TAX2010', '#Sheet1!__TAX2010', '#TAX2010!A1']);
     });
 
+    it('no name of a sheet that is not read, for Excel repairs a file that has one', async () => {
+      const place = ref => cat(u8(0x3a), u16(ref, 0, 0));
+      const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters(text), tokens);
+      const after = [
+        record(0x1ae, u16(2, 0x401)),
+        // the sheets of each reference: Data, Macro, from Data to Macro
+        record(0x17, u16(3, 0, 0, 0, 0, 1, 1, 0, 0, 1)),
+        name('good', place(0)),
+        name('macro', place(1)),
+        name('both', place(2)),
+        // Data!$A$1+Macro!$A$1
+        name('sum', cat(place(0), place(1), u8(3))),
+        name('text', cat(u8(0x17), X.text8('Macro!A1'))),
+      ];
+      const sheets = [{name: 'Data', records: [X.number(0, 0, 1)]}, {name: 'Macro', records: [], kind: 1, bof: 0x40}];
+      const workbook = await load(X.container({Workbook: X.stream({sheets, after})}));
+      expect(workbook.model.definedNames).to.deep.equal([
+        {name: 'good', ranges: ['Data!$A$1']},
+        {name: 'text', ranges: [], formula: '"Macro!A1"'},
+      ]);
+      expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['macroSheets', 1], ['definedNames', 3]]);
+    });
+
     it('merges with a wrong count, or without one', async () => {
       const wrong = await sheetOf([record(0xe5, u16(9000, 0, 1, 0, 1)), record(0xe5)]);
       expect(wrong.model.merges).to.deep.equal(['A1:B2']);

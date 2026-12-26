@@ -22,7 +22,7 @@ use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_text::{quote, CodePage};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 const BOF: u16 = 0x0809;
@@ -347,6 +347,8 @@ fn workbook(
         return error("The .xls file has no worksheet");
     }
 
+    let kinds = (0..=i16::MAX).zip(&bounds);
+    globals.context.gone = kinds.filter(|(_, bound)| !matches!(bound.kind, 0 | 2)).map(|(index, _)| index).collect();
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
@@ -425,6 +427,7 @@ fn globals<'a>(
             books: Vec::new(),
             sheet_refs: Vec::new(),
             renamed: HashMap::new(),
+            gone: HashSet::new(),
         },
         bounds: Vec::new(),
         names: Vec::new(),
