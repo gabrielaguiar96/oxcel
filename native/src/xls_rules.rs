@@ -223,9 +223,10 @@ impl Rules {
         let (Some(is_new), Some(id)) = (bytes.u32(), bytes.u16()) else {
             return Ok(());
         };
+        // here the number has no other bit before it, as in a group
         if is_new != 0 {
-            self.now = Some(id >> 1);
-        } else if more(&mut bytes, id >> 1, &mut out).is_some() {
+            self.now = Some(id);
+        } else if more(&mut bytes, id, &mut out).is_some() {
             separate(&mut self.conditions);
             self.conditions.push_str(&out);
             self.conditions.push(']');

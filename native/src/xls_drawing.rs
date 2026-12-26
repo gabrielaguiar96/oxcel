@@ -145,16 +145,18 @@ fn medium(atom: &Atom, budget: &mut Budget) -> Result<Option<Medium>> {
 
 /// False if it is damaged
 fn unpack(packed: &[u8], out: &mut Vec<u8>, budget: &mut Budget) -> Result<bool> {
-    let block = (packed.len() * 4).clamp(1 << 10, 64 << 10);
+    let mut block = vec![0; (packed.len() * 4).clamp(1 << 10, 64 << 10)];
     let mut inflate = Decompress::new(true);
     loop {
-        budget.spend(block)?;
-        out.reserve(block);
         let (used, made) = (inflate.total_in(), inflate.total_out());
         let rest = packed.get(used as usize..).unwrap_or(b"");
-        match inflate.decompress_vec(rest, out, FlushDecompress::None) {
+        let status = inflate.decompress(rest, &mut block, FlushDecompress::None);
+        let new = &block[..(inflate.total_out() - made) as usize];
+        budget.spend(new.len())?;
+        out.extend_from_slice(new);
+        match status {
             Ok(Status::StreamEnd) => return Ok(true),
-            Ok(_) if inflate.total_in() > used || inflate.total_out() > made => {}
+            Ok(_) if inflate.total_in() > used || !new.is_empty() => {}
             _ => return Ok(false),
         }
     }

@@ -131,7 +131,9 @@ const boxText = (text, runs = [[0, 0], [text.length, 0]], flags = 0x212) =>
   );
 // `shapes` is a list of {type, flags, props, anchor, object, text}
 const drawing = shapes => {
-  const pieces = shapes.map(({type = 75, flags = 0xa00, props = [], anchor}, i) =>
+  // the text comes after an empty piece at the end of the shape, and has a record for that piece
+  const mark = art(0xf00d, 0, 0);
+  const pieces = shapes.map(({type = 75, flags = 0xa00, props = [], anchor, text}, i) =>
     art(
       0xf004,
       0,
@@ -139,19 +141,20 @@ const drawing = shapes => {
       art(0xf00a, type, 2, u32(1025 + i, flags)),
       options(props),
       art(0xf010, 0, 0, u16(...anchor)),
-      art(0xf011, 0, 0)
+      art(0xf011, 0, 0),
+      text ? mark : Buffer.alloc(0)
     )
   );
   const root = art(0xf004, 0, 15, art(0xf009, 0, 1, u32(0, 0, 0, 0)), art(0xf00a, 0, 2, u32(1024, 5)));
   const info = art(0xf008, 1, 0, u32(shapes.length + 1, 1024 + shapes.length));
-  const inside = art(0xf003, 0, 15, root, ...pieces);
-  const all = art(0xf002, 0, 15, info, inside);
-  const size = cat(...pieces).length;
-  const start = all.subarray(0, all.length - size);
+  const all = art(0xf002, 0, 15, info, art(0xf003, 0, 15, root, ...pieces));
+  const start = all.subarray(0, all.length - cat(...pieces).length);
   return cat(
-    ...shapes.map((shape, i) =>
-      cat(record(0xec, i ? pieces[i] : cat(start, pieces[i])), shape.object, shape.text ? cat(record(0xec, art(0xf00d, 0, 0)), shape.text) : Buffer.alloc(0))
-    )
+    ...shapes.map(({object: own, text}, i) => {
+      const piece = i ? pieces[i] : cat(start, pieces[i]);
+      if (!text) return cat(record(0xec, piece), own);
+      return cat(record(0xec, piece.subarray(0, piece.length - mark.length)), own, record(0xec, mark), text);
+    })
   );
 };
 // the pictures of the workbook. Each is {kind, instance, data}
