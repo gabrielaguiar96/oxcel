@@ -1,4 +1,6 @@
 const {PassThrough, Readable} = require('stream');
+const dayjs = require('dayjs');
+const {random} = require('./random-sheet');
 
 const ExcelJS = verquire('exceljs');
 const StreamBuf = verquire('utils/stream-buf');
@@ -61,6 +63,56 @@ describe('CSV', () => {
   it('texts that only look like something else', async () => {
     const ws = await read('a;    ;\t;b; 12 ;0;"\n";constructor;toString\n', {parserOptions: {delimiter: ';'}});
     expect(rowsOf(ws)).to.deep.equal([['a', '    ', '\t', 'b', 12, 0, '\n', 'constructor', 'toString']]);
+  });
+
+  describe('dates', () => {
+    const DEFAULTS = ['YYYY-MM-DD[T]HH:mm:ssZ', 'YYYY-MM-DD[T]HH:mm:ss', 'MM-DD-YYYY', 'YYYY-MM-DD'];
+    // all the formats, for each text: what this did before
+    const slow = (text, formats) => {
+      for (const format of formats) {
+        const date = dayjs(text, format, true);
+        if (date.isValid()) return new Date(date.valueOf());
+      }
+      return text;
+    };
+    const FORMATS = [
+      DEFAULTS,
+      ['DD/MM/YYYY', 'D/M/YY'],
+      ['YYYY-MM-DD HH:mm:ss.SSS', 'H:m:s D.M.YYYY'],
+      ['MMM D, YYYY', 'MMMM D YYYY h:mm A', 'dddd'],
+      ['[on] YYYY-MM-DD', '[YYYY] DD', '(DD+MM)', 'YYYYMMDD[x]', 'YYYY-MM-DDTHH:mm'],
+      ['ZZ YYYY', 'YYYY-MM-DD[T]HH:mm:ssZZ'],
+    ];
+
+    it('are the same as when each text goes to dayjs', async () => {
+      const r = random(7);
+      const int = max => Math.floor(r() * max);
+      const texts = [];
+      for (let i = 0; i < 1500; i++) {
+        const formats = FORMATS[int(FORMATS.length)];
+        let text = dayjs(new Date(int(4e12) - 1e12)).format(formats[int(formats.length)]);
+        // most of them get something wrong
+        const at = int(text.length + 1);
+        if (r() < 0.6) text = text.slice(0, at) + '0123456789-/: TZ+aM'[int(19)] + text.slice(at + int(2));
+        texts.push(text);
+      }
+      texts.push('2024-02-30', '2024-13-01', '2024-01-02T03:04:05Z', '2024-01-02T03:04:05+03:00', '2024-01-02T03:04:05-0300', 'Invalid Date', '٢٠٢٤-٠١-٠٢', '02-30-2024', 'x', '2024-1-2');
+      const list = texts.filter(text => Number.isNaN(Number(text)) && !/["\n]/.test(text));
+      for (const formats of FORMATS) {
+        const ws = await read(list.map(text => `"${text}"`).join('\n'), formats === DEFAULTS ? {} : {dateFormats: formats});
+        const values = rowsOf(ws).map(([value]) => value);
+        list.forEach((text, i) => expect(values[i], `${text} with ${formats}`).to.deep.equal(slow(text, formats)));
+      }
+    });
+
+    it('cost nothing for the other texts', async () => {
+      const text = Array.from({length: 5000}, (_, i) => `name ${i},some text,abc,2024-x,done,12-ab`).join('\n');
+      const start = Date.now();
+      const ws = await read(text);
+      expect(ws.rowCount).to.equal(5000);
+      // it was 25 times as much
+      expect(Date.now() - start).to.be.below(1000);
+    });
   });
 });
 
