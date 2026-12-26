@@ -164,6 +164,7 @@ All are environment variables, and all are optional.
 - A table of a file keeps its header, its filters, its calculated columns and the styles of its columns. ExcelJS loses them, and some of its files need a repair in Excel.
 - Names of tables and columns that Excel does not take are changed: `Sales 2020` is `Sales_2020` in the file, and the second column `a` is `a2`. `getTable` still takes the name that you gave. A table without rows has an empty one, as in Excel.
 - All the rules of conditional formatting that Excel makes are still there after you read a file and write it: duplicate and unique values, texts at the start or the end, and the ones that look at another sheet. ExcelJS loses some, makes an error for others, or writes a file that needs a repair. A rule that begins with a text is `type: 'containsText'` with `operator: 'beginsWith'`, as the other texts.
+- A data bar that has no part for Excel 2010 in the file, as in Excel 2007, gets none, and keeps its `minLength` and `maxLength` (10 and 90 if the file does not say). ExcelJS adds one with 0 and 100, so the bars get another length.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).

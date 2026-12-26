@@ -1938,8 +1938,8 @@ A rule without what it needs, like an expression without `formulae`, is not in t
 | ---------- | -------- | ------- | ----------- |
 | type       |          |         | 'dataBar' |
 | priority   | Y        | &lt;auto&gt;  | determines priority ordering of styles |
-| minLength  |          | 0       | Specifies the length of the shortest data bar in this conditional formatting range |
-| maxLength  |          | 100     | Specifies the length of the longest data bar in this conditional formatting range |
+| minLength  |          | 0       | Specifies the length of the shortest data bar in this conditional formatting range. It is 10 for a bar of a file without a part for Excel 2010, and for a new one with nothing but `gradient: true` |
+| maxLength  |          | 100     | Specifies the length of the longest data bar in this conditional formatting range. It is 90 for the same bars |
 | showValue  |          | true    | Specifies whether the cells in the conditional formatting range display both the data bar and the numeric value or the data bar |
 | gradient   |          | true    | Specifies whether the data bar has a gradient fill |
 | border     |          | true    | Specifies whether the data bar has a border |
