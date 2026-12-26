@@ -517,6 +517,31 @@ describe('a file with bad parts', function() {
       },
     }));
 
+  describe('made to take minutes', () => {
+    const LONG = 100000;
+    const slow = {
+      'a source of a pivot table with no end': '<c:pivotSource>'.repeat(LONG),
+      'a formula with a long word': `<c:f>${'a'.repeat(LONG)}</c:f>`,
+      'a formula with many quotes': `<c:f>${"'".repeat(LONG)}</c:f>`,
+    };
+    Object.keys(slow).forEach(name =>
+      it(`takes no time for ${name}`, async () => {
+        const wb = await load(await simple({parts: {'xl/charts/chart1.xml': [slow[name], types.chart]}}));
+        wb.getWorksheet('Data').name = 'Other';
+        await wb.xlsx.writeBuffer();
+      }).timeout(3000)
+    );
+    it('takes no time for many rels that go nowhere', async () => {
+      const list = Object.fromEntries(Array.from({length: 5000}, (_, i) => [`rId${i}`, ['image', `../media/no${i}.png`]]));
+      const parts = {
+        'xl/charts/chart1.xml': [`<!--${'"'.repeat(5e6)}-->${chart()}`, types.chart],
+        'xl/charts/_rels/chart1.xml.rels': rels(list),
+      };
+      const wb = await load(await simple({parts}));
+      expect(wb.getWorksheet('Report').model.preserved.drawing.anchors).to.have.length(1);
+    }).timeout(3000);
+  });
+
   it('respects the limit of the size', async () => {
     const {OXCEL_MAX_UNPACKED_MB: old} = process.env;
     process.env.OXCEL_MAX_UNPACKED_MB = '1';
