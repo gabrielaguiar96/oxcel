@@ -135,6 +135,8 @@ exports.originalReader = () => {
   correctAll(name => require(path.join(root, 'lib', name)));
   // rows without a number and cells without an address
   correct('worksheet-reader.js', [
+    ['cellValue.result = parseFloat(c.v.text);', "cellValue.result = c.t === 'e' ? {error: c.v.text} : c.t === 'b' ? parseInt(c.v.text, 10) !== 0 : parseFloat(c.v.text);"],
+    ['Column.fromModel(cols)', 'Column.fromModel(this, cols)'],
     ["                      case 'b':\n", "                      case 'd':\n                        cell.value = utils.parseIsoDate(c.v.text);\n                        break;\n                      case 'b':\n"],
     // all the parts of a text in the cell, and nothing around them
     ["              case 'is':\n              case 't':\n                if (c) {\n                  current = c.v = {text: ''};", "              case 'is':\n                if (c) c.v = {text: ''};\n                break;\n              case 'rPh':\n                if (c) c.phonetic = true;\n                break;\n              case 't':\n                if (c && !c.phonetic) {\n                  current = c.v = c.v || {text: ''};"],
@@ -157,6 +159,10 @@ exports.originalReader = () => {
       "          switch (node.name) {\n            case 'r':",
       "          switch (node.name) {\n            case 't':\n              text = text && text.replace(/_x([0-9A-F]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)));\n              break;\n            case 'r':",
     ],
+    ['if (this.sharedStrings && this.workbookRels) {', "if (this.sharedStrings && this.workbookRels && this.model && (this.options.styles !== 'cache' || this.hasStyles)) {"],
+    ['this.model.sheets', '(this.model || {}).sheets'],
+    ['this.styles = new StyleManager();\n      await', 'this.styles = new StyleManager();\n      this.hasStyles = true;\n      await'],
+    ['rel.Target === `worksheets/sheet${sheetNo}.xml`', 'rel.Target.replace(/^.xl./, "") === `worksheets/sheet${sheetNo}.xml`'], // eslint-disable-line no-template-curly-in-string
   ]);
   // eslint-disable-next-line import/no-dynamic-require, node/no-extraneous-require
   const tmp = require(require.resolve('tmp', {paths: [root]}));

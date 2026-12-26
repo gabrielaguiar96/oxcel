@@ -6,6 +6,14 @@ mod pack;
 mod read;
 mod stream;
 mod write;
+mod xls;
+mod xls_api;
+mod xls_cfb;
+mod xls_formula;
+mod xls_functions;
+mod xls_props;
+mod xls_records;
+mod xls_text;
 mod zip;
 
 use kinds::Fail;

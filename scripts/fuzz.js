@@ -100,9 +100,11 @@ const breakPart = async (bytes, next) => {
   return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
-// the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there
+// the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there. And it
+// gives other values for the header and the filters of a table
+const OTHERS = ['preserved', 'headerRow', 'filterButton', 'filter', 'customFilters'];
 const sorted = (key, value) => {
-  if (key === 'preserved') return undefined;
+  if (OTHERS.includes(key)) return undefined;
   return value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
     : value;
