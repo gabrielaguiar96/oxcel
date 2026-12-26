@@ -1,4 +1,6 @@
 //! Author, title, dates... of an .xls: two streams with a list of numbered values. MS-OLEPS
+use crate::kinds::Result;
+use crate::xls::Budget;
 use crate::xls_cfb::{u16_at, u32_at, Container};
 use crate::xls_text::{quote, utf16, CodePage};
 use std::collections::HashMap;
@@ -68,6 +70,27 @@ pub fn signature(container: &Container) -> Option<Vec<u8>> {
         blob.get(from.checked_sub(8)?..)?.get(..size)
     };
     (!has(0)?.is_empty() && has(8).is_some()).then(|| blob.to_vec())
+}
+
+/// The XML that a program put in the file, one in each folder: its text, and then what is said about
+/// it. What is not there is empty. MS-OSHARED 2.3.6
+pub fn attached(container: &Container, budget: &mut Budget) -> Result<Vec<Vec<u8>>> {
+    let mut all = Vec::new();
+    let Some(store) = container.find("MsoDataStore").filter(|entry| entry.is_folder()) else {
+        return Ok(all);
+    };
+    for folder in container.folder(store).filter(|entry| entry.is_folder()) {
+        // many folders could say that the same long list is in them
+        let streams: Vec<_> = container.folder(folder).collect();
+        budget.spend(1000 + 128 * streams.len())?;
+        for name in ["Item", "Properties"] {
+            let entry = streams.iter().find(|entry| !entry.is_folder() && entry.name.eq_ignore_ascii_case(name));
+            let data = entry.map(|entry| container.read(entry)).unwrap_or_default();
+            budget.spend(data.len())?;
+            all.push(data.into_owned());
+        }
+    }
+    Ok(all)
 }
 
 /// Those of the user are in a second list, with their names in the value zero:
