@@ -1470,6 +1470,14 @@ export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
 	 * The option passed to JsZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
+
+	/**
+	 * Whether the macros of the file that was read go to the new one. Excel opens a file with macros
+	 * only if its name ends with .xlsm (or .xltm or .xlam), and one without macros only if it does not.
+	 * `writeFile` knows the name, so there the default is to keep them in such a file, and `true` with
+	 * another name of Excel is an error. For `writeBuffer` and `write` the default is `false`.
+	 */
+	macros?: boolean;
 }
 
 export interface Xlsx {

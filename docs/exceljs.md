@@ -2183,11 +2183,17 @@ await workbook.xlsx.load(data, {
 const workbook = createAndFillWorkbook();
 await workbook.xlsx.writeFile(filename);
 
+// oxcel: the macros of the file that was read stay when the name ends with .xlsm, .xltm or .xlam
+await workbook.xlsx.writeFile('report.xlsm');
+
 // write to a stream
 await workbook.xlsx.write(stream);
 
 // write to a new buffer
 const buffer = await workbook.xlsx.writeBuffer();
+
+// oxcel: with the macros of the file that was read. Save or send it with a name that ends with .xlsm
+const withMacros = await workbook.xlsx.writeBuffer({macros: true});
 ```
 
 ### CSV[⬆](#contents)<!-- Link generated with jump2header -->
