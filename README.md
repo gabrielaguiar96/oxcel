@@ -364,7 +364,9 @@ All are environment variables, and all are optional.
 - Page breaks, the lock of the structure of a workbook, and the hidden name of a filter (Excel needs it to sort) are still there after you read a file and write it.
 - `exceljs/index` is JavaScript with types, not TypeScript. `import ExcelJS from` works there and in the package itself, with and without `esModuleInterop`.
 - The types need no `@types/node`, and say more of what is there when the code runs:
-  - `writeBuffer` gives a `Buffer` of Node. It is still an `ArrayBuffer` for the compiler too, as in ExcelJS. Only `new DataView(data)`, which always failed, is an error now.
+  - `writeBuffer` gives a `Buffer` of Node. It is still an `ArrayBuffer` for the compiler too, as in ExcelJS. Two things stop compiling:
+    - `new DataView(data)`, which always failed. Use `new DataView(data.buffer, data.byteOffset, data.byteLength)`.
+    - A plain `ArrayBuffer` in its place: a typed mock that returns `new ArrayBuffer(8)`, or `data = new ArrayBuffer(8)`. Return `Buffer.alloc(8) as ExcelJS.WrittenBuffer` from the mock, and declare the variable as `let data: ArrayBuffer`.
   - `cell.col` and `cell.row` are numbers, and `string` in the types of ExcelJS. Here they are `any`, so old code and `cell.col + 1` both compile. `cell.fullAddress` has them as `number`.
   - An editor strikes out what the sheet of a `WorkbookWriter` does not have, like `insertRow` or `addTable`. With the type `stream.xlsx.WorksheetWriter` it is an error.
   - `row.dimensions` is `{min, max}` or `null`. In ExcelJS it is a `number`, which it never was.
