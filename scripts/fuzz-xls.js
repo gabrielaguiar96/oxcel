@@ -3,12 +3,15 @@
 // Each one must give a workbook that can be saved, or an error. Never a panic, never a process that
 // ends, and never more than a few seconds. It tells the most memory of the whole process.
 const fs = require('fs');
+const zlib = require('zlib');
 const path = require('path');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const {isXls} = require('../lib/xls');
 const X = require('../spec/oxcel/xls-file');
 
 const FILE = path.join(__dirname, '../spec/oxcel/data/formats.xls');
+const FOLDER = path.join(__dirname, '../spec/oxcel/data/xls');
+const MORE = ['objects.xls', 'page.xls', 'rules.xls'];
 const SLOW_MS = 4000;
 const MAX_MB = 64;
 
@@ -49,6 +52,71 @@ const own = () => {
     record(0x1b8, u16(9, 9, 0, 0), Buffer.alloc(16), u32(2, 8, 4), Buffer.from('A\u0031\u0032\0', 'utf16le')),
   ];
   return X.container({Workbook: X.stream({sheets: [{name: 'One', records}, {name: 'Two', records: records.slice(2)}], globals, after: [texts]})});
+};
+
+// what a sheet has around its cells
+const around = () => {
+  const {u8, u16, u32, f64, cat, record} = X;
+  const future = (kind, ...data) => record(kind, u16(kind, 0), Buffer.alloc(8), ...data);
+  const packed = zlib.deflateSync(Buffer.alloc(5000, 7));
+  const emf = cat(Buffer.alloc(16), u32(5000, 0, 0, 90, 90, 9000, 9000, packed.length), u8(0, 254), packed);
+  const pictures = X.pictures([{kind: 0xf01a, instance: 0x3d4, data: emf}, {kind: 0xf01e, instance: 0x6e0, data: Buffer.alloc(90, 1)}]);
+  const anchor = [2, 1, 0, 1, 0, 3, 0, 5, 0];
+  const comment = {type: 202, anchor, object: X.object(25, 3, {more: [u16(13, 22), Buffer.alloc(22)]}), text: X.boxText('one\ntwo', [[0, 0], [4, 0], [7, 0]])};
+  const look = cat(u32(0x2c000000), u16(0), Buffer.alloc(118, 1), Buffer.alloc(8, 17), u32(0x02000c00));
+  const rgb = cat(u32(2, 255), f64(0.5));
+  const limit = kind => cat(u8(kind), u16(0), kind === 5 ? f64(50) : u8());
+  const rule12 = (kind, ...values) =>
+    record(0x87a, u16(0x87a, 0), Buffer.alloc(8), u8(kind, 0), u32(0, 0), u16(0), u16(0), u8(1), u16(kind, 2), u8(16), Buffer.alloc(16), ...values);
+  const reference = cat(u8(0x4c), u16(0, 0xc000), u8(0x1e), u16(3), u8(5));
+  const range = [0, 9, 0, 3];
+  const records = [
+    X.number(0, 0, 5),
+    X.label(1, 1, 'text'),
+    record(0xe9, u16(9, 1), u32(20), u32(12), u16(2, 1, 1, 24), Buffer.alloc(8)),
+    X.drawing([
+      {props: [[4, 9 * 65536], [256, 9999], [260, 1], [897, Buffer.from('what\0', 'utf16le')]], anchor, object: X.object(8, 1)},
+      {type: 1, anchor, object: X.object(2, 2)},
+      comment,
+      {props: [[260, 2]], anchor, object: X.object(8, 4, {more: [u16(9, 4), u32(0)]})},
+    ]),
+    record(0x1c, u16(1, 1, 2, 3), X.text16('Ana'), u8(0)),
+    record(0x1b0, u16(2, 2, ...range), u16(2, ...range, 5, 9, 5, 9)),
+    record(0x1b1, u8(1, 1), u16(reference.length, 3), look, reference, u8(0x1e), u16(9)),
+    record(0x1b1, u8(2, 0), u16(reference.length, 0), look, reference),
+    future(0x87b, u32(0), u16(1, 0), u8(1, 0), u16(3), u8(3, 1), u32(look.length), look, u8(16), Buffer.alloc(16)),
+    record(0x879, u16(0x879, 1, ...range), u16(4, 5), u16(...range), u16(1, ...range)),
+    rule12(3, u16(0), u8(0, 2, 2, 1), limit(2), f64(0), limit(5), f64(1), f64(0), rgb, f64(1), rgb),
+    rule12(4, u16(0), u8(0, 2, 10, 90), rgb, limit(2), limit(3)),
+    rule12(5, u16(4), u8(0, 3), u16(10)),
+    rule12(6, u16(0), u8(0, 3, 3, 0), ...[4, 5, 5].map(kind => cat(limit(kind), kind === 4 ? f64(1) : u8(), u8(1), u32(0)))),
+    record(0x1be, u32(0xc0003), ...['t', 'u', 'v', 'w'].map(X.text16), u16(reference.length, 0), reference, u16(0, 0), u16(2, ...range, 4, 5, 7, 7)),
+    record(0x9d, u16(4)),
+    record(0x9e, u16(0, 5), u8(4, 4), f64(3), u8(6, 2), u32(0), u8(2, 0, 0, 0), X.characters('a*')),
+    record(0x87e, u16(0x87e, 1, ...range), u16(1), u32(0, 0, 0, 1, 1), u16(8), u32(0, 0xffffffff), Buffer.alloc(16)),
+    future(0x87f, u8(6, 2), u32(0), u8(3, 0, 0, 0), X.characters('two')),
+    future(0x87f, u16(2020, 5), u32(17), u16(0, 0, 0, 0), u32(0, 1)),
+    record(0xae, u16(1, 0, 0, 0)),
+    record(0xaf, u16(1), u8(1, 0, 4, 2, 3), X.characters('Best'), X.text16('Ana'), X.text16('ok'), u16(1, 2), X.text16('7.5'), u16(0)),
+    future(0x868, u16(2), u8(0), u32(0), u16(1), u32(0), u16(0), u16(...range), u32(0, 99), X.text16('Mine')),
+    future(0x868, u16(3), u8(0), u32(0), u16(1), u32(4), u16(0), u16(...range), u32(255)),
+    future(0x895, u16(2), u32(...range), u32(1, 0)),
+    future(0x87f, u16(1), u32(...range), u32(0, 0, 3), X.characters('a,b')),
+    future(0x89c, Buffer.alloc(16), u16(15, 2, 0, 2, 0), X.text16('ab'), X.text16('cd')),
+    record(0x1a, u16(1, 3, 0, 255)),
+    record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
+  ];
+  const stop = cat(u16(2), u32(255), f64(0), f64(0));
+  const gradient = cat(u16(6, 96), u32(0), Buffer.alloc(40), u32(2), stop, stop);
+  const xf = X.xf();
+  const globals = [X.font('Arial'), xf, future(0x87c, u16(0, 1), u32(0)), future(0x87d, u16(0, 0, 0, 2), u16(13, 20, 3, 0), u32(4), Buffer.alloc(8), gradient), pictures];
+  const after = [
+    record(0x1ae, u16(1, 0x401)),
+    record(0x17, u16(1, 0, 0, 0)),
+    record(0x18, u16(0x21), u8(0, 1), u16(11, 0, 1), u8(0, 0, 0, 0, 0, 13), u8(0x3b), u16(0, 0, 9, 0, 3)),
+    future(0x896, u32(0), Buffer.alloc(200, 80)),
+  ];
+  return X.container({Workbook: X.stream({sheets: [{name: 'One', records}, {name: 'Two', records}], globals, after})});
 };
 
 // where the records are, if the stream is in one piece as in these files
@@ -105,8 +173,9 @@ const damage = (bytes, records, next) => {
   return copy;
 };
 
-const fuzz = async (first, count, files = []) => {
-  const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name))].map(bytes => ({bytes, records: recordsOf(bytes)}));
+// `more` is for what is around the cells
+const fuzz = async (first, count, files = [], more = false) => {
+  const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name)), ...(more ? MORE.map(name => fs.readFileSync(path.join(FOLDER, name))).concat(around(), around(), around()) : [])].map(bytes => ({bytes, records: recordsOf(bytes)}));
   const result = {workbooks: 0, errors: 0, others: 0, bad: [], slowest: 0};
   for (let seed = first; seed < first + count; seed++) {
     const next = random(seed);
@@ -124,7 +193,7 @@ const fuzz = async (first, count, files = []) => {
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(broken);
       step = 'look';
-      workbook.worksheets.forEach(sheet => sheet.eachRow(row => row.eachCell({includeEmpty: true}, cell => [cell.value, cell.formula, cell.style])));
+      workbook.worksheets.forEach(sheet => sheet.eachRow(row => row.eachCell({includeEmpty: true}, cell => [cell.value, cell.formula, cell.style, cell.note])));
       step = 'save';
       await workbook.xlsx.writeBuffer();
       result.workbooks++;
@@ -146,7 +215,7 @@ module.exports = fuzz;
 if (require.main === module) {
   process.env.OXCEL_MAX_UNPACKED_MB = process.env.OXCEL_MAX_UNPACKED_MB || MAX_MB;
   const [first = 1, count = 1000, ...files] = process.argv.slice(2);
-  fuzz(+first, +count, files).then(({workbooks, errors, others, bad, slowest, slowestSeed}) => {
+  fuzz(+first, +count, files, true).then(({workbooks, errors, others, bad, slowest, slowestSeed}) => {
     bad.slice(0, 12).forEach(({seed, step, message}) => console.log(`${seed} ${step}: ${message}`));
     const memory = Math.round(process.resourceUsage().maxRSS / 1024);
     console.log(`${workbooks} workbooks, ${errors} errors, ${others} are no .xls any more, ${bad.length} bad. Slowest ${slowest} ms (seed ${slowestSeed}), at most ${memory} MB`);
