@@ -164,4 +164,25 @@ describe('columns of a file', () => {
     worksheet.unMergeCells('A1');
     expect(look()).to.deep.equal([[false, false, false], [false, false, false], [false, false, false]]);
   });
+
+  it('are in the copy of a worksheet, with the borders of each cell', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const source = workbook.addWorksheet('S');
+    source.addRow(['a', null, null, 'b']);
+    source.mergeCells('A1:C1');
+    source.mergeCells('B3:C1048576');
+    const border = side => ({[side]: {style: 'thin'}});
+    source.getCell('A1').style = {border: border('left')};
+    source.getCell('C1').style = {border: border('right')};
+    for (const extra of [{}, {mergeCells: source.model.merges}]) {
+      const copy = workbook.addWorksheet(`copy ${Object.keys(extra).length}`);
+      copy.model = {...source.model, name: copy.name, ...extra};
+      expect(copy.model.merges).to.deep.equal(['A1:C1', 'B3:C1048576']);
+      expect(copy.getCell('C1').border).to.deep.equal(border('right'));
+      expect(copy.getCell('C1').master.address).to.equal('A1');
+    }
+    const again = await load(await workbook.xlsx.writeBuffer());
+    expect(again.getWorksheet('copy 0').model.merges).to.have.members(['A1:C1', 'B3:C1048576']);
+    expect(again.getWorksheet('copy 0').getCell('C1').border).to.deep.equal(border('right'));
+  });
 });

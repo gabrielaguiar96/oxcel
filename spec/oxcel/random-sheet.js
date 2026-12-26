@@ -129,7 +129,7 @@ const edit = (workbook, ws, list, look) => {
     note: (n, c) => {
       ws.getCell(n, c).note = `note ${n}`;
     },
-    touch: n => ws.getRow(n).eachCell({includeEmpty: true}, cell => [cell.text, cell.style]),
+    touch: n => ws.getRow(n).eachCell({includeEmpty: true}, cell => [cell.master === cell && cell.text, cell.style]),
     copyModel: () => {
       const copy = workbook.addWorksheet(`copy ${workbook.worksheets.length}`);
       const {name} = copy;
