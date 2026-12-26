@@ -23,7 +23,11 @@ const nearestMs = number => (Math.round((number - 25569) * 864e5) + (25569 * 864
 const dates = xml =>
   xml.replace(/(<c r="\w+"(?: s="\d+")?>(?:<f[^<]*<\/f>)?<v>)(\d+\.\d{8,})(?=<)/g, (all, start, number) => start + nearestMs(+number));
 
+// for a file that says nothing of the height of its rows, ExcelJS writes this, without the height that it needs
+const noHeight = xml => xml.replace('<sheetFormatPr customHeight="1"/>', '');
+
 const CHANGES = [
+  [/^xl\/worksheets\/sheet\d+\.xml$/, noHeight],
   [/^xl\/worksheets\/sheet\d+\.xml$/, dates],
   [/^xl\/worksheets\/sheet\d+\.xml$/, pageSetup],
   [/^xl\/workbook\.xml$/, areas],
