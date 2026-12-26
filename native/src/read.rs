@@ -11,6 +11,8 @@ use std::borrow::Cow;
 pub struct Texts {
     pub text: String,
     pub ends: Vec<u32>,
+    /// what comes after `text`, when all of it is too long for a string of JavaScript. See `cut`
+    pub more: Vec<String>,
     at: u32,
 }
 
@@ -34,6 +36,29 @@ impl Texts {
         self.at += units as u32;
         self.text.push_str(text);
         self.ends.push(self.at);
+    }
+
+    /// Moves what a string of JavaScript has no room for to `more`. No text is in two pieces
+    fn cut(&mut self, max: usize) -> Result<()> {
+        if self.at as usize <= max {
+            return Ok(());
+        }
+        let (mut from, mut start, mut next) = (0, 0u32, 0);
+        let mut pieces = Vec::new();
+        while next < self.ends.len() {
+            let count = self.ends[next..].partition_point(|end| (end - start) as usize <= max);
+            if count == 0 {
+                return Err(Fail::TooBig(0));
+            }
+            next += count;
+            let end = self.ends[next - 1];
+            let to = from + crate::bytes_of(&self.text.as_bytes()[from..], (end - start) as usize);
+            pieces.push(self.text[from..to].to_string());
+            (from, start) = (to, end);
+        }
+        self.text = pieces.remove(0);
+        self.more = pieces;
+        Ok(())
     }
 
     fn append(&mut self, other: Texts) {
@@ -1039,6 +1064,20 @@ fn is_sheet(name: &str) -> bool {
     })
 }
 
+/// The parts that JavaScript gets as many strings. The others that it reads must be one
+fn is_cut(name: &str) -> bool {
+    is_sheet(name) || name == "xl/sharedStrings.xml" || name.contains("xl/media/")
+}
+
+/// For the texts that go to JavaScript as they are
+fn check_texts<'a>(mut texts: impl Iterator<Item = &'a String>, max: usize) -> Result<()> {
+    // most of them have as many UTF-16 units as bytes, and none has more
+    if texts.any(|text| text.len() > max && text.encode_utf16().count() > max) {
+        return Err(Fail::TooBig(0));
+    }
+    Ok(())
+}
+
 /// ExcelJS unpacks the other files only to find out if they are broken
 fn is_used(name: &str) -> bool {
     const FILES: [&str; 5] = [
@@ -1068,7 +1107,9 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
         .map(|entry| entry.size)
         .sum::<usize>()
         .saturating_sub(bytes.len());
-    if total > limits.max_total || entries.iter().any(|entry| entry.size > limits.max_file) {
+    let max = limits.max_file;
+    let is_too_long = |name: &str, size| size > max && is_used(name) && !is_cut(name);
+    if total > limits.max_total || entries.iter().any(|entry| is_too_long(&entry.name, entry.size)) {
         return Err(Fail::TooBig(total));
     }
     entries
@@ -1076,9 +1117,19 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
         .map(|entry| {
             let data = entry.unpack()?;
             let content = if is_sheet(&entry.name) {
-                Content::Sheet(Box::new(read_sheet(&data, limits)?))
+                let mut file = read_sheet(&data, limits)?;
+                check_texts([&file.head, &file.tail].into_iter(), max)?;
+                if let Some(sheet) = &mut file.sheet {
+                    check_texts(sheet.xml.iter(), max)?;
+                    sheet.strings.cut(max)?;
+                    sheet.formulas.cut(max)?;
+                }
+                Content::Sheet(Box::new(file))
             } else if entry.name == "xl/sharedStrings.xml" {
-                Content::Strings(read_strings(&without_prefix(&data, "si")?)?)
+                let mut strings = read_strings(&without_prefix(&data, "si")?)?;
+                check_texts(strings.xml.iter().map(|(_, text)| text), max)?;
+                strings.strings.cut(max)?;
+                Content::Strings(strings)
             } else {
                 Content::Bytes(if is_used(&entry.name) { data } else { Vec::new() })
             };

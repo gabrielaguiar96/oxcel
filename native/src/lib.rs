@@ -75,14 +75,15 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
 
 #[napi(object)]
 pub struct Texts {
-    pub text: String,
+    /// more than one if they are too long for a string of JavaScript
+    pub text: Vec<String>,
     pub ends: Uint32Array,
 }
 
 impl From<read::Texts> for Texts {
     fn from(texts: read::Texts) -> Self {
         Texts {
-            text: texts.text,
+            text: std::iter::once(texts.text).chain(texts.more).collect(),
             ends: texts.ends.into(),
         }
     }
@@ -274,12 +275,13 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
 /// that keeps the surrogates of two strings apart
 #[napi(object)]
 pub struct JoinedTexts {
-    pub text: String,
+    /// more than one if they are too long for a string of JavaScript
+    pub text: Vec<String>,
     pub lengths: Uint32Array,
 }
 
 /// how many bytes the first `units` UTF-16 units of this UTF-8 text have
-fn bytes_of(text: &[u8], units: usize) -> usize {
+pub(crate) fn bytes_of(text: &[u8], units: usize) -> usize {
     // only this text decides, not the ones around it
     if text.get(..units).is_some_and(<[u8]>::is_ascii) {
         return units;
@@ -300,14 +302,20 @@ fn bytes_of(text: &[u8], units: usize) -> usize {
 
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
-        let mut at = 0;
+        let mut pieces = self.text.iter();
+        let (mut text, mut at) = ("", 0);
         self.lengths
             .iter()
             .map(|length| {
+                // there is a character after each string, so this is the end of a piece
+                if at == text.len() {
+                    text = pieces.next().map_or("", String::as_str);
+                    at = 0;
+                }
                 let from = at;
-                let to = from + bytes_of(&self.text.as_bytes()[from..], *length as usize);
+                let to = from + bytes_of(&text.as_bytes()[from..], *length as usize);
                 at = to + 1;
-                &self.text[from..to]
+                &text[from..to]
             })
             .collect()
     }
