@@ -22,6 +22,21 @@ const collect = stream =>
     stream.on('error', reject);
   });
 
+// ExcelJS writes one rich text for all. This makes it write each one
+const fixRichText = strings => {
+  const add = strings.add.bind(strings);
+  const seen = new Map();
+  strings.add = value => {
+    if (!value.richText) return add(value);
+    const json = JSON.stringify(value);
+    if (!seen.has(json)) {
+      seen.set(json, strings._values.length);
+      strings._values.push(value);
+    }
+    return seen.get(json);
+  };
+};
+
 // `work` fills a workbook. Gives the file
 const write = async (lib, options, work) => {
   const stream = new PassThrough();
@@ -29,6 +44,7 @@ const write = async (lib, options, work) => {
   // archiver puts more into them
   if (options.zip) options = {...options, zip: JSON.parse(JSON.stringify(options.zip))};
   const wb = new lib.stream.xlsx.WorkbookWriter({created: DATE, modified: DATE, stream, ...options});
+  if (lib === Original) fixRichText(wb.sharedStrings);
   const result = await work(wb, lib);
   try {
     await wb.commit();
@@ -50,6 +66,29 @@ const withoutIds = files => {
   return files;
 };
 
+// Faults of ExcelJS with their own tests in stream-write-fixes.spec.js:
+// - All shared formulas have the number 0, and a clone may have no master in the file. This leaves
+//   out the numbers, and the text that takes the place of such a clone
+// - What a conditional format has in the extensions of the sheet is not there, nor its id
+const withoutFaults = (actual, expected) => {
+  Object.keys(expected).forEach(name => {
+    if (!/sheet\d+\.xml$/.test(name) || !actual[name]) return;
+    let a = actual[name].toString();
+    let b = expected[name].toString();
+    const clones = new Set((b.match(/<c r="\w+"[^>]*><f t="shared" si="\d+"\/>/g) || []).map(text => /r="(\w+)"/.exec(text)[1]));
+    if (clones.size) {
+      a = a.replace(/(<c r="(\w+)"[^>]*>)<f>[^<]*<\/f>/g, (all, cell, address) => (clones.has(address) ? `${cell}<f t="shared" si=""/>` : all));
+    }
+    [a, b] = [a, b].map(xml => xml.replace(/(<f t="shared"[^>]* si=")\d*"/g, '$1"'));
+    if (b.includes('<x14:id/>')) {
+      b = b.replace(/<x14:id\/>/g, '<x14:id>{id}</x14:id>');
+      a = a.replace(/<extLst><ext [^>]*><x14:conditionalFormattings>[^]*<\/extLst>(?=<\/worksheet>)/, '');
+    }
+    actual[name] = Buffer.from(a);
+    expected[name] = Buffer.from(b);
+  });
+};
+
 const same = async (options, work) => {
   const expected = await write(Original, options, work);
   const actual = await write(ExcelJS, options, work);
@@ -57,7 +96,9 @@ const same = async (options, work) => {
   expect(actual.error).to.equal(expected.error);
   if (expected.error) return {};
   const files = await parts(actual.buffer);
-  expectSameParts(withoutIds(files), withoutIds(await parts(expected.buffer)));
+  const others = await parts(expected.buffer);
+  withoutFaults(withoutIds(files), withoutIds(others));
+  expectSameParts(files, others);
   return {files, actual, expected};
 };
 
@@ -242,7 +283,8 @@ describe('WorkbookWriter, the same as ExcelJS', function() {
       ws.addConditionalFormatting({
         ref: 'A1:A5',
         rules: [
-          {type: 'dataBar', cfvo: [{type: 'min'}, {type: 'max'}], gradient: false, color: {argb: 'FFFF0000'}},
+          // the bars of ExcelJS are not complete here: see formatting.spec.js
+          {type: 'colorScale', cfvo: [{type: 'min'}, {type: 'max'}], color: [{argb: 'FFFF0000'}, {argb: 'FF00FF00'}]},
           {type: 'expression', formulae: ['A1>1'], style: {font: {bold: true}}},
         ],
       });
