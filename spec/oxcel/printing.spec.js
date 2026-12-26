@@ -232,3 +232,26 @@ describe('the page setup of a file', () => {
     expect(await setup({cellComments: 'asDisplayed'})).to.include(' cellComments="asDisplayed"');
   });
 });
+
+describe('the lock of a sheet', () => {
+  const SHEET = 'xl/worksheets/sheet1.xml';
+  const read = async (protection, more = '') =>
+    load(
+      await patchFile(await create().wb.xlsx.writeBuffer(), {
+        [SHEET]: xml => xml.replace('</sheetData>', `</sheetData>${protection}`).replace('<pageMargins', `${more}<pageMargins`),
+      })
+    );
+  const lockOf = async wb => ((await write(wb)).text(SHEET).match(/<sheetProtection[^>]*>/) || [''])[0];
+
+  it('keeps an old password', async () => {
+    const lock = '<sheetProtection sheet="1" password="C6EC" objects="1" scenarios="1"/>';
+    const wb = await read(lock);
+    const [ws] = wb.worksheets;
+    expect(await lockOf(wb)).to.equal(lock);
+    await ws.protect('new', {spinCount: 1});
+    expect(await lockOf(wb)).to.include('algorithmName="SHA-512"');
+    expect(await lockOf(wb)).not.to.include('password');
+    ws.unprotect();
+    expect(await lockOf(wb)).to.equal('');
+  });
+});
