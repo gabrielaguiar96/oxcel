@@ -2379,7 +2379,7 @@ A sheet that is only a chart comes after the sheets that there are when you add 
 ```javascript
 const panel = workbook.addChartsheet('Panel', {type: 'line', data: 'Data!A1:C13'}, {
   state: 'visible',
-  properties: {tabColor: {argb: 'FFC00000'}},
+  properties: {tabColor: '#C00000'},
 });
 panel.name = 'Sales';
 panel.chart.options = {...panel.chart.options, title: 'Sales and costs'};
@@ -2387,7 +2387,7 @@ panel.chart.options = {...panel.chart.options, title: 'Sales and costs'};
 workbook.chartsheets; // those of addChartsheet. removeChartsheet(panel) takes one away
 ```
 
-It is not in `workbook.worksheets`, for it has no cells. A `WorkbookWriter` has no chart sheets, and those of a file are kept and are not in `workbook.chartsheets`.
+It is not in `workbook.worksheets`, for it has no cells, but `activeTab` and `firstSheet` of a view count it. A `WorkbookWriter` has no chart sheets, and those of a file are kept and are not in `workbook.chartsheets`.
 
 ### Chart Data[⬆](#contents)<!-- Link generated with jump2header -->
 

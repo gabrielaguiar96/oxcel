@@ -90,6 +90,24 @@ describe('more charts by code', () => {
     });
   });
 
+  it('about a table can have types and axes of their own, and a wrong mix is an error of the write', async () => {
+    const side = {axis: 'secondary'};
+    const write = async (series, type = 'stock') => {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('S');
+      sheet.addTable({name: 'Prices', ref: 'A1', columns: PRICES[0].map(name => ({name})), rows: PRICES.slice(1)});
+      sheet.addChart({type, data: 'Prices', series}, 'H2');
+      return groupsOf(chartsOn(await save(workbook), 'S')[0]);
+    };
+    const failed = (...args) => write(...args).then(() => undefined, ({message}) => message);
+    expect((await write([{type: 'column'}, side, side, side, side])).slice(0, 2)).to.deep.equal(['barChart', 'stockChart']);
+    expect((await write([{type: 'column'}, side], 'line')).slice(0, 3)).to.deep.equal(['barChart', 'lineChart', 'lineChart']);
+    const about = 'a chart of the sheet \'S\' is about a table, and its series ';
+    expect(await failed([{type: 'column'}])).to.contain(`${about}with the types 'column' and 'stock' need axes of their own`);
+    expect(await failed([{type: 'pie'}], 'line')).to.contain(`${about}cannot have the types 'pie' and 'line'`);
+    expect(await failed([side, side, side, side, side], 'line')).to.contain(`${about}needs one that is not on axis: 'secondary'`);
+  });
+
   describe('a trendline', () => {
     const lineOf = async trendline =>
       all(parse(await xmlOf({type: 'line', data: 'A1:B4', series: [{color: '#C00000', trendline}]})), 'trendline')[0];
@@ -227,7 +245,7 @@ describe('more charts by code', () => {
     };
 
     it('is where it was added', async () => {
-      const {workbook, chartsheet} = book({state: 'hidden', properties: {tabColor: {argb: 'FFC00000'}}});
+      const {workbook, chartsheet} = book({state: 'hidden', properties: {tabColor: '#C00000'}});
       expect(workbook.chartsheets).to.deep.equal([chartsheet]);
       expect([chartsheet.name, chartsheet.state, chartsheet.chart.type]).to.deep.equal(['Panel', 'hidden', 'area']);
       expect(workbook.worksheets.map(({name}) => name)).to.deep.equal(['Data', 'Last']);
@@ -288,6 +306,31 @@ describe('more charts by code', () => {
       expect(chartsOn(file, 'Data').map(xml => groupsOf(xml)[0]).sort()).to.deep.equal(['barChart', 'lineChart']);
     });
 
+    it('cannot have the name of one of the file', async () => {
+      const {workbook} = book();
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect(() => again.addChartsheet('panel', options)).to.throw('Worksheet name already exists: panel');
+      const other = again.addChartsheet('Other', options);
+      expect(() => (other.name = 'Panel')).to.throw('Worksheet name already exists: Panel');
+      // the names of the file before are gone
+      await again.xlsx.load(await sample().workbook.xlsx.writeBuffer());
+      again.addChartsheet('Panel', options);
+      expect(sheetsOf(await save(again))).to.deep.equal(['Data', 'Panel']);
+    });
+
+    it('leaves the names of a sheet after it at their sheet', async () => {
+      const workbook = new ExcelJS.Workbook();
+      workbook.addChartsheet('First', options);
+      const sheet = workbook.addWorksheet('Data');
+      sheet.addRows([['A', 'B', 'C'], ['x', 1, 2]]);
+      sheet.autoFilter = 'A1:C2';
+      sheet.pageSetup.printArea = 'A1:C2';
+      const xml = (await save(workbook)).text('xl/workbook.xml');
+      expect(xml.match(/localSheetId="\d"/g)).to.deep.equal(['localSheetId="1"', 'localSheetId="1"']);
+      const [again] = (await load(await workbook.xlsx.writeBuffer())).worksheets;
+      expect([again.name, again.pageSetup.printArea]).to.deep.equal(['Data', 'A1:C2']);
+    });
+
     it('says what is wrong with it', () => {
       const {workbook} = book();
       const add = (...args) => () => workbook.addChartsheet(...args);
@@ -295,7 +338,11 @@ describe('more charts by code', () => {
       expect(add('PANEL', options)).to.throw('Worksheet name already exists: PANEL');
       expect(add('a/b', options)).to.throw('cannot include any of the following characters');
       expect(add('X', {type: 'line', data: 'A1:B4'})).to.throw('Chart: data needs the name of the sheet');
-      expect(add('X', options, {state: 'gone'})).to.throw('state');
+      expect(add('X', options, {state: 'gone'})).to.throw('Chart: options.state must be one of');
+      expect(add('X', options, {tabColor: 'FFC00000'})).to.throw('Chart: options.tabColor is not an option');
+      expect(add('X', options, {properties: {tabColor: 'red'}})).to.throw('Chart: options.properties.tabColor must be a color');
+      expect(() => (workbook.chartsheets[0].state = 'gone')).to.throw('Chart: options.state must be one of');
+      expect(() => new ExcelJS.stream.xlsx.WorkbookWriter({}).addChartsheet('X', options)).to.throw('has no chart sheets');
       expect(() => workbook.addWorksheet('Panel')).to.throw('Worksheet name already exists: Panel');
       expect(workbook.chartsheets.length).to.equal(1);
     });

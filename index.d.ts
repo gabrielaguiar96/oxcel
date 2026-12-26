@@ -1318,7 +1318,7 @@ export interface FileChart {
 export interface Chartsheet {
 	name: string;
 	state: WorksheetState;
-	properties: { tabColor?: Partial<Color> };
+	properties: { tabColor?: ChartColor };
 	readonly chart: Pick<Chart, 'isFromFile' | 'type' | 'name' | 'options'>;
 }
 
@@ -2282,12 +2282,12 @@ export class Workbook {
 
 	/**
 	 * Add a sheet that is only a chart, after the sheets that there are now. Its cells need the name of
-	 * their sheet: `Data!A1:C13`. `WorkbookWriter` does not have this
+	 * their sheet: `Data!A1:C13`. In a `WorkbookWriter` this is an error
 	 */
 	addChartsheet(
 		name: string,
 		chart: ChartOptions,
-		options?: { state?: WorksheetState; properties?: { tabColor?: Partial<Color> } }
+		options?: { state?: WorksheetState; properties?: { tabColor?: ChartColor } }
 	): Chartsheet;
 
 	/** Those of `addChartsheet`. The ones that came with a file are kept, and are not in this list */
