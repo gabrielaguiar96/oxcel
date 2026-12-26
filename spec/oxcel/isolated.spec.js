@@ -15,6 +15,7 @@ const {readRows, listSheets} = ExcelJS;
 const isRust = !!engine && engine.name === 'rust';
 const ROOT = path.join(__dirname, '../..');
 const CHILD = path.join(__dirname, '../utils/isolated-child.js');
+const LATE_CHILD = path.join(__dirname, '../utils/late-child.js');
 const SHEET = 'xl/worksheets/sheet1.xml';
 const MB = 1024 * 1024;
 // the engines without Rust need more
@@ -64,10 +65,13 @@ const isAlive = pid => {
     return false;
   }
 };
-// true once the process is not there
+// True once the process is not there. One that stays would use a core for ever, so it is killed
 const ends = async pid => {
-  for (let i = 0; i < 100 && isAlive(pid); i++) await later(20);
-  return !isAlive(pid);
+  if (!(pid > 0)) throw new Error('There is no process');
+  for (let i = 0; i < 500 && isAlive(pid); i++) await later(20);
+  if (!isAlive(pid)) return true;
+  process.kill(pid, 'SIGKILL');
+  return false;
 };
 
 // a zip whose entry `bomb` has `size` spaces and may say that it has `says`
@@ -859,8 +863,9 @@ describe('Reading in another process', () => {
       expect(JSON.stringify(env)).not.to.include('secret');
       expect(env).to.have.property('OXCEL_THREADS', '2');
       expect(env).not.to.have.property('NODE_OPTIONS');
-      expect(argv.slice(2)).to.have.length(1);
+      expect(argv.slice(2)).to.have.length(2);
       expect(argv[2]).to.match(/^\d+$/);
+      expect(argv[3]).to.equal(String(process.pid));
       expect(await ends(pid)).to.equal(true);
     });
 
@@ -903,16 +908,27 @@ describe('Reading in another process', () => {
     [['killed', 'SIGKILL'], ['stopped', 'SIGTERM']].forEach(([name, signal]) =>
       it(`ends if the server is ${name}, even in a loop`, async () => {
         const parent = spawn(process.execPath, ['-e', server('')], {stdio: ['ignore', 'pipe', 'inherit']});
-        const pid = await new Promise(resolve => parent.stdout.once('data', data => resolve(+data)));
-        await later(400);
-        expect(isAlive(pid)).to.equal(true);
-        parent.kill(signal);
-        expect(await ends(pid)).to.equal(true);
+        try {
+          const pid = await new Promise(resolve => parent.stdout.once('data', data => resolve(+data)));
+          await later(400);
+          expect(isAlive(pid)).to.equal(true);
+          parent.kill(signal);
+          expect(await ends(pid)).to.equal(true);
+        } finally {
+          parent.kill('SIGKILL');
+        }
       })
     );
 
     it('ends if the server ends by itself', async () => {
       const {stdout} = spawnSync(process.execPath, ['-e', server('setTimeout(() => process.exit(), 300);')], {encoding: 'utf8'});
+      expect(await ends(+stdout)).to.equal(true);
+    });
+
+    it('ends if the server was gone before the code of the child was there', async () => {
+      process.env.OXCEL_CHILD = LATE_CHILD;
+      const script = server("child.stderr.once('data', () => process.kill(process.pid, 'SIGKILL'));");
+      const {stdout} = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: 20000});
       expect(await ends(+stdout)).to.equal(true);
     });
 
