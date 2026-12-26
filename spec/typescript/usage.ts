@@ -113,7 +113,7 @@ export function sheet(range: Range) {
 }
 
 export async function streams() {
-  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx')});
+  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx'), date1904: true});
   writer.stream.on('error', () => undefined);
   writer.addWorksheet('one').addRow([1]).commit();
   await writer.commit();
