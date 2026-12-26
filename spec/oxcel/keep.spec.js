@@ -50,6 +50,16 @@ describe('pivot tables of a file', function() {
     expect(isRefreshed(file)).to.equal(false);
   });
 
+  it('stay as they were if the name of their data has no cells of a sheet', async () => {
+    const wb = await loadAll(parts => {
+      replace(parts, 'xl/workbook.xml', '</definedNames>', '<definedName name="Loose">$A$1:$C$3</definedName></definedNames>');
+      replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', 'ref="A1:D4" sheet="Data"', 'name="Loose"');
+    });
+    wb.getWorksheet('Data').getCell('C2').value = 11;
+    const file = await write(wb);
+    expect(only(file, CACHE)).to.include('<worksheetSource name="Loose"/>');
+  });
+
   it('stay as they were without their data', async () => {
     const wb = await loadAll();
     wb.removeWorksheet('Data');
