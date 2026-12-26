@@ -367,11 +367,13 @@ describe('an unusual value of an attribute', function() {
 
   it('has a color that takes the place of another one without the tint of that', async () => {
     const wb = new ExcelJS.Workbook();
-    const cell = wb.addWorksheet('a').getCell('A1');
-    cell.value = 1;
-    cell.font = {color: {...{theme: 4, tint: -0.5}, argb: 'FFFF0000'}};
+    const sheet = wb.addWorksheet('a');
+    [{theme: 4, tint: -0.5}, {indexed: 10, tint: 0.5}].forEach((color, i) => {
+      sheet.getCell(i + 1, 1).value = 1;
+      sheet.getCell(i + 1, 1).font = {color: {...color, argb: 'FFFF0000'}};
+    });
     const again = await load(Buffer.from(await wb.xlsx.writeBuffer()));
-    expect(again.getWorksheet('a').getCell('A1').font.color).to.deep.equal({argb: 'FFFF0000'});
+    [1, 2].forEach(row => expect(again.getWorksheet('a').getCell(row, 1).font.color).to.deep.equal({argb: 'FFFF0000'}));
   });
 
   it('is the same in the format of a rule', async () => {
