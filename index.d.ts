@@ -2206,8 +2206,16 @@ export interface Media {
 export interface Address {
 	sheetName?: string;
 	address: string;
-	col: string;
-	row: string;
+	/**
+	 * The number of the column. The first is 1. ExcelJS says `string` here, which it never was. It is
+	 * `any` so that code like `parseInt(cell.col)` compiles, and `cell.col + 1` too. The same
+	 * numbers with their own type are in `cell.fullAddress`
+	 */
+	col: any;
+	/**
+	 * The number of the row. The first is 1. It is `any` as `col` is
+	 */
+	row: any;
 	$col$row: string;
 }
 

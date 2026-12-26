@@ -109,7 +109,9 @@ export function sheet(range: Range) {
 
   const cell = worksheet.getCell('A1');
   cell.note = {texts: [{text: 'note'}], author: 'me', size: {width: 200, height: 100}};
-  return [type, columns, parseInt(cell.col, 10), Number(cell.row)];
+  // the number of the column is a number, and ExcelJS has `string` in its types
+  const next: number = cell.col + cell.fullAddress.col;
+  return [type, columns, parseInt(cell.col, 10), Number(cell.row), next, cell.row === 1];
 }
 
 export async function streams() {
