@@ -6,6 +6,7 @@
 use crate::kinds::*;
 use crate::xls::{link_target, need, Budget};
 use crate::xls_cfb::{u16_at, u32_at};
+use crate::xls_formula::{decode, Context};
 use crate::xls_records::Record;
 use crate::xls_text::{hex, quote, utf16};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -15,6 +16,11 @@ use std::fmt::Write;
 const SHAPE_SIZE: usize = 2000;
 /// groups in groups. Nobody makes so many, and JSON.parse must not run out of stack
 const MAX_DEPTH: usize = 100;
+/// what a number in a list of a shape takes in the end, with the strings on the way to it
+const NUMBER_SIZE: usize = 256;
+/// the same for a line of its text, and for a part of the text with a font of its own
+const LINE_SIZE: usize = 1400;
+const RUN_SIZE: usize = 2500;
 
 const CONTAINER: u16 = 15;
 
@@ -223,6 +229,8 @@ struct Object {
     flags: u16,
     /// what else there is of Excel about it, like a formula or the data of a control
     has: Vec<u16>,
+    /// what runs after a click on it
+    action: Option<String>,
 }
 
 struct Text {
@@ -231,6 +239,8 @@ struct Text {
     text: String,
     /// a position and a font
     runs: Vec<u16>,
+    /// the cell that the text is from, or nothing if it is not known
+    link: Option<Option<String>>,
 }
 
 /// The drawing of a sheet
@@ -259,13 +269,14 @@ impl Drawing {
         Ok(())
     }
 
-    pub fn object(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
+    pub fn object(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
         budget.spend(64)?;
         let mut object = Object {
             kind: need(record.u16(4), "a shape is cut")?,
             id: need(record.u16(6), "a shape is cut")?,
             flags: need(record.u16(8), "a shape is cut")?,
             has: Vec::new(),
+            action: None,
         };
         let mut at = 0;
         while let (Some(kind), Some(size)) = (record.u16(at), record.u16(at + 2)) {
@@ -274,6 +285,9 @@ impl Drawing {
                 break;
             }
             object.has.push(kind);
+            if kind == 4 && object.action.is_none() {
+                object.action = formula(context, record, at + 4, budget)?;
+            }
             at += 4 + usize::from(size);
         }
         self.objects.push((self.bytes.len(), object));
@@ -289,7 +303,13 @@ impl Drawing {
         }
         let id = need(record.u16(6), "a shape is cut")?;
         self.old_charts.push((self.objects.len(), id, anchor));
-        let object = Object { kind: 5, id, flags: 0, has: Vec::new() };
+        let object = Object {
+            kind: 5,
+            id,
+            flags: 0,
+            has: Vec::new(),
+            action: None,
+        };
         self.objects.push((self.bytes.len(), object));
         Ok(())
     }
@@ -299,7 +319,7 @@ impl Drawing {
         self.objects.len() as i32 - 1
     }
 
-    pub fn text(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
+    pub fn text(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
         let what = "the text of a shape is cut";
         let count = usize::from(need(record.u16(10), what)?);
         let runs = usize::from(need(record.u16(12), what)?);
@@ -308,6 +328,10 @@ impl Drawing {
             rotation: need(record.u16(2), what)?,
             text: String::new(),
             runs: Vec::new(),
+            link: match record.u16(16) {
+                None | Some(0) => None,
+                Some(_) => Some(formula(context, record, 18, budget)?),
+            },
         };
         let mut used = 0;
         if count > 0 {
@@ -316,7 +340,8 @@ impl Drawing {
             need(reader.next_record(), what)?;
             let flags = need(reader.u8(), what)?;
             need(reader.wide(count, flags & 1 != 0, &mut text.text), what)?;
-            budget.spend(text.text.len() + runs * 16)?;
+            let lines = text.text.bytes().filter(|byte| matches!(byte, b'\n' | b'\r')).count();
+            budget.spend(text.text.len() + lines * LINE_SIZE + runs / 8 * RUN_SIZE)?;
             for _ in 0..runs / 8 {
                 text.runs.push(need(reader.u16(), what)?);
                 text.runs.push(need(reader.u16(), what)?);
@@ -352,6 +377,25 @@ impl Drawing {
         Ok(out)
     }
 
+    /// The lines that hold on to other shapes, six numbers for each: this rule, where the line
+    /// starts, where it ends, the line, and the point of each of the two shapes
+    pub fn connections(&self, budget: &mut Budget) -> Result<String> {
+        let mut out = String::from("[");
+        for sheet in Atoms::of(&self.bytes).filter(|atom| atom.kind == 0xf002) {
+            for solver in Atoms::inside(&sheet).filter(|atom| atom.kind == 0xf005) {
+                for rule in Atoms::inside(&solver).filter(|atom| atom.kind == 0xf012 && atom.data.len() >= 24) {
+                    budget.spend(200)?;
+                    for number in rule.data[..24].chunks_exact(4) {
+                        let comma = if out.ends_with('[') { "" } else { "," };
+                        let _ = write!(out, "{comma}{}", u32::from_le_bytes([number[0], number[1], number[2], number[3]]));
+                    }
+                }
+            }
+        }
+        out.push(']');
+        Ok(out)
+    }
+
     fn shape(&self, atom: &Atom, depth: usize, out: &mut String, budget: &mut Budget) -> Result<()> {
         if atom.version != CONTAINER || !matches!(atom.kind, 0xf003 | 0xf004) {
             return Ok(());
@@ -376,8 +420,10 @@ impl Drawing {
             for child in children {
                 self.shape(&child, depth + 1, out, budget)?;
             }
+            out.push_str("]}");
+        } else {
+            out.push_str("],\"isCut\":true}");
         }
-        out.push_str("]}");
         Ok(())
     }
 
@@ -385,7 +431,8 @@ impl Drawing {
         let from = out.len();
         out.push_str("\"props\":[");
         for atom in Atoms::inside(atom).filter(|atom| is_properties(atom.kind)) {
-            properties(&atom, out);
+            // a point of a shape is a few bytes here, and some lines of XML in the new file
+            budget.spend(properties(&atom, out) * NUMBER_SIZE)?;
         }
         out.push(']');
         for part in Atoms::inside(atom) {
@@ -413,6 +460,10 @@ impl Drawing {
             let object = &self.objects[at].1;
             let _ = write!(out, ",\"object\":{at},\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
             add(out, "has", object.has.iter());
+            if let Some(action) = &object.action {
+                out.push_str(",\"action\":");
+                quote(action, out);
+            }
         }
     }
 
@@ -423,8 +474,43 @@ impl Drawing {
             quote(&text.text, out);
             let _ = write!(out, ",\"textFlags\":{},\"textRotation\":{}", text.flags, text.rotation);
             add(out, "runs", text.runs.iter());
+            if let Some(link) = &text.link {
+                out.push_str(",\"link\":");
+                match link {
+                    Some(link) => quote(link, out),
+                    None => out.push_str("null"),
+                }
+            }
         }
     }
+}
+
+/// A formula that is only a cell or a name. It has its size before it
+fn formula(context: &Context, record: &Record, at: usize, budget: &mut Budget) -> Result<Option<String>> {
+    let size = usize::from(record.u16(at).unwrap_or(0) & 0x7fff);
+    let Some(tokens) = record.data.get(at + 6..at + 6 + size) else {
+        return Ok(None);
+    };
+    let text = decode(context, tokens, b"", (0, 0)).ok();
+    budget.spend(text.as_ref().map_or(0, String::len))?;
+    Ok(text)
+}
+
+/// How the shapes of all the sheets look if they do not say it themselves
+pub fn usual(bytes: &[u8], budget: &mut Budget) -> Result<String> {
+    let mut out = String::from("[");
+    for group in Atoms::of(bytes).filter(|atom| atom.kind == 0xf000) {
+        for atom in Atoms::inside(&group).filter(|atom| is_properties(atom.kind)) {
+            // each shape gets them all, so a long list here would be there once for each of them
+            for Property { id, value, .. } in Properties::of(&atom).filter(|one| one.data.is_none()) {
+                let comma = if out.ends_with('[') { "" } else { "," };
+                let _ = write!(out, "{comma}[{id},{}]", value as i32);
+            }
+        }
+    }
+    out.push(']');
+    budget.spend(out.len())?;
+    Ok(out)
 }
 
 fn add<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl Iterator<Item = T>) {
@@ -459,57 +545,149 @@ pub fn looks(bytes: &[u8], out: &mut String, budget: &mut Budget) -> Result<()> 
 
 /// The picture in the properties of an area
 fn filled_with(atom: &Atom, budget: &mut Budget) -> Result<Option<Medium>> {
-    let count = usize::from(atom.instance).min(atom.data.len() / 6);
-    let (table, mut more) = atom.data.split_at(count * 6);
-    for property in table.chunks_exact(6) {
-        let id = u16::from_le_bytes([property[0], property[1]]);
-        if id & 0x8000 == 0 {
-            continue;
-        }
-        let size = u32::from_le_bytes([property[2], property[3], property[4], property[5]]);
-        let data;
-        (data, more) = more.split_at((size as usize).min(more.len()));
-        if id & 0x3fff == 0x0186 {
-            // alone, or in the entry of a list
-            let Some(entry) = Atoms::of(data).next() else {
-                return Ok(None);
-            };
-            if entry.kind != 0xf007 {
-                return medium(&entry, budget);
-            }
-            let inside = entry.data.get(36..).unwrap_or(b"");
-            return Atoms::of(inside).next().map_or(Ok(None), |atom| medium(&atom, budget));
-        }
+    let Some(data) = Properties::of(atom).find(|property| property.id == 0x0186).and_then(|property| property.data) else {
+        return Ok(None);
+    };
+    // alone, or in the entry of a list
+    let Some(entry) = Atoms::of(data).next() else {
+        return Ok(None);
+    };
+    if entry.kind != 0xf007 {
+        return medium(&entry, budget);
     }
-    Ok(None)
+    let inside = entry.data.get(36..).unwrap_or(b"");
+    Atoms::of(inside).next().map_or(Ok(None), |atom| medium(&atom, budget))
 }
 
 fn is_properties(kind: u16) -> bool {
     matches!(kind, 0xf00b | 0xf121 | 0xf122)
 }
 
-/// How a shape looks: `[number, value]`, where some values are texts. It goes on with a list
-fn properties(atom: &Atom, out: &mut String) {
-    let count = usize::from(atom.instance).min(atom.data.len() / 6);
-    let (table, mut more) = atom.data.split_at(count * 6);
-    for property in table.chunks_exact(6) {
+struct Property<'a> {
+    id: u16,
+    value: u32,
+    /// if it needs more than a number
+    data: Option<&'a [u8]>,
+}
+
+/// All the numbers come first, and then what does not fit in one
+struct Properties<'a> {
+    table: std::slice::ChunksExact<'a, u8>,
+    more: &'a [u8],
+}
+
+impl<'a> Properties<'a> {
+    fn of(atom: &Atom<'a>) -> Self {
+        let count = usize::from(atom.instance).min(atom.data.len() / 6);
+        let (table, more) = atom.data.split_at(count * 6);
+        Properties {
+            table: table.chunks_exact(6),
+            more,
+        }
+    }
+}
+
+impl<'a> Iterator for Properties<'a> {
+    type Item = Property<'a>;
+
+    fn next(&mut self) -> Option<Property<'a>> {
+        let property = self.table.next()?;
         let id = u16::from_le_bytes([property[0], property[1]]);
         let value = u32::from_le_bytes([property[2], property[3], property[4], property[5]]);
+        let mut data = None;
+        if id & 0x8000 != 0 {
+            let mut size = value as usize;
+            // the size of a list may be without the six bytes at its start
+            if is_list(id & 0x3fff) && size > 0 && List::of(self.more).is_some_and(|list| list.size() == size) {
+                size += 6;
+            }
+            let own;
+            (own, self.more) = self.more.split_at(size.min(self.more.len()));
+            data = Some(own);
+        }
+        Some(Property { id: id & 0x3fff, value, data })
+    }
+}
+
+/// The points of a shape and how they are joined, where another line can hold on to it, how it may
+/// be changed, its formulas, where its text is, the colors, the parts of a line, and what is around it
+fn is_list(id: u16) -> bool {
+    matches!(id, 0x0145 | 0x0146 | 0x0151 | 0x0152 | 0x0155..=0x0157 | 0x0197 | 0x01cf | 0x0383)
+}
+
+struct List<'a> {
+    count: usize,
+    each: usize,
+    data: &'a [u8],
+}
+
+impl<'a> List<'a> {
+    fn of(bytes: &'a [u8]) -> Option<Self> {
+        // 0xfff0 is for numbers of eight bytes without the last four
+        let each = match u16_at(bytes, 4)? {
+            0xfff0 => 4,
+            each => usize::from(each),
+        };
+        Some(List {
+            count: usize::from(u16_at(bytes, 0)?),
+            each,
+            data: &bytes[6..],
+        })
+    }
+
+    fn size(&self) -> usize {
+        self.count * self.each
+    }
+
+    /// All its numbers, each of `part` bytes
+    fn numbers(&self, part: usize) -> impl Iterator<Item = i32> + 'a {
+        let data = &self.data[..self.size().min(self.data.len())];
+        data.chunks_exact(part).map(move |number| match *number {
+            [a, b] => i32::from(i16::from_le_bytes([a, b])),
+            [a, b, c, d] => i32::from_le_bytes([a, b, c, d]),
+            _ => 0,
+        })
+    }
+}
+
+/// How a shape looks: `[number, value]`, where some values are texts or lists. It goes on with a list
+/// The properties as `[number, value]`, and how many numbers are in the lists
+fn properties(atom: &Atom, out: &mut String) -> usize {
+    let mut count = 0;
+    for Property { id, value, data } in Properties::of(atom) {
         let comma = if out.ends_with('[') { "" } else { "," };
-        let _ = write!(out, "{comma}[{},", id & 0x3fff);
-        if id & 0x8000 == 0 {
+        let _ = write!(out, "{comma}[{id},");
+        let Some(data) = data else {
             let _ = write!(out, "{}]", value as i32);
             continue;
-        }
-        let data;
-        (data, more) = more.split_at((value as usize).min(more.len()));
-        match id & 0x3fff {
+        };
+        let mut list = |out: &mut String, sizes: &[(usize, usize)]| {
+            let list = List::of(data).unwrap_or(List { count: 0, each: 0, data: b"" });
+            let part = sizes.iter().find(|(each, _)| *each == list.each).map(|(_, part)| *part);
+            let Some(part) = part else {
+                return out.push_str(if list.count == 0 { "[]" } else { "null" });
+            };
+            out.push('[');
+            for (i, number) in list.numbers(part).enumerate() {
+                let _ = write!(out, "{}{number}", if i > 0 { "," } else { "" });
+                count += 1;
+            }
+            out.push(']');
+        };
+        match id {
             // the words of WordArt and its font, the pattern, and the name, the text for the blind and the tip
             0x00c0 | 0x00c5 | 0x0105 | 0x0187 | 0x0380 | 0x0381 | 0x038d => {
                 let mut text = String::new();
                 utf16(data, &mut text);
                 quote(text.trim_end_matches('\0'), out);
             }
+            // the points of a shape, two numbers for each
+            0x0145 => list(out, &[(4, 2), (8, 4)]),
+            // how to join them, and the parts of a line
+            0x0146 => list(out, &[(2, 2)]),
+            0x01cf => list(out, &[(4, 4)]),
+            // the formulas for its points, four numbers for each
+            0x0156 => list(out, &[(8, 2)]),
             // the colors of a gradient
             0x0197 => {
                 out.push('"');
@@ -525,4 +703,5 @@ fn properties(atom: &Atom, out: &mut String) {
         }
         out.push(']');
     }
+    count
 }
