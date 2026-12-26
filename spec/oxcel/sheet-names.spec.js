@@ -426,28 +426,157 @@ describe('the name of a sheet in formulas', function() {
     expect(find(after)).to.deep.equal([]);
   });
 
-  it('that goes from one sheet to another is about the new one without moveFormulas', async () => {
-    for (const moveFormulas of [false, true]) {
+  const UNSURE = /name that another sheet had before/;
+  const unsureOf = ({warnings}) => warnings.filter(({message}) => UNSURE.test(message)).map(({count}) => count);
+
+  it('that goes from one sheet to another is read as in the last moment with all the sheets of the formula', async () => {
+    const run = async (steps, formula, moveFormulas = false) => {
       const workbook = new ExcelJS.Workbook();
       workbook.moveFormulas = moveFormulas;
-      const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
-      other.getCell('A1').value = {formula: 'Jan!A1+Feb!A1', result: 0};
-      feb.name = 'Mar';
-      jan.name = 'Feb';
-      // eslint-disable-next-line no-await-in-loop
+      const other = workbook.addWorksheet('Other');
+      ['Jan', 'Feb'].forEach(name => workbook.addWorksheet(name));
+      const put = () => (other.getCell('A1').value = {formula, result: 1});
+      put();
+      steps.forEach(([from, to]) => {
+        if (!from) workbook.addWorksheet(to);
+        else if (to === '=') put();
+        else if (to) workbook.getWorksheet(from).name = to;
+        else workbook.removeWorksheet(from);
+      });
       const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
-      // eslint-disable-next-line no-await-in-loop
-      const xml = await zip.files['xl/worksheets/sheet3.xml'].async('string');
-      expect(formulasOf(xml)).to.deep.equal([moveFormulas ? 'Feb!A1+Mar!A1' : 'Feb!A1+Feb!A1']);
+      return [formulasOf(await zip.files['xl/worksheets/sheet1.xml'].async('string'))[0], unsureOf(workbook)];
+    };
+    const both = [['Feb', 'Mar'], ['Jan', 'Feb']];
+    expect(await run(both, 'Jan!A1+Feb!A1')).to.deep.equal(['Feb!A1+Mar!A1', []]);
+    expect(await run(both, 'Jan!A1+Feb!A1', true)).to.deep.equal(['Feb!A1+Mar!A1', []]);
+    expect(await run(both, 'SUM(Jan:Feb!A1)')).to.deep.equal(['SUM(Feb:Mar!A1)', []]);
+    // a text is not a name of a sheet
+    expect(await run(both, 'IF(Feb!A1="Jan!A1",1)')).to.deep.equal(['IF(Feb!A1="Jan!A1",1)', [1]]);
+    expect(await run(both, 'Feb!A1')).to.deep.equal(['Feb!A1', [1]]);
+    expect(await run(both, 'Feb!A1', true)).to.deep.equal(['Mar!A1', []]);
+    // written between the two
+    const between = [['Feb', 'Mar'], ['', 'Feb'], ['Jan', '='], ['Jan', 'January']];
+    expect(await run(between, 'Jan!A1+Feb!A1')).to.deep.equal(['January!A1+Feb!A1', [1]]);
+    // one that is gone waits until the file is written
+    expect(await run([['', 'Gone'], ['Gone', ''], ...both], 'Jan!A1+Feb!A1', true)).to.deep.equal(['Feb!A1+Mar!A1', []]);
+    expect(await run([['Feb', ''], ['Jan', 'Feb']], 'Jan!A1+Feb!A1')).to.deep.equal(['Feb!A1+#REF!', []]);
+    expect(await run([['Feb', ''], ['Jan', 'Feb']], 'Jan!A1+Feb!A1', true)).to.deep.equal(['Feb!A1+#REF!', []]);
+    expect(await run([['Jan', 'January'], ['Feb', ''], ['', 'Feb']], 'Jan!A1+Feb!A1')).to.deep.equal(['January!A1+Feb!A1', []]);
+  });
+
+  it('is the same rule for names, rules and tables, also after the rows of the sheet move', async () => {
+    const formula = 'SUM(Jan!$A$5,Feb!$A$5)';
+    const workbook = new ExcelJS.Workbook();
+    const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
+    [jan, feb].forEach(sheet => (sheet.getCell('A9').value = 1));
+    workbook.definedNames.add('Jan!$A$5', 'both');
+    workbook.definedNames.add('Feb!$A$5', 'both');
+    workbook.definedNames.setModel([...workbook.definedNames.model, {name: 'calc', ranges: [], formula}]);
+    other.getCell('A1').value = {formula, result: 2};
+    other.getCell('D1').dataValidation = {type: 'custom', formulae: [`${formula}>0`]};
+    other.addConditionalFormatting({ref: 'E1', rules: [{type: 'expression', priority: 1, formulae: [`${formula}>1`], style: {font: {bold: true}}}]});
+    other.addTable({name: 'T', ref: 'G1', totalsRow: true, columns: [{name: 'z'}, {name: 'a', totalsRowFunction: 'custom', totalsRowFormula: formula}], rows: [[1, 2]]});
+    feb.name = 'Mar';
+    jan.name = 'Feb';
+    // of a rule and a list of places, as without a new name
+    feb.insertRow(1, []);
+    const found = await texts(workbook);
+    const now = 'SUM(Feb!$A$5,Mar!$A$5)';
+    const moved = 'SUM(Feb!$A$5,Mar!$A$6)';
+    expect(found.cells).to.deep.equal([now, now]);
+    expect(found.table).to.deep.equal([now]);
+    expect(found.byName.calc).to.equal(now);
+    expect(found.byName.both.replace(/'/g, '').split(',').sort()).to.deep.equal(['Feb!$A$5', 'Mar!$A$6']);
+    expect(found.validations).to.deep.equal([`${moved}>0`]);
+    expect(found.rules).to.deep.equal([`${moved}>1`]);
+    expect(jan.getCell('A5').names).to.deep.equal(['both']);
+    expect(feb.getCell('A6').names).to.deep.equal(['both']);
+    expect(feb.getCell('A5').names).to.deep.equal([]);
+    expect(unsureOf(workbook)).to.deep.equal([]);
+  });
+
+  // Each formula knows the sheets that it meant when it was written. After many changes the file says them, or there is
+  // a warning. Only of a name whose sheet is gone, and that another sheet got after that, the file says the other sheet
+  it('is right after changes in any order, or there is a warning', () => {
+    let seed = 7;
+    const random = n => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    const pool = ['A1', 'Bb', 'C c', 'Dd', 'É\'e'];
+    const quoted = name => (/^\w+$/.test(name) && name !== 'A1' ? name : `'${name.replace(/'/g, '\'\'')}'`);
+    const counts = {right: 0, unsure: 0, taken: 0, changed: 0};
+    for (let round = 0; round < 1500; round++) {
+      const workbook = new ExcelJS.Workbook();
+      workbook.moveFormulas = round % 3 === 0;
+      const cells = workbook.addWorksheet('Cells');
+      const free = () => pool.filter(name => !workbook.getWorksheet(name));
+      const others = () => workbook.worksheets.slice(1);
+      const written = [];
+      const had = new Set();
+      const remember = () => others().forEach(({id, name}) => [1, 2, 3].forEach(row => had.add(`${id} ${quoted(name)}!A${row}`)));
+      const writeOne = () => {
+        const all = others();
+        if (!all.length) return;
+        const sheets = Array.from({length: 1 + random(3)}, () => all[random(all.length)]);
+        const formula = sheets.map(({name}, i) => `${quoted(name)}!A${i + 1}`).join('+');
+        cells.getCell(written.length + 1, 1).value = {formula: `"${pool[random(5)]}!A1"&${formula}`, result: 1};
+        written.push(sheets);
+      };
+      [0, 1, 2].forEach(i => workbook.addWorksheet(pool[i]));
+      writeOne();
+      remember();
+      for (let step = 0; step < 8; step++) {
+        const [all, names] = [others(), free()];
+        const what = random(6);
+        if (what < 3 && all.length && names.length) all[random(all.length)].name = names[random(names.length)];
+        else if (what === 3 && all.length > 1) workbook.removeWorksheet(all[random(all.length)].id);
+        else if (what === 4 && names.length) workbook.addWorksheet(names[random(names.length)]);
+        else writeOne();
+        remember();
+      }
+      // as when a file is written
+      const copy = new ExcelJS.Workbook();
+      copy.model = round % 2 ? v8.deserialize(v8.serialize(workbook.model)) : workbook.model;
+      const {model} = copy;
+      const names = SheetNames.of(model);
+      const now = others();
+      written.forEach((sheets, i) => {
+        const before = cells.getCell(i + 1, 1).formula;
+        const unsure = names ? names.count.unsure : 0;
+        const text = names ? names.formula(before) : before;
+        const isUnsure = !!names && names.count.unsure > unsure;
+        const parts = text.slice(text.indexOf('&') + 1).split('+');
+        const right = sheets.map((sheet, k) => (now.includes(sheet) ? `${quoted(sheet.name)}!A${k + 1}` : '#REF!'));
+        expect(text.slice(0, text.indexOf('&'))).to.equal(before.slice(0, before.indexOf('&')));
+        if (workbook.moveFormulas) expect(isUnsure).to.equal(false);
+        if (text !== before) counts.changed++;
+        const wrong = parts.filter((part, k) => part !== right[k]);
+        if (!wrong.length) counts.right++;
+        else if (isUnsure) counts.unsure++;
+        else {
+          const said = before.slice(before.indexOf('&') + 1).split('+');
+          // a sheet that had the name after the one that is gone
+          const isLater = (part, k) =>
+            now.some(sheet => sheet !== sheets[k] && `${quoted(sheet.name)}!A${k + 1}` === part && had.has(`${sheet.id} ${said[k]}`));
+          const isTaken = parts.every((part, k) => part === right[k] || (right[k] === '#REF!' && isLater(part, k)));
+          expect(isTaken, `round ${round}: ${before} => ${text}, not ${right.join('+')}`).to.equal(true);
+          counts.taken++;
+        }
+      });
     }
+    expect(counts.right).to.be.above(2500);
+    expect(counts.changed).to.be.above(500);
+    expect(counts.unsure).to.be.above(50).and.below(counts.right / 4);
+    expect(counts.taken).to.be.above(5).and.below(counts.right / 4);
   });
 
   it('of a sheet that is gone does not keep its cells', () => {
     const {workbook, sheet} = make();
     sheet.name = 'New';
     workbook.removeWorksheet(sheet.id);
-    const {_names: names} = workbook._formerNames;
-    expect([...names.values()].map(({name, sheet: place}) => [name, Object.keys(place)])).to.deep.equal([['Old', ['orderNo']], ['New', ['orderNo']]]);
+    const {_past: past} = workbook._formerNames;
+    expect(past.map(({name, sheet: place}) => [name, Object.keys(place)])).to.deep.equal([['Old', ['orderNo']], ['New', ['orderNo']]]);
   });
 
   it('is new in what a stream writes after that', async () => {
@@ -475,5 +604,17 @@ describe('the name of a sheet in formulas', function() {
     expect(formulasOf(xml, 'formula')).to.deep.equal(['New!$A$1>1']);
     expect([validation.formulae[0], rule.formulae[0]]).to.deep.equal(['Old!$A$1:$A$4', 'Old!$A$1>1']);
     expect(await zip.files['xl/workbook.xml'].async('string')).to.match(/name="one">(?:'|&apos;)?New(?:'|&apos;)?!\$A\$1</);
+  });
+
+  it('gives a warning in a stream too', async () => {
+    const {PassThrough} = require('stream');
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({stream: new PassThrough().resume()});
+    const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
+    feb.name = 'Mar';
+    jan.name = 'Feb';
+    other.addRow([{formula: 'Feb!A1', result: 1}]).commit();
+    other.addRow([{formula: 'Jan!A1+Feb!A1', result: 1}]).commit();
+    await workbook.commit();
+    expect(unsureOf(workbook)).to.deep.equal([1]);
   });
 });
