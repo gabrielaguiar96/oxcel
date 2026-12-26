@@ -74,6 +74,38 @@ describe('defined names', () => {
     expect(await roundTrip(names)).to.equal(names);
   });
 
+  it('keeps all that a name says about itself', async () => {
+    const names = [
+      '<definedName name="a" comment="c" customMenu="m" description="d" help="h" hidden="1" statusBar="s">S!$A$1</definedName>',
+      '<definedName name="b" function="1" functionGroupId="14" hidden="1" shortcutKey="k" vbProcedure="1">#REF!</definedName>',
+      '<definedName name="c" hidden="0" publishToServer="1" workbookParameter="1" xlm="1">s!$A$1:$B$2</definedName>',
+      '<definedName name="d" function="1" xlm="1">#N/A</definedName>',
+    ].join('');
+    const attributes = xml => [...xml.matchAll(/<definedName (.*?)>(.*?)</g)].map(([, all, text]) => [all.split(' ').sort(), text]);
+    expect(attributes(await roundTrip(names))).to.deep.equal(attributes(names));
+  });
+
+  it('keeps the hidden name of a filter, and it follows the filter', async () => {
+    const filter = ref => `<definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">${ref}</definedName>`;
+    const edit = (_, workbook) => {
+      workbook.addWorksheet('T').autoFilter = 'A1:B9';
+    };
+    const file = await withNames(filter('T!$A$1:$B$9'), edit);
+    const workbook = await load(file);
+    const worksheet = workbook.getWorksheet('T');
+    expect(await namesOf(workbook)).to.equal(filter('T!$A$1:$B$9'));
+    worksheet.autoFilter = {from: {row: 2, column: 1}, to: 'D5'};
+    expect(await namesOf(workbook)).to.equal(filter('T!$A$2:$D$5'));
+    worksheet.name = "It's";
+    expect((await namesOf(workbook)).replace(/&apos;/g, "'")).to.equal(filter("'It''s'!$A$2:$D$5"));
+    // the filter goes away, but Excel leaves the name
+    worksheet.name = 'T';
+    worksheet.autoFilter = null;
+    expect(await namesOf(workbook)).to.equal(filter('T!$A$1:$B$9'));
+    workbook.removeWorksheet('T');
+    expect(await namesOf(workbook)).to.equal('');
+  });
+
   it('reads a long name in no time', async () => {
     const bits = ["'", "''", 'a', '$A$1,', "'S'!$A$1:$B$2,", '[1]', '[1]a', '(', ':', '#'];
     const names = bits.map((bit, i) => `<definedName name="n${i}">${bit.repeat(100000 / bit.length)}</definedName>`);
@@ -87,7 +119,8 @@ describe('defined names', () => {
     const names = [
       '<definedName name="book">[1]Other!$A$1</definedName>',
       '<definedName name="book2">SUM(\'[2]Other one\'!$A$1)</definedName>',
-      '<definedName name="macro" function="1" vbProcedure="1">#N/A</definedName>',
+      '<definedName name="macro" function="1" xlm="1">Macro1!$A$1</definedName>',
+      '<definedName name="macro2" xlm="1">\'Macro 1\'!$A$1:$B$2</definedName>',
     ].join('');
     expect(await roundTrip(names)).to.equal('');
   });
