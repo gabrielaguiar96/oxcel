@@ -161,7 +161,12 @@ const randomCalls = (seed, n) => {
     },
     at => {
       const [c, note] = [1 + int(6), r() > 0.5 ? 'note <1>' : {texts: [{text: 'rich', font: {bold: true}}]}];
-      return ws => (ws.getCell(at, c).note = note);
+      // ExcelJS loses the notes of a row without values. See notes.spec.js
+      return ws => {
+        const cell = ws.getCell(at, c);
+        if (cell.value === null) cell.value = 0;
+        cell.note = note;
+      };
     },
     at => {
       const [c, style] = [1 + int(6), shared[int(2)]];

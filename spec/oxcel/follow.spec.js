@@ -1,7 +1,7 @@
 // All that knows the addresses of cells follows them when rows and columns come and go. The model here is
 // a list of rows and one of columns, each a number that never changes.
 const {random} = require('./random-sheet');
-const {load, partOf, SHEET} = require('./edit-xml');
+const {load, partOf, patch, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 const colCache = verquire('utils/col-cache');
@@ -410,6 +410,68 @@ describe('what follows the cells', () => {
     expect(copy.pageSetup.printArea).to.equal('A1:B6');
     expect(Object.keys(copy.dataValidations.model)).to.deep.equal(['A6', 'A7']);
     expect(copy.getCell('A6').dataValidation.formulae).to.deep.equal(['$A$6>1']);
+  });
+
+  it('leaves the cells of a copy of the sheet where they are', async () => {
+    const {workbook, worksheet} = book(4);
+    workbook.moveFormulas = true;
+    const values = {
+      A5: {error: '#N/A'},
+      B5: {text: 'a', hyperlink: 'http://a.b'},
+      C5: {richText: [{text: 'q'}]},
+      D5: {formula: 'A9+B8', shareType: 'shared', ref: 'D5:D6'},
+      D6: {sharedFormula: 'D5'},
+      E5: {formula: 'A9:A10', shareType: 'array', ref: 'E5:E6'},
+    };
+    Object.keys(values).forEach(address => {
+      worksheet.getCell(address).value = values[address];
+    });
+    const copy = workbook.addWorksheet('Copy');
+    copy.model = {...worksheet.model, name: 'Copy', id: copy.id};
+    const read = sheet => Object.keys(values).map(address => {
+      const cell = sheet.getCell(address);
+      return [cell.address, cell.model.address, cell.formula, cell.text, cell.value.ref];
+    });
+    const before = read(copy);
+    worksheet.insertRow(2, ['x']);
+    worksheet.spliceRows(9, 1);
+    expect(read(copy)).to.deep.equal(before);
+    expect(['D6', 'D7'].map(address => worksheet.getCell(address).formula)).to.deep.equal(['A9+#REF!', 'A10+B9']);
+    const again = await load(await workbook.xlsx.writeBuffer());
+    expect(again.getWorksheet('Copy').getCell('D6').formula).to.equal('A10+B9');
+  });
+
+  it('takes the breaks, notes and pictures of cells of a file, and not those of a copy of the sheet', async () => {
+    const {workbook, worksheet} = book();
+    const imageId = workbook.addImage({base64: PNG, extension: 'png'});
+    worksheet.getCell('B6').note = {texts: [{text: 'a'}], editAs: 'twoCells', size: {width: 200, height: 90}};
+    worksheet.getCell('C6').value = {error: '#VALUE!', imageId};
+    worksheet.getRow(6).addPageBreak();
+    worksheet.pageSetup.printArea = 'A1:B4&&C5:D9';
+    worksheet.pageSetup.printTitlesColumn = 'B:C';
+    const xml = '<colBreaks count="1" manualBreakCount="1"><brk id="3" max="1048575" man="1"/></colBreaks>';
+    const buffer = await patch(await workbook.xlsx.writeBuffer(), {
+      [SHEET]: text => text.replace(/<\/rowBreaks>/, `</rowBreaks>${xml}`),
+    });
+    const read = await load(buffer);
+    const sheet = read.getWorksheet('S');
+    const copy = read.addWorksheet('Copy');
+    copy.model = {...sheet.model, name: 'Copy', id: copy.id};
+    const {note} = sheet.getCell('B6');
+    sheet.insertRow(3, ['x']);
+    sheet.spliceColumns(1, 0, []);
+    const again = await load(await read.xlsx.writeBuffer());
+    const check = (name, [noteAt, pictureAt, row, column, area, titles]) => {
+      const now = again.getWorksheet(name);
+      expect(now.getCell(noteAt).note, name).to.deep.equal(note);
+      expect(now.getCell(pictureAt).value, name).to.deep.include({error: '#VALUE!'});
+      expect(now.getCell(pictureAt).value.imageId, name).to.be.a('number');
+      expect([now.rowBreaks.map(({id}) => id), now.model.colBreaks.map(({id}) => id)], name).to.deep.equal([[row], [column]]);
+      expect(now.pageSetup.printArea, name).to.equal(area);
+      expect(now.pageSetup.printTitlesColumn, name).to.equal(titles);
+    };
+    check('S', ['C7', 'D7', 7, 4, 'B1:C5&&D6:E10', 'C:D']);
+    check('Copy', ['B6', 'C6', 6, 3, 'A1:B4&&C5:D9', 'B:C']);
   });
 
   it('follows with the rules of other sheets, and with those of the extensions', async () => {
