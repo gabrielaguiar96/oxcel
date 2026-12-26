@@ -150,7 +150,8 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 - **Shapes and text boxes** become those of an `.xlsx`: every form that Excel 97 to 2003 has, lines that hold on to other shapes, forms that somebody drew by hand, and groups in groups with the images and charts in them. They keep their place, turn, colors, gradients, patterns, pictures, lines, arrows, shadow, text with its fonts, link, macro and the cell that a text comes from. Excel 2007 and later write each shape and picture in an `.xls` once more, as an `.xlsx` has it. If that is good, they look as it says there, with all that the old format does not have, like a glow, a form in 3D or a color of the theme. If not, `workbook.warnings` tells how many of them lose a part: a form in 3D, an arrow that goes around, a shadow in perspective, or a line with a pattern. The shapes of Excel 5.0 and 95 are read too, also in a file of Excel 97 to 2003 that another program wrote with them. The images of that kind are not.
 - **WordArt** becomes a box with the same words, font, size, colors, line, shadow and place, and its letters have the same one of the 40 forms, with its handles. The room between the letters is close, not the same. There is a warning for letters in a mirror, which Excel may not show so, for a handle where an `.xlsx` cannot have it, and for the forms of a WordArt from before Excel 97, which comes out flat.
 - **Form controls**, like buttons, check boxes, option buttons, lists, scroll bars and spinners, become those of an `.xlsx`, with their cell, their list or items, their macro, what they show now, their text and colors. One that was in a group comes out of it and stays where it was, with a warning: it is behind the group if it was behind all that is in it, and in front of it if not. Those of Excel 5.0 and 95 are not read.
-- **It does not read** documents of other programs, pivot tables, images in a header and the views of one user. A formula that uses another workbook becomes its last value. What the file has and the workbook does not is in `workbook.warnings`, as with an `.xlsx`.
+- **It does not read** tables, pivot tables, documents of other programs and ActiveX controls, images in a header, queries to other data, what-if data tables and the views of one user. Their cells are there, and the pictures of the documents and controls. A formula that uses another workbook becomes its last value. `workbook.warnings` tells you when a file has one of these.
+- **Not everything that is lost has a warning yet.** These have none: the names of the cell styles, like "Title" (the cells look the same), the reading aids of Japanese text, the settings that only one printer has (the paper, margins and scale are there), how a sheet was last sorted, the history and users of a shared workbook, and XML data in the file. A picture of Excel 97 to 2003 loses the color behind it and its shadow. What this list calls close and not the same has no warning either. There may be more that we do not know of, so look at the new file before you throw the old one away.
 - As with an `.xlsx`, the saved file has Calibri 11 as its default font, and Excel measures the columns with that font. So if the default font of the old file is wider, its columns come out narrower.
 - A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
 - Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
@@ -194,7 +195,7 @@ app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (reque
 });
 ```
 
-It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
+It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state, type}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
 
 | Option | What it does | Default |
 | --- | --- | --- |
@@ -203,10 +204,10 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `maxProcesses` | How many files are read at the same time. The others wait for their turn, for `timeoutMs` at most. | 2 |
 | `maxResultMB` | About how much memory all the rows may need in your server, if you keep them. A small file can repeat a long text in millions of cells. | `memoryMB` |
 | `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. In merged cells each one has the value of the first. | No limit |
-| `sheets` | Only these, by name or by place from 1: `['Data', 2]`. The cells of the others are not read, and `maxSheets` does not count them. One that is not there is an error. | All |
+| `sheets` | Only these, by name or by place from 1: `['Data', 2]`. The places are those of `listSheets`. The cells of the others are not read, and `maxSheets` does not count them. One that is not there, or that has no rows, like a chart sheet, is an error. | All worksheets |
 | `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. | |
 | `format` | `'csv'` or `'excel'`. Only the name of a path that ends with `.csv` says that it is a CSV, so a `Buffer` with one needs this. | `'excel'` |
-| `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`. No functions: they cannot go to another process. | |
+| `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`, for example `{parserOptions: {delimiter: ';', encoding: 'windows-1252'}}`. No functions: they cannot go to another process. An option that is not known is an error. | [See below](#a-csv) |
 | `signal` | An `AbortSignal` that stops the read. | |
 
 | `error.code` | What happened |
@@ -214,7 +215,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_MEMORY` | The file needs more memory than `memoryMB`, or grows more than `OXCEL_MAX_UNPACKED_MB`, or its rows have more than `maxResultMB` |
 | `OXCEL_TIMEOUT` | It took longer than `timeoutMs` |
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
-| `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for |
+| `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for, or that sheet has no rows |
 | `OXCEL_PASSWORD` | It has a password |
 | `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
@@ -227,11 +228,13 @@ A path that cannot be opened has the code of the system, like `ENOENT`. An abort
 
 ```js
 const {sheets, hasMacros} = await listSheets(file);
-// [{id: 1, name: 'Data', state: 'visible'}, {id: 2, name: 'Lists', state: 'hidden'}]
+// [{id: 1, name: 'Data', state: 'visible', type: 'worksheet'}, {id: 2, name: 'Panel', state: 'visible', type: 'chartsheet'}]
 if (hasMacros) throw new Error('Send a file without macros');
-const visible = sheets.filter(({state}) => state === 'visible').map(({name}) => name);
+const visible = sheets.filter(({state, type}) => state === 'visible' && type === 'worksheet').map(({name}) => name);
 for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 ```
+
+The list has the sheets in the order of Excel, also those without rows: their `type` is `chartsheet`, `dialogsheet` or `macrosheet`. A `readRows` without `sheets` leaves these out, and `maxSheets` does not count them. In a "Strict Open XML" file they are not in the list.
 
 `hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
@@ -242,6 +245,17 @@ for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 - **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files. Your server does not trust it: what it sends is JSON, and the server checks its size, its order and each value, and counts your limits again.
 - **Time.** Each read has a new process, and nothing of a file is there for the next one. That costs 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
 - It is not in the browser. It is tested with Node 18, 20 and 24 and with Bun.
+
+### A CSV
+
+A CSV does not say how it was written, and Excel writes it in the way of each country. So `readRows` looks at the file first. Each block has what it took: `csv: {delimiter: ';', encoding: 'utf8'}`.
+
+- **Delimiter.** It is the one of `parserOptions`, if there is one. Else it is that of a first line `sep=;`, that only Excel knows and that is no row. Else the first line with a text decides: if it has no comma out of quotes, but semicolons or tabs, it is the one that it has more of. All others have a comma. If that is not sure, because more lines have as many semicolons or tabs, like `10,5;20` or the lines after a title, each block has a warning with the feature `delimiter`. Then pass a `delimiter`.
+- **Encoding.** A file that starts with the mark of UTF-8 or UTF-16 is read in that one, whatever you say. The others are in UTF-8, or in the `encoding` of `parserOptions`: `utf8`, `utf16le`, `utf16be`, `latin1` or `windows-1252`. Nobody can be sure of the encoding of a file without a mark, so `readRows` does not guess. If the text is not in UTF-8, each block has a warning with the feature `encoding`, that says what to do.
+- A number like `1.234,50` stays a text, and so does a date that is not in `dateFormats`.
+- `05-03-2026` is the 3rd of May, as in ExcelJS. For the dates of Brazil and most of Europe, pass `csv: {dateFormats: ['DD/MM/YYYY', 'DD-MM-YYYY', 'YYYY-MM-DD']}`.
+
+`workbook.csv` does none of this: it has a comma and UTF-8 if you do not say something else, like ExcelJS.
 
 ### In a bundle
 
@@ -268,7 +282,7 @@ All are environment variables, and all are optional.
 
 ## Known differences from ExcelJS
 
-- An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty.
+- An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty. For an `.xls` it does not have everything yet.
 - A damaged file opens if its data is there. Without a drawing, the notes, a table, a chart, the theme, the properties or the relations of a sheet, or with only a piece of them, the workbook has the rest, and `workbook.warnings` has an item with the feature `parts` that names the part. ExcelJS gives an error for most of these. If the workbook, a sheet, or the texts or styles that its cells use cannot be read, the error says which part it is: `The file is damaged: xl/worksheets/sheet1.xml ends too early (2:911: ...)`. `error.part` is its name, and `error.cause` is the error of the parser. Files without one of these parts at all open as in ExcelJS, now with a warning, with one exception: if the texts of the cells (`xl/sharedStrings.xml`) are missing, ExcelJS puts numbers in their place, and oxcel gives an error. `WorkbookReader` (streaming) gives the same rows as ExcelJS, and at the end its `warnings` say what was not whole.
 - The parts of a file may have any names. The rels say what a part is, so a sheet in `xl/worksheets/hoja.xml` or `/Data/Sheet1.XML` opens, and so do the texts, the styles, the themes and the pictures, also with `WorkbookReader` (streaming). ExcelJS knows them only by the names that Excel gives them, and opens the workbook without the others. A new file has the usual names. In a stream, a sheet with a usual name that the workbook does not know is there too, as with ExcelJS. A part that nobody has named yet waits in memory or in a temporary file, as a sheet before the shared strings does.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. For files from people you do not know, [`readRows`](#files-from-people-you-do-not-know) has limits for memory and time too. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
