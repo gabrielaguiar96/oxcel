@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: MIT
+//
+// Copyright 2016-2026, Johann Tuffe.
+// From calamine 0.41.0 (src/xls.rs and src/utils.rs), https://github.com/tafia/calamine.
+// Changed for oxcel.
+
+//! The text of a formula. The file has it as tokens in postfix order. MS-XLS 2.5.198
+use crate::xls_cfb::{u16_at, u32_at};
+use crate::xls_functions::FUNCTIONS;
+use crate::xls_text::{latin1, utf16, CodePage};
+use std::fmt::Write;
+
+const ROW_RELATIVE: u16 = 0x8000;
+const COL_RELATIVE: u16 = 0x4000;
+/// Excel allows 8192 characters
+const MAX_TEXT: usize = 3 * 8192;
+/// how many bytes a formula may move: many small tokens can move a long text again and again
+const MAX_WORK: usize = 8 << 20;
+/// a call of a function by its name, which is the first argument
+const BY_NAME: usize = 255;
+
+/// why there is no text
+#[derive(Debug, PartialEq)]
+pub enum Why {
+    /// it uses another workbook
+    External,
+    Unknown,
+}
+
+type Result<T> = std::result::Result<T, Why>;
+
+#[derive(Clone, PartialEq)]
+pub enum Source {
+    /// this workbook
+    Own,
+    /// functions of Excel that the format does not know
+    AddIn,
+    External,
+}
+
+pub struct Book {
+    pub source: Source,
+    pub names: Vec<String>,
+}
+
+/// What a formula can talk about
+pub struct Context {
+    pub is_biff8: bool,
+    pub page: CodePage,
+    pub sheets: Vec<String>,
+    pub names: Vec<String>,
+    pub books: Vec<Book>,
+    /// a book, and its first and last sheet
+    pub sheet_refs: Vec<(u16, i16, i16)>,
+}
+
+impl Context {
+    /// `Sheet1!`, `'My sheet'!` or `First:Last!`
+    fn prefix(&self, first: i16, last: i16) -> String {
+        let name = |at: i16| usize::try_from(at).ok().and_then(|at| self.sheets.get(at));
+        let (Some(from), Some(to)) = (name(first), name(last)) else {
+            return "#REF!".to_string();
+        };
+        let is_quoted = needs_quotes(from) || needs_quotes(to);
+        let mut text = from.clone();
+        if first != last {
+            text = format!("{text}:{to}");
+        }
+        if is_quoted {
+            text = format!("'{}'", text.replace('\'', "''"));
+        }
+        text + "!"
+    }
+
+    fn sheet_ref(&self, at: u16) -> Result<(&Book, i16, i16)> {
+        let (book, first, last) = self.sheet_refs.get(usize::from(at)).ok_or(Why::Unknown)?;
+        let book = self.books.get(usize::from(*book)).ok_or(Why::Unknown)?;
+        Ok((book, *first, *last))
+    }
+
+    fn name(&self, number: usize) -> Result<&str> {
+        number
+            .checked_sub(1)
+            .and_then(|at| self.names.get(at))
+            .map(String::as_str)
+            .ok_or(Why::Unknown)
+    }
+}
+
+fn push_column(col: u16, out: &mut String) {
+    let mut number = u32::from(col) + 1;
+    let mut letters = [0u8; 4];
+    let mut at = letters.len();
+    while number > 0 {
+        at -= 1;
+        letters[at] = b'A' + ((number - 1) % 26) as u8;
+        number = (number - 1) / 26;
+    }
+    out.extend(letters[at..].iter().map(|letter| char::from(*letter)));
+}
+
+/// Check if Excel quotes a sheet name in a formula.
+fn needs_quotes(name: &str) -> bool {
+    let is_plain = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    if !name.chars().all(is_plain) || name.starts_with(|c: char| c.is_ascii_digit() || c == '.') || name.is_empty() {
+        return true;
+    }
+    let upper = name.to_ascii_uppercase();
+    if matches!(&*upper, "TRUE" | "FALSE" | "R" | "C" | "RC") {
+        return true;
+    }
+    // names like A1 and R1C1. One too many with quotes is no error
+    let letters = upper.bytes().take_while(u8::is_ascii_uppercase).count();
+    let rest = &upper[letters..];
+    let is_a1 = letters <= 3 && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    let is_r1c1 = matches!(&upper[..letters], "R" | "C" | "RC") && rest.starts_with(|c: char| c.is_ascii_digit());
+    is_a1 || is_r1c1
+}
+
+/// a cell, and which parts of it are relative
+#[derive(Clone, Copy)]
+struct Cell {
+    row: u16,
+    col: u16,
+    flags: u16,
+}
+
+/// The bytes of the tokens
+struct Tokens<'a>(&'a [u8]);
+
+impl<'a> Tokens<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
+        if count > self.0.len() {
+            return Err(Why::Unknown);
+        }
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16> {
+        u16_at(self.take(2)?, 0).ok_or(Why::Unknown)
+    }
+
+    fn i16(&mut self) -> Result<i16> {
+        Ok(self.u16()? as i16)
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        u32_at(self.take(4)?, 0).ok_or(Why::Unknown)
+    }
+
+    fn f64(&mut self) -> Result<f64> {
+        let bytes = self.take(8)?.try_into().map_err(|_| Why::Unknown)?;
+        Ok(f64::from_le_bytes(bytes))
+    }
+}
+
+/// Where to write spaces: before the next token, or before its `(` or `)`
+#[derive(Default)]
+struct Spaces {
+    token: String,
+    open: String,
+    close: String,
+}
+
+pub struct Decoder<'c> {
+    context: &'c Context,
+    /// the cell of the formula: the references of a shared formula start from it
+    anchor: (u16, u16),
+    /// a defined name says `$A$1:$A$65536`, because ExcelJS does not know `$A:$A` there
+    is_name: bool,
+    out: String,
+    /// where each operand starts in `out`
+    stack: Vec<usize>,
+    spaces: Spaces,
+    work: usize,
+}
+
+/// `extra` is what comes after the tokens: the values of the array constants
+pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16), is_name: bool) -> Result<String> {
+    let mut decoder = Decoder {
+        context,
+        anchor,
+        is_name,
+        out: String::with_capacity(tokens.len() * 2),
+        stack: Vec::new(),
+        spaces: Spaces::default(),
+        work: 0,
+    };
+    let (mut tokens, mut extra) = (Tokens(tokens), Tokens(extra));
+    while !tokens.0.is_empty() {
+        decoder.token(&mut tokens, &mut extra)?;
+        if decoder.out.len() > MAX_TEXT || decoder.work > MAX_WORK {
+            return Err(Why::Unknown);
+        }
+    }
+    if decoder.stack.len() != 1 || decoder.out.is_empty() {
+        return Err(Why::Unknown);
+    }
+    Ok(decoder.out)
+}
+
+pub fn error_text(code: u8) -> &'static str {
+    match code {
+        0x00 => "#NULL!",
+        0x07 => "#DIV/0!",
+        0x17 => "#REF!",
+        0x1d => "#NAME?",
+        0x24 => "#NUM!",
+        0x2a => "#N/A",
+        0x2b => "#GETTING_DATA",
+        _ => "#VALUE!",
+    }
+}
+
+fn push_number(value: f64, out: &mut String) -> Result<()> {
+    if !value.is_finite() {
+        return Err(Why::Unknown);
+    }
+    let from = out.len();
+    out.push_str(ryu_js::Buffer::new().format_finite(value));
+    out[from..].make_ascii_uppercase();
+    Ok(())
+}
+
+fn push_text(text: &str, out: &mut String) {
+    out.push('"');
+    out.push_str(&text.replace('"', "\"\""));
+    out.push('"');
+}
+
+impl Decoder<'_> {
+    /// an operand starts here
+    fn operand(&mut self) {
+        self.stack.push(self.out.len());
+        let spaces = std::mem::take(&mut self.spaces.token);
+        self.out.push_str(&spaces);
+    }
+
+    fn insert(&mut self, at: usize, text: &str) {
+        self.work += self.out.len() - at + text.len();
+        self.out.insert_str(at, text);
+    }
+
+    fn last(&self) -> Result<usize> {
+        self.stack.last().copied().ok_or(Why::Unknown)
+    }
+
+    fn token(&mut self, tokens: &mut Tokens, extra: &mut Tokens) -> Result<()> {
+        let is_biff8 = self.context.is_biff8;
+        let id = tokens.u8()?;
+        // the same token for a reference, a value or an array
+        let id = if id >= 0x60 { id - 0x40 } else if id >= 0x40 { id - 0x20 } else { id };
+        match id {
+            0x03..=0x11 => {
+                const OPERATORS: [&str; 15] =
+                    ["+", "-", "*", "/", "^", "&", "<", "<=", "=", ">=", ">", "<>", " ", ",", ":"];
+                let at = self.stack.pop().ok_or(Why::Unknown)?;
+                self.last()?;
+                let mut text = std::mem::take(&mut self.spaces.token);
+                text.push_str(OPERATORS[usize::from(id - 3)]);
+                self.insert(at, &text);
+            }
+            0x12 | 0x13 => {
+                let mut text = std::mem::take(&mut self.spaces.token);
+                text.push(if id == 0x12 { '+' } else { '-' });
+                let at = self.last()?;
+                self.insert(at, &text);
+            }
+            0x14 => {
+                self.last()?;
+                self.out.push('%');
+            }
+            0x15 => {
+                let mut text = std::mem::take(&mut self.spaces.token);
+                text.push_str(&std::mem::take(&mut self.spaces.open));
+                text.push('(');
+                let at = self.last()?;
+                self.insert(at, &text);
+                self.close();
+            }
+            // an argument that is not there
+            0x16 => self.operand(),
+            0x17 => {
+                self.operand();
+                let count = usize::from(tokens.u8()?);
+                let text = self.text(tokens, count)?;
+                push_text(&text, &mut self.out);
+            }
+            0x19 => self.attribute(tokens)?,
+            0x1c => {
+                self.operand();
+                self.out.push_str(error_text(tokens.u8()?));
+            }
+            0x1d => {
+                self.operand();
+                self.out.push_str(if tokens.u8()? == 0 { "FALSE" } else { "TRUE" });
+            }
+            0x1e => {
+                self.operand();
+                let _ = write!(self.out, "{}", tokens.u16()?);
+            }
+            0x1f => {
+                self.operand();
+                push_number(tokens.f64()?, &mut self.out)?;
+            }
+            0x20 => {
+                self.operand();
+                tokens.take(7)?;
+                self.array(extra)?;
+            }
+            0x21 => {
+                let id = usize::from(tokens.u16()?);
+                match FUNCTIONS.get(id) {
+                    Some((_, count)) if *count != 255 => self.call(id, usize::from(*count))?,
+                    _ => return Err(Why::Unknown),
+                }
+            }
+            0x22 => {
+                let count = usize::from(tokens.u8()? & 0x7f);
+                // the first bit is for the commands of a macro, which `call` does not know
+                self.call(usize::from(tokens.u16()?), count)?;
+            }
+            0x23 => {
+                self.operand();
+                let number = usize::from(tokens.u16()?);
+                tokens.take(if is_biff8 { 2 } else { 12 })?;
+                self.out.push_str(self.context.name(number)?);
+            }
+            0x24 | 0x2c => {
+                self.operand();
+                let cell = self.cell(tokens, id == 0x2c)?;
+                self.push_cell(cell);
+            }
+            0x25 | 0x2d => {
+                self.operand();
+                self.area(tokens, id == 0x2d)?;
+            }
+            // the bytes of these are the size of what comes next, which is there as usual
+            0x26 => {
+                tokens.take(6)?;
+                let count = usize::from(extra.u16()?);
+                extra.take(count * if is_biff8 { 8 } else { 6 })?;
+            }
+            0x27 | 0x28 => {
+                tokens.take(6)?;
+            }
+            0x29 => {
+                tokens.take(2)?;
+            }
+            0x2a | 0x2b => {
+                self.operand();
+                tokens.take(match (id, is_biff8) {
+                    (0x2a, true) => 4,
+                    (0x2a, false) => 3,
+                    (_, true) => 8,
+                    (_, false) => 6,
+                })?;
+                self.out.push_str("#REF!");
+            }
+            0x39 => {
+                self.operand();
+                self.extern_name(tokens)?;
+            }
+            0x3a..=0x3d => {
+                self.operand();
+                let prefix = self.sheets(tokens)?;
+                self.out.push_str(&prefix);
+                match id {
+                    0x3a => {
+                        let cell = self.cell(tokens, false)?;
+                        self.push_cell(cell);
+                    }
+                    0x3b => self.area(tokens, false)?,
+                    _ => {
+                        tokens.take(match (id, is_biff8) {
+                            (0x3c, true) => 4,
+                            (0x3c, false) => 3,
+                            (_, true) => 8,
+                            (_, false) => 6,
+                        })?;
+                        if !prefix.starts_with('#') {
+                            self.out.push_str("#REF!");
+                        }
+                    }
+                }
+            }
+            _ => return Err(Why::Unknown),
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        let spaces = std::mem::take(&mut self.spaces.close);
+        self.out.push_str(&spaces);
+        self.out.push(')');
+    }
+
+    fn text(&self, tokens: &mut Tokens, count: usize) -> Result<String> {
+        if !self.context.is_biff8 {
+            return self.context.page.decode(tokens.take(count)?).ok_or(Why::Unknown);
+        }
+        let mut text = String::new();
+        if tokens.u8()? & 1 != 0 {
+            utf16(tokens.take(count * 2)?, &mut text);
+        } else {
+            latin1(tokens.take(count)?, &mut text);
+        }
+        Ok(text)
+    }
+
+    /// what helps to calculate or to show the formula
+    fn attribute(&mut self, tokens: &mut Tokens) -> Result<()> {
+        let kind = tokens.u8()?;
+        let value = tokens.u16()?;
+        if kind & 0x04 != 0 {
+            tokens.take((usize::from(value) + 1) * 2)?;
+        } else if kind & 0x10 != 0 {
+            let at = self.last()?;
+            let mut text = std::mem::take(&mut self.spaces.token);
+            text.push_str("SUM(");
+            self.insert(at, &text);
+            self.close();
+        } else if kind & 0x40 != 0 {
+            let [kind, count] = value.to_le_bytes();
+            let space = if kind & 1 == 0 { " " } else { "\n" };
+            let place = match kind {
+                2 | 3 => &mut self.spaces.open,
+                4 | 5 => &mut self.spaces.close,
+                _ => &mut self.spaces.token,
+            };
+            if place.len() < MAX_TEXT {
+                place.push_str(&space.repeat(usize::from(count)));
+            }
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, id: usize, count: usize) -> Result<()> {
+        let (name, _) = FUNCTIONS.get(id).ok_or(Why::Unknown)?;
+        let first = self.stack.len().checked_sub(count).ok_or(Why::Unknown)?;
+        let starts = self.stack.split_off(first);
+        let start = starts.first().copied().unwrap_or(self.out.len());
+        let arguments = self.out.split_off(start);
+        self.work += arguments.len();
+        self.stack.push(start);
+        let spaces = std::mem::take(&mut self.spaces.token);
+        self.out.push_str(&spaces);
+
+        let ends = starts.iter().skip(1).copied().chain([start + arguments.len()]);
+        let mut list = starts
+            .iter()
+            .zip(ends)
+            .map(|(from, to)| arguments.get(from - start..to - start).unwrap_or(""));
+        if id == BY_NAME {
+            self.out.push_str(plain_name(list.next().ok_or(Why::Unknown)?.trim_start()));
+        } else if name.is_empty() {
+            return Err(Why::Unknown);
+        } else {
+            self.out.push_str(name);
+        }
+        self.out.push('(');
+        for (i, argument) in list.enumerate() {
+            if i > 0 {
+                self.out.push(',');
+            }
+            self.out.push_str(argument);
+        }
+        self.close();
+        Ok(())
+    }
+
+    /// Read a cell. In a shared formula, and in a name, the relative parts are
+    /// offsets from `anchor`, that go around at the edge of the sheet
+    fn cell(&self, tokens: &mut Tokens, is_offset: bool) -> Result<Cell> {
+        let row = tokens.u16()?;
+        let col = if self.context.is_biff8 { tokens.u16()? } else { u16::from(tokens.u8()?) };
+        Ok(self.place(row, col, is_offset))
+    }
+
+    fn place(&self, row: u16, col: u16, is_offset: bool) -> Cell {
+        let is_biff8 = self.context.is_biff8;
+        // before Excel 97 the flags are in the row, that has 14 bits
+        let flags = if is_biff8 { col } else { row } & (ROW_RELATIVE | COL_RELATIVE);
+        let (mut row, mut col) = if is_biff8 { (row, col & 0x3fff) } else { (row & 0x3fff, col) };
+        if is_offset && flags & ROW_RELATIVE != 0 {
+            row = self.anchor.0.wrapping_add(row);
+            if !is_biff8 {
+                row &= 0x3fff;
+            }
+        }
+        if is_offset && flags & COL_RELATIVE != 0 {
+            col = self.anchor.1.wrapping_add(col) & 0xff;
+        }
+        Cell { row, col, flags }
+    }
+
+    fn push_col(&mut self, cell: Cell) {
+        if cell.flags & COL_RELATIVE == 0 {
+            self.out.push('$');
+        }
+        push_column(cell.col, &mut self.out);
+    }
+
+    fn push_row(&mut self, cell: Cell) {
+        if cell.flags & ROW_RELATIVE == 0 {
+            self.out.push('$');
+        }
+        let _ = write!(self.out, "{}", u32::from(cell.row) + 1);
+    }
+
+    fn push_cell(&mut self, cell: Cell) {
+        self.push_col(cell);
+        self.push_row(cell);
+    }
+
+    /// Both rows come first, then both columns
+    fn area(&mut self, tokens: &mut Tokens, is_offset: bool) -> Result<()> {
+        let is_biff8 = self.context.is_biff8;
+        let (row, last_row) = (tokens.u16()?, tokens.u16()?);
+        let mut col = || if is_biff8 { tokens.u16() } else { tokens.u8().map(u16::from) };
+        let (col, last_col) = (col()?, col()?);
+        let from = self.place(row, col, is_offset);
+        let to = self.place(last_row, last_col, is_offset);
+        // a whole column is A:A in an .xlsx, where it has more rows, and a whole row is 1:1
+        let max_row = if is_biff8 { 0xffff } else { 0x3fff };
+        if from.row == 0 && to.row == max_row && !self.is_name {
+            self.push_col(from);
+            self.out.push(':');
+            self.push_col(to);
+        } else if from.col == 0 && to.col == 0xff && !self.is_name {
+            self.push_row(from);
+            self.out.push(':');
+            self.push_row(to);
+        } else {
+            self.push_cell(from);
+            self.out.push(':');
+            self.push_cell(to);
+        }
+        Ok(())
+    }
+
+    /// the sheets of a reference
+    fn sheets(&self, tokens: &mut Tokens) -> Result<String> {
+        if !self.context.is_biff8 {
+            let book = tokens.i16()?;
+            tokens.take(8)?;
+            let (first, last) = (tokens.i16()?, tokens.i16()?);
+            // a negative number is this workbook
+            return if book < 0 { Ok(self.context.prefix(first, last)) } else { Err(Why::External) };
+        }
+        let (book, first, last) = self.context.sheet_ref(tokens.u16()?)?;
+        match book.source {
+            Source::Own => Ok(self.context.prefix(first, last)),
+            _ => Err(Why::External),
+        }
+    }
+
+    /// a name of another workbook, or a function that the format does not know
+    fn extern_name(&mut self, tokens: &mut Tokens) -> Result<()> {
+        let context = self.context;
+        let (book, number) = if context.is_biff8 {
+            let (book, _, _) = context.sheet_ref(tokens.u16()?)?;
+            let number = tokens.u32()?;
+            (Some(book), number as u16)
+        } else {
+            let book = tokens.i16()?;
+            tokens.take(8)?;
+            let number = tokens.u16()?;
+            tokens.take(12)?;
+            let book = if book > 0 { Some(context.books.get(book as usize - 1).ok_or(Why::Unknown)?) } else { None };
+            (book, number)
+        };
+        let number = usize::from(number);
+        let name = match book.filter(|book| book.source != Source::Own) {
+            None => context.name(number)?,
+            Some(book) if book.source == Source::AddIn => number
+                .checked_sub(1)
+                .and_then(|at| book.names.get(at))
+                .ok_or(Why::Unknown)?,
+            Some(_) => return Err(Why::External),
+        };
+        self.out.push_str(name);
+        Ok(())
+    }
+
+    /// an array constant: {1,2;3,4}
+    fn array(&mut self, extra: &mut Tokens) -> Result<()> {
+        let cols = usize::from(extra.u8()?) + 1;
+        let rows = usize::from(extra.u16()?) + 1;
+        self.out.push('{');
+        for i in 0..rows * cols {
+            if i > 0 {
+                self.out.push(if i % cols == 0 { ';' } else { ',' });
+            }
+            match extra.u8()? {
+                0x01 => push_number(extra.f64()?, &mut self.out)?,
+                0x02 => {
+                    let count = if self.context.is_biff8 { usize::from(extra.u16()?) } else { usize::from(extra.u8()?) };
+                    let text = self.text(extra, count)?;
+                    push_text(&text, &mut self.out);
+                }
+                0x04 => self.out.push_str(if extra.take(8)?[0] == 0 { "FALSE" } else { "TRUE" }),
+                0x10 => self.out.push_str(error_text(extra.take(8)?[0])),
+                0x00 => {
+                    extra.take(8)?;
+                    self.out.push_str("\"\"");
+                }
+                _ => return Err(Why::Unknown),
+            }
+            if self.out.len() > MAX_TEXT {
+                return Err(Why::Unknown);
+            }
+        }
+        self.out.push('}');
+        Ok(())
+    }
+}
+
+/// A function that is newer than the format is in the file as `_xlfn.IFERROR`. In an .xlsx those of
+/// Excel 2007, that are in the table, have their plain name, and only the later ones the prefix
+fn plain_name(name: &str) -> &str {
+    match name.strip_prefix("_xlfn.") {
+        Some(plain) if FUNCTIONS.iter().any(|(known, _)| *known == plain) => plain,
+        _ => name,
+    }
+}
