@@ -19,6 +19,7 @@ use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_macros;
 use crate::xls_props;
+use crate::xls_queries::{self as queries, Queries};
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_tables::Tables;
@@ -426,6 +427,7 @@ fn globals<'a>(
         meta: format!("{{\"biff8\":{is_biff8}"),
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
+    let mut connections = String::new();
     let mut looks = Looks::default();
     if is_bare {
         // there is only a sheet
@@ -586,6 +588,16 @@ fn globals<'a>(
             }
             0x00fc => strings(&mut g, &r, budget)?,
             0x088f => g.not_read.add("tableStyles", 1),
+            0x0876 => {
+                match queries::connection(&r, budget)? {
+                    Some(text) => {
+                        separate(&mut connections);
+                        connections.push_str(&text);
+                    }
+                    None => g.not_read.add("connections", 1),
+                }
+                continue;
+            }
             _ => {}
         }
         // the text of the numbers is up to three times as long
@@ -593,6 +605,7 @@ fn globals<'a>(
     }
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
+    let _ = write!(g.meta, ",\"connections\":[{connections}]");
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
     Ok(g)
 }
@@ -967,6 +980,7 @@ fn sheet<'a>(
     let mut filters = Filters::default();
     let mut extras = Extras::default();
     let mut tables = Tables::default();
+    let mut queries = Queries::default();
     let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
@@ -1311,7 +1325,9 @@ fn sheet<'a>(
                 quote(&g.context.string(&mut r.reader(0), false)?, &mut meta);
             }
             0x0050 => not_read.add("consolidation", 1),
+            0x01ad if g.context.is_biff8 => queries.start(&g.context, &r, budget)?,
             0x01ad => not_read.add("queryTables", 1),
+            0x00cd | 0x00dc | 0x0802..=0x0807 | 0x080a | 0x0864 => queries.go_on(&g.context, &r, budget)?,
             0x001c => notes.add(&g.context, &r, budget)?,
             0x01be => {
                 if !rules.validation(&g.context, &r, budget)? {
@@ -1405,11 +1421,14 @@ fn sheet<'a>(
     tables.finish(&g.context, budget)?;
     not_read.add("tables", tables.lost);
     not_read.add("tableParts", tables.parts);
+    queries.finish(budget)?;
+    not_read.add("queryTables", queries.lost);
+    not_read.add("queryParts", queries.parts);
     drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"queries\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
@@ -1422,6 +1441,7 @@ fn sheet<'a>(
         extras.watches,
         extras.sorts,
         tables.json,
+        queries.json(),
         charts
     );
     Ok(Sheet {

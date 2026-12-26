@@ -102,8 +102,8 @@ const partsOf = async workbook => {
   await Promise.all(Object.keys(zip.files).map(async name => (parts[name] = await zip.files[name].async('string'))));
   return parts;
 };
-const open = async (records, more) => {
-  const workbook = await load(X.file(records, more));
+const open = async (records, more, options) => {
+  const workbook = await load(X.file(records, more), options);
   const parts = await partsOf(workbook);
   return {
     workbook,
@@ -373,14 +373,76 @@ const PRICES = {area: [1, 4, 1, 2], name: 'Prices', totals: 1, flags: FLAGS.filt
   it('a table of a query, of an XML file and of a server', async () => {
     const make = (source, more) =>
       open([...CELLS, table({...PRICES, source, columns: COLUMNS.map(column => ({...column, more}))}, {kind: 0x878})]);
+    // without its query
     const query = await make(3);
-    expect(query.warnings).to.deep.equal([]);
+    expect(query.warnings).to.deep.equal([['tableParts', 1]]);
     const xml = await make(2, {xml: '/a/b'});
     expect(xml.warnings).to.deep.equal([['tableParts', 2]]);
     const server = await make(1, {server: true});
     expect(server.warnings).to.deep.equal([['tableParts', 1]]);
     [query, xml, server].forEach(({sheet}) => {
       expect(sheet.getTable('Prices').table.columns.map(({name}) => name)).to.deep.equal(['Name', 'Price']);
+    });
+  });
+
+  describe('a table of a query', () => {
+    const old = (kind, ...data) => record(kind, u16(kind, 0), ...data);
+    const query = id =>
+      cat(
+        record(0x1ad, u16(0x249, 16, 18), u32(0), text16('Sales'), u16(0)),
+        record(0xdc, u16(1 | 8, 0, 0, 0, 0, 1)),
+        record(0xcd, u16(5), characters('DSN=x')),
+        old(0x802, u32(0, 3), u8(0, 0, 16, 0), text16('Sales'), u16(0)),
+        record(0x806, u16(0x806, 1, 1, 4, 1, 2, 28, 12), u32(0x02000007, 0, 2, 0, 3), u16(0, 0), u32(id)),
+        ...['a', 'b'].map((name, i) => old(0x807, u32(0, i + 1, id), text16(name)))
+      );
+    const range = cat(u8(0x3b), u16(0, 1, 4, 1, 2));
+    const after = [
+      record(0x1ae, u16(1, 0x401)),
+      record(0x17, u16(1, 0, 0, 0)),
+      record(0x18, u16(1), u8(0, 5), u16(range.length, 0, 1), u32(0), characters('Sales'), range),
+    ];
+    const columns = [{name: 'Name', id: 7}, {name: 'Price', id: 4, total: 6}];
+    const from = {...PRICES, id: 3, source: 3, columns};
+    const QUERY = 'xl/queryTables/queryTable1.xml';
+    const PARTS = ['xl/tables/_rels/table1.xml.rels', 'xl/worksheets/_rels/sheet1.xml.rels'];
+
+    it('has the query, and both know their columns', async () => {
+      const {xml, parts, warnings, saved} = await open([...CELLS, query(3), table(from)], {after});
+      expect(warnings).to.deep.equal([]);
+      expect(attributesOf(xml, 'table').tableType).to.equal('queryTable');
+      expect(xml).to.match(/<tableColumn id="7" name="Name"[^>]* queryTableFieldId="1"\/><tableColumn id="4" name="Price"[^>]* queryTableFieldId="2"\/>/);
+      expect(parts[QUERY]).to.include('<queryTableField id="1" name="a" tableColumnId="7"/><queryTableField id="2" name="b" tableColumnId="4"/>');
+      expect(parts[PARTS[0]]).to.include('Target="../queryTables/queryTable1.xml"');
+      expect(parts[PARTS[1]]).not.to.include('queryTable');
+      const again = await partsOf(saved);
+      [...PARTS, QUERY, 'xl/connections.xml', 'xl/tables/table1.xml'].forEach(name => expect(again[name], name).to.equal(parts[name]));
+    });
+
+    it('that is gone takes the query with it, and leaves the connection', async () => {
+      const {workbook} = await open([...CELLS, query(3), table(from)], {after});
+      workbook.worksheets[0].removeTable('Prices');
+      const parts = await partsOf(workbook);
+      expect(Object.keys(parts).filter(name => /queryTable/.test(name))).to.deep.equal([]);
+      expect(parts['xl/connections.xml']).to.include('DSN=x');
+    });
+
+    it('that cannot be read leaves the query in the sheet', async () => {
+      const wrong = table({...from, columns: [{name: 'Name'}, {name: 'Price'}], area: [2, 4, 1, 2]});
+      for (const other of [wrong, table({...PRICES, id: 3})]) {
+        const {parts} = await open([...CELLS, query(3), other], {after});
+        const [name] = /queryTables\/queryTable\d\.xml/.exec(parts[PARTS[1]]);
+        expect(parts[`xl/${name}`]).to.include('<queryTableField id="1" name="a"/>');
+      }
+      const {parts, warnings} = await open([...CELLS, query(3), table(from)], {after}, {ignoreNodes: ['tableParts']});
+      expect(warnings).to.deep.equal([]);
+      expect(parts[PARTS[1]]).to.include('queryTable1.xml');
+    });
+
+    it('and the query is not there', async () => {
+      const {xml, warnings} = await open([...CELLS, table(from)], {after});
+      expect(warnings).to.deep.equal([['tableParts', 1]]);
+      expect(xml).not.to.include('query');
     });
   });
 
