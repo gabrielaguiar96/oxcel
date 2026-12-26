@@ -135,6 +135,9 @@ exports.originalReader = () => {
   correctAll(name => require(path.join(root, 'lib', name)));
   // rows without a number and cells without an address
   correct('worksheet-reader.js', [
+    // all the parts of a text in the cell, and nothing around them
+    ["              case 'is':\n              case 't':\n                if (c) {\n                  current = c.v = {text: ''};", "              case 'is':\n                if (c) c.v = {text: ''};\n                break;\n              case 'rPh':\n                if (c) c.phonetic = true;\n                break;\n              case 't':\n                if (c && !c.phonetic) {\n                  current = c.v = c.v || {text: ''};"],
+    ["            switch (node.name) {\n              case 'cols':\n                inCols = false;", "            switch (node.name) {\n              case 't':\n                current = null;\n                break;\n              case 'cols':\n                inCols = false;"],
     [
       'const r = parseInt(node.attributes.r, 10);',
       'const r = node.attributes.r ? parseInt(node.attributes.r, 10) : (this._lastRow || 0) + 1; this._lastRow = r; this._lastCol = 0;',
@@ -143,6 +146,11 @@ exports.originalReader = () => {
     ['const address = colCache.decodeAddress(c.ref);', 'const address = colCache.decodeAddress(c.ref); this._lastCol = address.col;'],
   ]);
   correct('workbook-reader.js', [
+    // a text before the parts of a string, and the phonetic text after them
+    ["            case 'si':\n              font = null;", "            case 'r':\n              if (text) richText.push({font: null, text});\n              text = null;\n              break;\n            case 'rPh':\n              this._inPhonetic = true;\n              break;\n            case 'si':\n              font = null;"],
+    ["            case 't':\n              text = null;", "            case 't':\n              if (!this._inPhonetic) text = null;"],
+    ['          text = text ? text + value : value;', '          if (!this._inPhonetic) text = text ? text + value : value;'],
+    ["            case 'si':\n              if (this.options", "            case 'rPh':\n              this._inPhonetic = false;\n              break;\n            case 'si':\n              if (this.options"],
     // _x000D_ in a text
     [
       "          switch (node.name) {\n            case 'r':",

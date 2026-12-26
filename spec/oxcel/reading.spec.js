@@ -196,4 +196,145 @@ describe('Files of other programs', () => {
       }
     });
   });
+
+  describe('with something missing, or that Excel does not write', () => {
+    it('reads a file without styles, or with some parts of them', async () => {
+      const file = await fileOf(ws => {
+        ws.getColumn(2).width = 30;
+        ws.getColumn(2).font = {bold: true};
+        ws.addRow(['a', 1, new Date('2024-02-03T00:00:00Z')]);
+        ws.getRow(1).font = {bold: true};
+        ws.getCell('C1').border = {top: {style: 'thin'}};
+        ws.addTable({name: 'T', ref: 'F1', columns: [{name: 'x', style: {font: {bold: true}}}], rows: [[1]]});
+        ws.addConditionalFormatting({
+          ref: 'A1:A2',
+          rules: [{type: 'expression', formulae: ['TRUE'], style: {font: {bold: true}}}],
+        });
+      });
+      const MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+      const xfs = '<cellXfs count="2"><xf/><xf fontId="1" fillId="1" borderId="1" numFmtId="200"/></cellXfs>';
+      for (const styles of [null, `<styleSheet ${MAIN}/>`, `<styleSheet ${MAIN}>${xfs}</styleSheet>`]) {
+        const changed = await patch(file, {[STYLES]: styles});
+        const wb = await load(changed);
+        const [ws] = wb.worksheets;
+        expect(ws.getColumn(2).width).to.equal(30);
+        expect(ws.getCell('A1').value).to.equal('a');
+        expect(ws.getCell('B1').value).to.equal(1);
+        expect(ws.getCell('C1').font).to.equal(undefined);
+        expect((await stream(changed))[0][0].getCell(1).value).to.equal('a');
+        const again = await load(await wb.xlsx.writeBuffer());
+        expect(again.worksheets[0].getCell('B1').value).to.equal(1);
+      }
+    });
+
+    const renamed = (from, to) => ({[BOOK]: xml => xml.replace(`name="${from}"`, `name="${to}"`)});
+
+    it('keeps the names of sheets that a new sheet may not have', async () => {
+      const long = 'Existing Partner Full menu Expansion';
+      const file = await fileOf((ws, wb) => {
+        ws.getCell('A1').value = {formula: `'${long} 1'!A1`, result: 1};
+        wb.addWorksheet('Two');
+        wb.addWorksheet('Three');
+      });
+      const warn = console.warn; // eslint-disable-line no-console
+      const warnings = [];
+      console.warn = text => warnings.push(text); // eslint-disable-line no-console
+      try {
+        const changes = {
+          [BOOK]: xml =>
+            xml
+              .replace('name="S"', 'name="History"')
+              .replace('name="Two"', `name="${long} 1"`)
+              .replace('name="Three"', `name="${long} 2"`),
+        };
+        const wb = await load(await patch(file, changes));
+        const names = ['History', `${long} 1`, `${long} 2`];
+        expect(wb.worksheets.map(({name}) => name)).to.deep.equal(names);
+        expect(wb.getWorksheet(`${long} 2`).id).to.equal(3);
+        const again = await load(await wb.xlsx.writeBuffer());
+        expect(again.worksheets.map(({name}) => name)).to.deep.equal(names);
+        expect(warnings).to.deep.equal([]);
+
+        // a name that the program gives has the same rules as before
+        const [ws, other] = wb.worksheets;
+        ws.name = 'History';
+        expect(() => {
+          other.name = 'History';
+        }).to.throw('is protected');
+        expect(() => wb.addWorksheet('a/b')).to.throw('cannot include');
+        other.name = `${long} 3`;
+        expect(other.name).to.equal(long.slice(0, 31));
+        other.name = `${long} 4`;
+        expect(other.name).to.equal(long.slice(0, 31));
+        expect(warnings).to.have.length(2);
+      } finally {
+        console.warn = warn; // eslint-disable-line no-console
+      }
+    });
+
+    it('does not read two sheets with the same name', async () => {
+      const file = await fileOf((ws, wb) => wb.addWorksheet('Two'));
+      let error;
+      await load(await patch(file, renamed('Two', 's'))).catch(e => {
+        error = e;
+      });
+      expect(error.message).to.equal('Worksheet name already exists: s');
+    });
+
+    it('reads a string with a text before its parts, and with phonetic text', async () => {
+      const run = text => `<r><rPr><b/></rPr><t>${text}</t></r>`;
+      const phonetic = '<rPh sb="0" eb="1"><t>kana</t></rPh><phoneticPr fontId="1"/>';
+      const strings = [`<t/>${run('a')}`, `<t>x</t>${run('a')}${run('b')}`, `<t>y</t>${phonetic}`, `${run('c')}${phonetic}`, `<t>z</t>${run('d')}${phonetic}`];
+      const bold = text => ({font: {bold: true}, text});
+      const expected = [
+        {richText: [bold('a')]},
+        {richText: [{text: 'x'}, bold('a'), bold('b')]},
+        'y',
+        {richText: [bold('c')]},
+        {richText: [{text: 'z'}, bold('d')]},
+      ];
+      const plain = ['a', 'xab', 'y', 'c', 'zd'];
+
+      const shared = await fileWith(
+        strings.map((_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="s"><v>${i}</v></c><c r="B${i + 1}"><v>7</v></c></row>`).join(''),
+        {[STRINGS]: xml => xml.replace(/<si>.*<\/si>/, strings.map(text => `<si>${text}</si>`).join(''))}
+      );
+      const inline = await fileWith(
+        strings.map((text, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is>${text}</is></c><c r="B${i + 1}"><v>7</v></c></row>`).join('')
+      );
+      for (const file of [shared, inline]) {
+        const ws = (await load(file)).worksheets[0];
+        const [rows] = await stream(file);
+        expected.forEach((value, i) => {
+          expect(ws.getCell(i + 1, 1).value).to.deep.equal(value);
+          expect(ws.getCell(i + 1, 2).value).to.equal(7);
+          expect(rows[i].getCell(1).text).to.equal(plain[i]);
+          expect(rows[i].getCell(2).value).to.equal(7);
+        });
+      }
+    });
+
+    it('reads the drawing of a button or a note with <br>', async () => {
+      const file = await fileOf(ws => {
+        ws.getCell('A1').value = 1;
+        ws.getCell('A1').note = {texts: [{text: 'note', font: {bold: true}}], editAs: 'twoCells'};
+      });
+      const button =
+        '<v:shape id="b"><v:textbox><div>one<br>two<BR clear="all">three<br/>four<br></br></div></v:textbox><x:ClientData ObjectType="Button"/></v:shape>';
+      const wb = await load(await patch(file, {'xl/drawings/vmlDrawing1.vml': xml => xml.replace('</xml>', `${button}</xml>`)}));
+      const {note} = wb.worksheets[0].getCell('A1');
+      expect([note.texts[0].text, note.editAs]).to.deep.equal(['note', 'twoCells']);
+    });
+
+    it('reads a drawing that is not one of a sheet', async () => {
+      const file = await fileOf(ws => ws.addRow([1]));
+      const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+      const zipped = await patch(file, {
+        'xl/drawings/drawing2.xml':
+          '<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><a/></c:userShapes>',
+        'xl/drawings/_rels/drawing2.xml.rels': `<Relationships xmlns="${RELS_NS}"><Relationship Id="rId1" Type="x" Target="../media/image1.png"/></Relationships>`,
+      });
+      expect((await load(zipped)).worksheets[0].getCell('A1').value).to.equal(1);
+    });
+  });
 });
