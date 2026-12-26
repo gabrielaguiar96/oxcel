@@ -53,6 +53,7 @@ pub struct XlsTask {
     input: Vec<u8>,
     limits: Limits,
     only: Option<Vec<u32>>,
+    may_lack: bool,
 }
 
 impl Task for XlsTask {
@@ -60,7 +61,7 @@ impl Task for XlsTask {
     type JsValue = XlsWorkbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        guard(|| xls::read(&self.input, self.limits, self.only.as_deref()))
+        guard(|| xls::read(&self.input, self.limits, self.only.as_deref(), self.may_lack))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -105,15 +106,16 @@ fn limits_of(limits: ReadLimits) -> Limits {
     }
 }
 
-/// `only`: the places of the sheets whose cells somebody wants
+/// `only`: the places of the sheets whose cells somebody wants. `may_lack`: see `xls::read`
 #[napi]
-pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>) -> AsyncTask<XlsTask> {
+pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>, may_lack: Option<bool>) -> AsyncTask<XlsTask> {
     // a copy, as in `read`
     let input = input.to_vec();
     AsyncTask::new(XlsTask {
         input,
         limits: limits_of(limits),
         only,
+        may_lack: may_lack == Some(true),
     })
 }
 
@@ -133,9 +135,9 @@ pub struct XlsSheets {
 
 /// It is quick, so it needs no thread. Only lib/isolated calls it, in a process of its own
 #[napi]
-pub fn xls_sheets(input: &[u8], limits: ReadLimits) -> Result<XlsSheets> {
+pub fn xls_sheets(input: &[u8], limits: ReadLimits, may_lack: Option<bool>) -> Result<XlsSheets> {
     let limits = limits_of(limits);
-    let (sheets, has_macros) = guard(|| xls::sheets(input, limits))?;
+    let (sheets, has_macros) = guard(|| xls::sheets(input, limits, may_lack == Some(true)))?;
     let sheets = sheets.into_iter().map(|sheet| XlsSheetName {
         index: sheet.index,
         name: sheet.name,

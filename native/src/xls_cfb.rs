@@ -3,12 +3,14 @@
 //! entries than the file has sectors.
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ops::Range;
 
 pub const MAGIC: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 const HEADER: usize = 512;
 /// from here on the numbers of sectors have a special meaning: free, end of a chain...
 const SPECIAL: u32 = 0xffff_fffa;
+const LAST: u32 = 0xffff_fffe;
 const MINI_SHIFT: u32 = 6;
 const STORAGE: u8 = 1;
 const STREAM: u8 = 2;
@@ -38,10 +40,14 @@ pub struct Container<'a> {
     bytes: &'a [u8],
     shift: u32,
     count: usize,
-    fat: Vec<u32>,
+    table: Table,
     mini_fat: Vec<u32>,
     mini_stream: Cow<'a, [u8]>,
     mini_cutoff: usize,
+    /// the list of the streams has all its sectors
+    pub is_listed: bool,
+    /// and the file has all the sectors that it says
+    pub is_whole: bool,
     /// what is in the root: not what is in the folders, because a document in a cell has a
     /// workbook of its own
     pub entries: Vec<usize>,
@@ -73,6 +79,10 @@ fn chain<'a>(bytes: &'a [u8], first: usize, shift: u32, fat: &[u32], start: u32,
         if next as usize != from as usize + together {
             let run = part(from, together, left);
             out.extend_from_slice(run);
+            // what comes later is not in the place of what is missing
+            if run.len() < (together << shift).min(left) {
+                return Cow::Owned(out);
+            }
             left -= (together << shift).min(left);
             (from, together) = (next, 0);
         }
@@ -88,12 +98,39 @@ fn chain<'a>(bytes: &'a [u8], first: usize, shift: u32, fat: &[u32], start: u32,
     Cow::Owned(out)
 }
 
+/// If all the sectors of a chain are in the file, and its end is known
+fn has_all(bytes: &[u8], shift: u32, fat: &[u32], start: u32) -> bool {
+    let mut next = start;
+    for _ in 0..=bytes.len() >> shift {
+        if next >= SPECIAL {
+            return next == LAST;
+        }
+        if (next as usize + 2) << shift > bytes.len() {
+            return false;
+        }
+        next = fat.get(next as usize).copied().unwrap_or(SPECIAL);
+    }
+    false
+}
+
 fn numbers(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-impl<'a> Container<'a> {
-    pub fn open(bytes: &'a [u8]) -> Option<Self> {
+/// Where each chain goes on
+struct Table {
+    shift: u32,
+    /// how many sectors the file has. The header takes the place of one
+    count: usize,
+    fat: Vec<u32>,
+    /// the sectors of the table itself
+    own: Vec<u32>,
+    /// the parts of `fat` that are not in the file
+    missing: Vec<Range<usize>>,
+}
+
+impl Table {
+    fn of(bytes: &[u8]) -> Option<Self> {
         let head = bytes.get(..HEADER)?;
         if head[..8] != MAGIC {
             return None;
@@ -103,31 +140,36 @@ impl<'a> Container<'a> {
             return None;
         }
         let sector = 1usize << shift;
-        // the header takes the place of a sector
         let count = bytes.len().div_ceil(sector).saturating_sub(1);
-        let sector_at = |n: u32| -> &'a [u8] {
+        let sector_at = |n: u32| -> &[u8] {
             let at = (n as usize + 1) << shift;
             bytes.get(at..(at + sector).min(bytes.len())).unwrap_or(b"")
         };
 
         // where the table of the chains is: a list in the header, that goes on in other sectors
-        let mut fat: Vec<u32> = Vec::new();
+        let mut table = Table { shift, count, fat: Vec::new(), own: Vec::new(), missing: Vec::new() };
         let mut add = |list: &[u8]| {
             for n in numbers(list).filter(|n| *n < SPECIAL) {
-                if fat.len() >= count {
+                table.own.push(n);
+                if table.fat.len() >= count {
                     return;
                 }
-                let full = fat.len() + sector / 4;
-                fat.extend(numbers(sector_at(n)));
-                fat.resize(full, SPECIAL);
+                let full = table.fat.len() + sector / 4;
+                table.fat.extend(numbers(sector_at(n)));
+                if table.fat.len() < full {
+                    table.missing.push(table.fat.len()..full);
+                }
+                table.fat.resize(full, SPECIAL);
             }
         };
         add(&head[76..]);
         let mut next = u32_at(head, 68)?;
+        let mut lists = Vec::new();
         for _ in 0..count {
             if next >= SPECIAL {
                 break;
             }
+            lists.push(next);
             let list = sector_at(next);
             if list.len() < sector {
                 break;
@@ -135,14 +177,50 @@ impl<'a> Container<'a> {
             add(&list[..sector - 4]);
             next = u32_at(list, sector - 4)?;
         }
+        table.own.extend(lists);
+        Some(table)
+    }
+
+    /// The table where the parts that are missing say that a chain goes on in the next sector, as Excel
+    /// writes it. That is not a sector of the table, and a list that starts there is something else
+    fn guess(&self, bytes: &[u8]) -> Vec<u32> {
+        let own: HashSet<u32> = self.own.iter().copied().collect();
+        let lists = [u32_at(bytes, 48), u32_at(bytes, 60)];
+        let mut fat = self.fat.clone();
+        for part in &self.missing {
+            let mut next = part.end as u32;
+            for i in part.clone().rev() {
+                while own.contains(&next) {
+                    next += 1;
+                }
+                fat[i] = if lists.contains(&Some(next)) { SPECIAL } else { next };
+                next = i as u32;
+            }
+        }
+        fat
+    }
+}
+
+impl<'a> Container<'a> {
+    pub fn open(bytes: &'a [u8]) -> Option<Self> {
+        let table = Table::of(bytes)?;
+        let head = &bytes[..HEADER];
+        let Table { shift, count, fat, missing, .. } = &table;
+        let (shift, count) = (*shift, *count);
+        let sector = 1usize << shift;
 
         let whole = bytes.len();
-        let directory = chain(bytes, sector, shift, &fat, u32_at(head, 48)?, whole);
+        let directory = chain(bytes, sector, shift, fat, u32_at(head, 48)?, whole);
         let all: Vec<Entry> = directory.chunks_exact(128).filter_map(|e| entry(e, shift)).collect();
         let root = all.first().filter(|root| root.kind == ROOT)?;
 
-        let mini_fat = numbers(&chain(bytes, sector, shift, &fat, u32_at(head, 60)?, whole)).collect();
-        let mini_stream = chain(bytes, sector, shift, &fat, root.start, root.size);
+        let is_listed = has_all(bytes, shift, fat, u32_at(head, 48)?);
+        // all the sectors that are in use
+        let is_there = |n: usize| (n + 1) << shift < bytes.len();
+        let is_whole = is_listed && missing.is_empty() && fat.iter().rposition(|next| *next < SPECIAL || *next == LAST).is_none_or(is_there);
+
+        let mini_fat = numbers(&chain(bytes, sector, shift, fat, u32_at(head, 60)?, whole)).collect();
+        let mini_stream = chain(bytes, sector, shift, fat, root.start, root.size);
 
         let mut entries = inside(&all, root);
         // some programs write a wrong tree, and then the order of the list is what is left
@@ -154,10 +232,12 @@ impl<'a> Container<'a> {
             bytes,
             shift,
             count,
-            fat,
+            table,
             mini_fat,
             mini_stream,
             mini_cutoff: u32_at(head, 56)? as usize,
+            is_listed,
+            is_whole,
             entries,
             all,
         })
@@ -180,7 +260,30 @@ impl<'a> Container<'a> {
             return chain(&self.mini_stream, 0, MINI_SHIFT, &self.mini_fat, entry.start, entry.size);
         }
         let size = entry.size.min(self.count << self.shift);
-        chain(self.bytes, 1 << self.shift, self.shift, &self.fat, entry.start, size)
+        chain(self.bytes, 1 << self.shift, self.shift, &self.table.fat, entry.start, size)
+    }
+
+    /// The same if a part of the table is not in the file
+    pub fn read_left(&self, entry: &Entry) -> Cow<'_, [u8]> {
+        if entry.size < self.mini_cutoff || self.table.missing.is_empty() {
+            return self.read(entry);
+        }
+        let size = entry.size.min(self.count << self.shift);
+        chain(self.bytes, 1 << self.shift, self.shift, &self.table.guess(self.bytes), entry.start, size)
+    }
+
+    /// If the list of the streams is not there: the one that starts with the only sector that
+    /// `is_start` takes
+    pub fn search(bytes: &'a [u8], is_start: impl Fn(&[u8]) -> bool) -> Option<Cow<'a, [u8]>> {
+        let table = Table::of(bytes)?;
+        let sector = 1usize << table.shift;
+        let mut found = (0..table.count as u32).filter(|n| is_start(&bytes[(*n as usize + 1) * sector..]));
+        let first = found.next()?;
+        // one of them may be that of a document in a cell
+        if found.next().is_some() {
+            return None;
+        }
+        Some(chain(bytes, sector, table.shift, &table.guess(bytes), first, bytes.len()))
     }
 }
 
