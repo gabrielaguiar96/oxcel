@@ -27,6 +27,8 @@ use std::fmt::Write;
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
+/// the points of a shape of Excel 5.0
+const COORDINATES: u16 = 0x00a9;
 /// as many as an .xlsx has
 const MAX_COLS: u16 = 16384;
 
@@ -973,17 +975,15 @@ fn sheet<'a>(
             if depth == 1 && !chart.add(&g.context, &r, budget)? {
                 let result = match r.kind {
                     0x00ec => inner.add(&r, budget),
-                    0x005d if g.context.is_biff8 => inner.object(&g.context, &r, budget),
+                    0x005d => inner.object(&g.context, &r, budget),
                     0x01b6 => inner.text(&g.context, &r, budget),
+                    COORDINATES => inner.old.points(&r, budget),
                     _ => Ok(()),
                 };
                 match result {
                     // the rest of the file is good
                     Err(Fail::Error(_)) => not_read.add("shapeParts", 1),
                     other => other?,
-                }
-                if r.kind == 0x005d && !g.context.is_biff8 {
-                    not_read.add("shapes", 1);
                 }
             }
             match r.kind {
@@ -997,12 +997,13 @@ fn sheet<'a>(
                             not_read.add("externalFormulas", chart.external);
                         }
                         separate(&mut charts);
-                        let inner = std::mem::take(&mut inner);
+                        let mut inner = std::mem::take(&mut inner);
                         let shapes = inner.json(&mut media, budget)?;
                         // what is about shapes that are not there
-                        if shapes == "[]" && inner.last_object() >= 0 {
-                            not_read.add("shapes", inner.last_object() as usize + 1);
+                        if shapes == "[]" {
+                            not_read.add("shapes", inner.count());
                         }
+                        inner.old.lost.iter().for_each(|what| not_read.add(what, 1));
                         let _ = write!(
                             charts,
                             "{{\"object\":{},{},\"shapes\":{shapes},\"connections\":{}}}",
@@ -1326,15 +1327,8 @@ fn sheet<'a>(
                 None => not_read.add("images", 1),
             },
             0x00ec => drawing.add(&r, budget)?,
-            0x005d if g.context.is_biff8 => drawing.object(&g.context, &r, budget)?,
-            0x005d => match r.u16(4) {
-                Some(5) => drawing.old_chart(&r, budget)?,
-                // a comment is here once more, and so is the arrow of a list
-                Some(0x19 | 0x14) => {}
-                Some(8) => not_read.add("images", 1),
-                Some(7 | 0x0b..=0x13) => not_read.add("formControls", 1),
-                _ => not_read.add("shapes", 1),
-            },
+            0x005d => drawing.object(&g.context, &r, budget)?,
+            COORDINATES => drawing.old.points(&r, budget)?,
             0x01b6 => drawing.text(&g.context, &r, budget)?,
             _ => {}
         }
@@ -1395,6 +1389,7 @@ fn sheet<'a>(
     if rules.missing > 0 {
         not_read.add("conditionalFormattings", rules.missing);
     }
+    drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(

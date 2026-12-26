@@ -1,0 +1,411 @@
+// The shapes of Excel 5.0 and 95, that have no OfficeArt: each one is only a record. No program that is
+// at hand writes them, so here they are as records, from the Developer's Kit of Office 97.
+const JSZip = require('jszip');
+const X = require('./xls-file');
+const C = require('./chart-records');
+
+const ExcelJS = verquire('exceljs');
+const {engine} = verquire('engine');
+
+const {u8, u16, u32, cat, record} = X;
+
+const GROUP = 0;
+const LINE = 1;
+const RECTANGLE = 2;
+const OVAL = 3;
+const ARC = 4;
+const CHART = 5;
+const TEXT = 6;
+const POLYGON = 9;
+
+const AUTOMATIC = [0, 0, 0, 1];
+const LOCKED = 0x10;
+const HIDDEN = 0x100;
+const VISIBLE = 0x200;
+const PRINTED = 0x400;
+const SIZED = 2;
+const MOVED = 4;
+const USUAL = LOCKED | VISIBLE | PRINTED | SIZED | MOVED;
+
+const even = bytes => (bytes.length % 2 ? cat(bytes, u8(0)) : bytes);
+// `own` is what this kind has before its name, and `more` what comes after its macro
+const object = (kind, id, own, {flags = USUAL, place = [1, 0, 1, 0, 3, 0, 4, 0], name = '', macro = u8(), more = u8()} = {}) => {
+  const start = cat(u32(id), u16(kind, id, flags, ...place, macro.length, 0, name.length, 0), own);
+  const letters = name ? cat(u8(name.length), Buffer.from(name, 'latin1')) : u8();
+  // the place of the padding is in the whole record
+  const named = start.length % 2 ? cat(start, letters) : cat(start, even(letters));
+  return record(0x5d, named, macro, more);
+};
+const looks = ({fill = AUTOMATIC, line = AUTOMATIC, frame = 0} = {}) => cat(u8(...fill), u8(...line), u16(frame));
+const line = (id, {look = AUTOMATIC, ends = 0, start = 0, ...others} = {}) =>
+  object(LINE, id, cat(u8(...look), u16(ends), u8(start, 0)), others);
+const box = (kind, id, {fill, line: border, frame, ...others} = {}) => object(kind, id, looks({fill, line: border, frame}), others);
+const arc = (id, {fill, line: border, start = 0, ...others} = {}) =>
+  object(ARC, id, cat(looks({fill, line: border}).subarray(0, 8), u8(start, 0)), others);
+const group = (id, next, others) => object(GROUP, id, cat(u32(0), u16(next), Buffer.alloc(16)), others);
+const polygon = (id, points, {state = 1, fill, line: border, ...others} = {}) =>
+  cat(
+    object(POLYGON, id, cat(looks({fill, line: border}), u16(state), Buffer.alloc(10), u16(points.length), Buffer.alloc(8)), others),
+    record(0xa9, u16(...points.flat()))
+  );
+const runsOf = runs => cat(...runs.map(([at, font]) => u16(at, font, 0, 0)));
+const textOwn = (letters, runs, {flags, turn, link, font, ...look}) =>
+  cat(looks(look), u16(letters.length, 0, runs.length * 8, font, 0, flags, turn, 0, link.length, 0, 0, 0, 0));
+const text = (id, words, {runs = [[0, 0], [words.length, 0]], flags = 0x212, turn = 0, link = u8(), font = 0, fill, line: border, frame, ...others} = {}) => {
+  const letters = Buffer.from(words, 'latin1');
+  const own = textOwn(letters, runs, {flags, turn, link, font, fill, line: border, frame});
+  return object(TEXT, id, own, {...others, more: cat(even(letters), link, runsOf(runs))});
+};
+
+const font5 = (name, {height = 200, flags = 0, color = 0x7fff, weight = 400} = {}) =>
+  record(0x31, u16(height, flags, color, weight, 0), u8(0, 0, 0, 0, name.length), Buffer.from(name));
+const xf5 = record(0xe0, u16(0, 0, 1, 0x20), Buffer.alloc(8));
+const file5 = (records, {globals = [font5('Arial'), xf5], ...more} = {}) =>
+  X.container({Book: X.stream({version: 0x500, globals, sheets: [{name: 'Old', records, ...more}]})});
+
+// what comes after the object of a chart
+const chartWith = drawn => {
+  const list = [C.box(0x1003, u16(1, 1, 3, 3), C.link(0), C.link(1), C.link(2), C.format(0xffff, 0), record(0x1045, u16(0)))];
+  const after = [...drawn, record(0x1065, u16(1)), ...[4, 5, 6].map((value, i) => X.number(i, 0, value))];
+  return [X.BOF(0x20, 0x500), ...C.chart({list, groups: [C.group(0x1017, u16(0, 150, 0))], after}), X.EOF];
+};
+
+const load = async (bytes, options) => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes, options);
+  return workbook;
+};
+const warningsOf = workbook => workbook.warnings.map(({feature, count}) => [feature, count]);
+const partsOf = async workbook => {
+  const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+  const textOf = name => (zip.files[name] ? zip.files[name].async('string') : '');
+  return {xml: await textOf('xl/drawings/drawing1.xml'), inChart: await textOf('xl/drawings/chartShapes1.xml'), textOf};
+};
+const read = async (records, more) => {
+  const workbook = await load(file5(records, more));
+  return {workbook, warnings: warningsOf(workbook), ...(await partsOf(workbook))};
+};
+// one drawing for each shape: what is between two tags
+const shapesOf = xml => xml.match(/<xdr:(sp|cxnSp)[ >][^]*?<\/xdr:\1>/g) || [];
+const anchorsOf = xml => xml.match(/<xdr:twoCellAnchor[^]*?<\/xdr:twoCellAnchor>/g) || [];
+const attributeOf = (xml, tag, name) => {
+  const [found = ''] = new RegExp(`<${tag}[ />][^>]*`).exec(xml) || [];
+  return (new RegExp(` ${name}="([^"]*)"`).exec(found) || [])[1];
+};
+const cornersOf = xml => (xml.match(/<xdr:(?:col|row)>\d+/g) || []).map(found => Number(found.slice(9)));
+const formOf = xml => attributeOf(xml, 'a:prstGeom', 'prst');
+const flipsOf = xml => ['flipH', 'flipV'].map(name => attributeOf(xml, 'a:xfrm', name));
+const lineOf = xml => /<a:ln[ >][^]*?<\/a:ln>/.exec(xml)[0];
+const fillOf = xml => /<\/a:(?:prst|cust)Geom>(.*?)<a:ln/.exec(xml)[1];
+const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found => / name="([^"]*)"/.exec(found)[1]);
+
+(engine && engine.name === 'rust' ? describe : describe.skip)('the shapes of Excel 5.0 and 95', () => {
+  it('are in the file that comes out, in the same order and place', async () => {
+    const {xml, warnings} = await read([
+      box(RECTANGLE, 1, {place: [1, 512, 1, 128, 3, 0, 4, 0]}),
+      box(OVAL, 2, {name: 'My circle'}),
+      line(3),
+      text(4, 'Hello'),
+      arc(5),
+      polygon(6, [[0, 0], [16384, 0], [0, 16384]]),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    expect(namesOf(xml)).to.deep.equal(['Rectangle 1', 'My circle', 'Line 3', 'Text Box 4', 'Arc 5', 'Freeform 6']);
+    expect(shapesOf(xml).map(formOf)).to.deep.equal(['rect', 'ellipse', 'line', 'rect', undefined, undefined]);
+    const [first] = anchorsOf(xml);
+    expect(cornersOf(first)).to.deep.equal([1, 1, 3, 4]);
+    // half of a column of 64 pixels, and half of a row of 17 pixels
+    expect(first).to.include('<xdr:colOff>304800</xdr:colOff>');
+    expect(first).to.include('<xdr:rowOff>80963</xdr:rowOff>');
+  });
+
+  it('are hidden, locked and printed as before, and move with the cells or not', async () => {
+    const {xml, warnings} = await read([
+      box(RECTANGLE, 1),
+      box(RECTANGLE, 2, {flags: VISIBLE | PRINTED | MOVED}),
+      box(RECTANGLE, 3, {flags: VISIBLE | LOCKED}),
+      box(RECTANGLE, 4, {flags: HIDDEN | LOCKED | PRINTED | SIZED}),
+      // some programs do not say that a shape is visible
+      box(RECTANGLE, 5, {flags: LOCKED | PRINTED | SIZED}),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    const all = anchorsOf(xml);
+    expect(all.map(one => attributeOf(one, 'xdr:twoCellAnchor', 'editAs'))).to.deep.equal(['twoCell', 'oneCell', 'absolute', 'twoCell', 'twoCell']);
+    expect(all.map(one => attributeOf(one, 'xdr:clientData', 'fLocksWithSheet'))).to.deep.equal([undefined, '0', undefined, undefined, undefined]);
+    expect(all.map(one => attributeOf(one, 'xdr:clientData', 'fPrintsWithSheet'))).to.deep.equal([undefined, undefined, '0', undefined, undefined]);
+    expect(all.map(one => attributeOf(one, 'xdr:cNvPr', 'hidden'))).to.deep.equal([undefined, undefined, undefined, '1', undefined]);
+  });
+
+  it('have their colors, patterns and lines', async () => {
+    const {xml} = await read([
+      box(RECTANGLE, 1),
+      // a solid one takes the color of the pattern: 10 is red, 12 is blue and 13 is yellow
+      box(RECTANGLE, 2, {fill: [12, 10, 1, 0], line: [12, 1, 3, 0]}),
+      box(RECTANGLE, 3, {fill: [13, 10, 2, 0], line: [12, 255, 1, 0]}),
+      box(RECTANGLE, 4, {fill: [13, 10, 0, 0], line: [10, 6, 0, 0]}),
+      box(RECTANGLE, 5, {fill: [13, 10, 5, 0], line: [10, 4, 2, 0]}),
+      box(RECTANGLE, 6, {line: [10, 5, 1, 0]}),
+    ]);
+    const all = shapesOf(xml);
+    const solid = color => `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill>`;
+    const pattern = (name, fore, back) =>
+      `<a:pattFill prst="${name}"><a:fgClr><a:srgbClr val="${fore}"/></a:fgClr><a:bgClr><a:srgbClr val="${back}"/></a:bgClr></a:pattFill>`;
+    expect(all.map(fillOf)).to.deep.equal([
+      solid('FFFFFF'),
+      solid('FF0000'),
+      pattern('pct50', 'FF0000', 'FFFF00'),
+      '<a:noFill/>',
+      pattern('dkHorz', 'FF0000', 'FFFF00'),
+      solid('FFFFFF'),
+    ]);
+    const lines = all.map(lineOf);
+    expect(lines.map(one => attributeOf(one, 'a:ln', 'w'))).to.deep.equal(['12700', '38100', undefined, '3175', '25400', '12700']);
+    expect(lines.map(one => attributeOf(one, 'a:prstDash', 'val'))).to.deep.equal([undefined, 'lgDash', undefined, undefined, 'lgDashDotDot', undefined]);
+    expect(lines[0]).to.include(solid('000000'));
+    expect(lines[1]).to.include(solid('0000FF'));
+    expect(lines[2]).to.equal('<a:ln><a:noFill/></a:ln>');
+    // a line of points, that is lighter
+    expect(attributeOf(lines[3], 'a:alpha', 'val')).to.equal('75000');
+    expect(attributeOf(lines[5], 'a:alpha', 'val')).to.equal('50000');
+  });
+
+  it('go from any corner, with their arrows', async () => {
+    const {xml} = await read([
+      line(1, {start: 0}),
+      line(2, {start: 1, ends: 0x001}),
+      line(3, {start: 2, ends: 0x202}),
+      line(4, {start: 3, ends: 0x124}),
+      line(5, {ends: 0x003}),
+      ...[0, 1, 2, 3].map(start => arc(6 + start, {start})),
+    ]);
+    const all = shapesOf(xml);
+    const flips = [[undefined, undefined], ['1', undefined], ['1', '1'], [undefined, '1']];
+    expect(all.slice(0, 4).map(flipsOf)).to.deep.equal(flips);
+    expect(all.slice(5).map(flipsOf)).to.deep.equal(flips);
+    const arrows = all.slice(0, 5).map(one => (one.match(/<a:(?:head|tail)End[^>]*>/g) || []).join(''));
+    expect(arrows).to.deep.equal([
+      '',
+      '<a:tailEnd type="arrow" w="sm" len="sm"/>',
+      '<a:tailEnd type="triangle" w="sm" len="lg"/>',
+      '<a:headEnd type="triangle" w="lg" len="med"/><a:tailEnd type="triangle" w="lg" len="med"/>',
+      '<a:headEnd type="arrow" w="sm" len="sm"/><a:tailEnd type="arrow" w="sm" len="sm"/>',
+    ]);
+  });
+
+  it('have round corners and a shadow', async () => {
+    const {xml, warnings} = await read([
+      // 128 pixels and 51 pixels: a circle of 17 pixels is a sixth of the half that it can have
+      box(RECTANGLE, 1, {frame: 1 | (17 << 2)}),
+      box(RECTANGLE, 2, {frame: 2}),
+      box(OVAL, 3, {frame: 3}),
+      box(RECTANGLE, 4, {frame: 1 | (255 << 2)}),
+      box(RECTANGLE, 5, {frame: 1}),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    const all = shapesOf(xml);
+    expect(all.map(formOf)).to.deep.equal(['roundRect', 'rect', 'ellipse', 'roundRect', 'roundRect']);
+    expect(all.map(one => attributeOf(one, 'a:gd', 'fmla'))).to.deep.equal(['val 16667', undefined, undefined, 'val 50000', 'val 16667']);
+    expect(all.map(one => /<a:outerShdw[^>]*><a:srgbClr val="(\w+)"/.exec(one)).map(found => found && found[1])).to.deep.equal([null, '000000', '000000', null, null]);
+  });
+
+  it('have the points that the user drew', async () => {
+    const points = [[0, 0], [16384, 8192], [4096, 16384]];
+    const {xml, warnings} = await read([
+      polygon(1, points),
+      polygon(2, points, {state: 0, fill: [9, 9, 0, 0]}),
+      polygon(3, points, {state: 0x100}),
+      // points without a polygon
+      box(RECTANGLE, 4),
+      record(0xa9, u16(1, 2, 3, 4)),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    const all = shapesOf(xml);
+    expect(all).to.have.length(4);
+    const [first] = all;
+    const size = ['w', 'h'].map(name => Number(attributeOf(first, 'a:path', name)));
+    const places = first.match(/<a:pt [^>]*/g).map(point => [Number(attributeOf(point, 'a:pt', 'x')) / size[0], Number(attributeOf(point, 'a:pt', 'y')) / size[1]]);
+    expect(places).to.deep.equal([[0, 0], [1, 0.5], [0.25, 1]]);
+    expect(all.map(one => one.includes('<a:close/>'))).to.deep.equal([true, false, true, false]);
+  });
+
+  it('have a text with its fonts, place and turn, and the cell that it is from', async () => {
+    const link = cat(u16(4), u32(0), u8(0x44), u16(2), u8(1));
+    const globals = [record(0x42, u16(1251)), font5('Arial'), font5('Courier New', {height: 280, weight: 700, color: 10}), xf5];
+    const {xml, warnings} = await read(
+      [
+        text(1, '\xcf\xf0\xe8\xe2\xe5\xf2 odd', {runs: [[0, 0], [6, 1], [10, 0]], flags: 0x24 | 0x200}),
+        text(2, 'up', {turn: 2, flags: 0x80 | 0x36, link}),
+        text(3, 'one\ntwo', {name: 'odd'}),
+        text(4, '', {runs: [], font: 1}),
+        text(5, 'no fonts', {runs: [], font: 1}),
+      ],
+      {globals}
+    );
+    expect(warnings).to.deep.equal([]);
+    const all = shapesOf(xml);
+    expect(all).to.have.length(5);
+    expect(all.map(one => (one.match(/<a:t>[^<]*/g) || []).map(found => found.slice(5)))).to.deep.equal([['Привет', ' odd'], ['up'], ['one', 'two'], [], ['no fonts']]);
+    expect(all[0].match(/<a:rPr[^>]*/g).map(run => attributeOf(run, 'a:rPr', 'sz'))).to.deep.equal(['1000', '1400']);
+    expect(all[0]).to.match(/typeface="Courier New"/);
+    expect(attributeOf(all[0], 'a:pPr', 'algn')).to.equal('ctr');
+    expect(attributeOf(all[0], 'a:bodyPr', 'anchor')).to.equal('ctr');
+    expect(attributeOf(all[0], 'xdr:cNvSpPr', 'txBox')).to.equal('1');
+    expect(attributeOf(all[1], 'a:bodyPr', 'vert')).to.equal('vert270');
+    expect(all[1]).to.include('<a:spAutoFit/>');
+    expect(attributeOf(all[1], 'xdr:sp', 'textlink')).to.equal('$B$3');
+    expect(attributeOf(all[1], 'xdr:sp', 'fLocksText')).to.equal('0');
+    expect(attributeOf(all[4], 'a:rPr', 'sz')).to.equal('1400');
+  });
+
+  it('have a text that goes on in another record, with its fonts at the end of the first one or after it', async () => {
+    const words = 'abcdefgh'.repeat(20);
+    const runs = [[0, 0], [160, 0]];
+    const own = letters => textOwn(letters, runs, {flags: 0x212, turn: 0, link: u8(), font: 0});
+    const letters = Buffer.from(words);
+    const {xml, warnings} = await read([
+      object(TEXT, 1, own(letters), {more: cat(letters.subarray(0, 100), runsOf(runs))}),
+      record(0x3c, letters.subarray(100)),
+      object(TEXT, 2, own(letters), {more: letters.subarray(0, 60)}),
+      record(0x3c, letters.subarray(60), runsOf(runs)),
+      // its fonts are not there
+      object(TEXT, 3, own(letters), {more: letters}),
+    ]);
+    expect(warnings).to.deep.equal([['shapeParts', 1]]);
+    expect(xml.match(/<a:t>[^<]*/g).map(found => found.slice(5))).to.deep.equal([words, words, words]);
+  });
+
+  it('are in groups in groups, that end where the next one says', async () => {
+    const whole = [1, 0, 1, 0, 9, 0, 17, 0];
+    const {xml, warnings} = await read([
+      group(1, 7, {place: whole, name: 'Outer'}),
+      box(RECTANGLE, 2, {place: [1, 0, 1, 0, 3, 0, 5, 0]}),
+      group(3, 6, {place: [5, 0, 5, 0, 9, 0, 17, 0], name: 'Inner'}),
+      box(OVAL, 4, {place: [5, 0, 5, 0, 7, 0, 9, 0]}),
+      line(5, {place: [7, 0, 9, 0, 9, 0, 17, 0]}),
+      box(OVAL, 6, {place: [3, 0, 13, 0, 5, 0, 17, 0]}),
+      box(RECTANGLE, 7),
+      // both end with the last object
+      group(8, 0, {place: whole}),
+      group(9, 0, {place: whole}),
+      box(RECTANGLE, 10),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    const all = anchorsOf(xml);
+    expect(all.map(namesOf)).to.deep.equal([
+      ['Outer', 'Rectangle 2', 'Inner', 'Oval 4', 'Line 5', 'Oval 6'],
+      ['Rectangle 7'],
+      ['Group 8', 'Group 9', 'Rectangle 10'],
+    ]);
+    expect(all[0]).to.match(/name="Inner"[^]*name="Line 5"[^]*<\/xdr:cxnSp><\/xdr:grpSp><xdr:sp [^]*name="Oval 6"/);
+    // each has its own place in the sheet, and the group does not change it
+    const column = 64 * 9525;
+    const row = 255 * 635;
+    const places = (all[0].match(/<a:(?:off|ext) [^>]*/g) || []).map(found => found.match(/\d+/g).map(Number));
+    expect(places).to.deep.equal(
+      [[1, 1, 8, 16], [1, 1, 2, 4], [5, 5, 4, 12], [5, 5, 2, 4], [7, 9, 2, 8], [3, 13, 2, 4]].flatMap(([x, y, cx, cy]) => [
+        [x * column, y * row],
+        [cx * column, cy * row],
+      ])
+    );
+  });
+
+  it('keep the order with the charts, that have a name and flags too', async () => {
+    const own = cat(looks(), u16(0), Buffer.alloc(16));
+    const {xml, warnings} = await read([
+      box(RECTANGLE, 1),
+      object(CHART, 2, own, {name: 'My chart', flags: VISIBLE | PRINTED}),
+      ...chartWith([]),
+      box(OVAL, 3),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    expect(namesOf(xml)).to.deep.equal(['Rectangle 1', 'My chart', 'Oval 3']);
+    const [, second] = anchorsOf(xml);
+    expect(second).to.include('<xdr:graphicFrame');
+    expect(second).to.include('<xdr:clientData fLocksWithSheet="0"/>');
+  });
+
+  it('are in a chart, in parts of its size', async () => {
+    const drawn = [
+      // only the second number of each has the place
+      box(RECTANGLE, 1, {place: [0, 400, 0, 800, 0, 1200, 0, 2000]}),
+      group(2, 0, {place: [0, 2000, 0, 2000, 0, 4000, 0, 4000]}),
+      box(OVAL, 3, {place: [0, 2000, 0, 2000, 0, 3000, 0, 4000], flags: VISIBLE | PRINTED}),
+    ];
+    const {inChart, warnings} = await read([
+      object(CHART, 9, cat(looks(), Buffer.alloc(18)), {place: [0, 0, 0, 0, 9, 0, 20, 0]}),
+      ...chartWith(drawn),
+    ]);
+    expect(warnings).to.deep.equal([['shapeLocks', 1]]);
+    expect(namesOf(inChart)).to.deep.equal(['Rectangle 1', 'Group 2', 'Oval 3']);
+    // the chart says that it has 400 points
+    const width = 400;
+    const [left] = inChart.match(/<cdr:x>[\d.]+/g).map(found => Number(found.slice(7)));
+    expect(left).to.be.closeTo((0.1 * (width - 8) + 4) / width, 1e-5);
+    const places = inChart.match(/<a:(?:off|ext) [^>]*/g).map(found => found.match(/\d+/g).map(Number));
+    // the oval has the left half of its group
+    expect(places[4]).to.deep.equal(places[2]);
+    expect(places[5][0] / places[3][0]).to.be.closeTo(0.5, 1e-4);
+    expect(places[5][1]).to.equal(places[3][1]);
+  });
+
+  it('are in a workbook of Excel 97 too, as some programs write them', async () => {
+    // the number of the objects is the one that starts the others there
+    const many = object(LINE, 0x15, cat(u8(...AUTOMATIC), u16(0), u8(0, 0)));
+    const shapes = X.drawing([{type: 1, anchor: [0, 1, 0, 1, 0, 2, 0, 2, 0], object: X.object(2, 1)}]);
+    const workbook = await load(X.file([shapes, many, box(RECTANGLE, 2, {name: 'caf\xe9'})]));
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    const {xml} = await partsOf(workbook);
+    expect(namesOf(xml)).to.deep.equal(['Rectangle 1', 'Line 21', 'café']);
+  });
+
+  it('are the same after the file is read and saved again', async () => {
+    const {workbook, xml} = await read([group(1, 4), box(RECTANGLE, 2, {fill: [13, 10, 2, 0]}), text(3, 'Hello'), line(4)]);
+    const again = await load(await workbook.xlsx.writeBuffer());
+    expect((await partsOf(again)).xml).to.equal(xml);
+    const without = await load(file5([line(1)]), {ignoreNodes: ['drawing']});
+    expect((await partsOf(without)).xml).to.equal('');
+  });
+
+  it('run their macro', async () => {
+    const macro = cat(u16(15), u32(0), u8(0x43), u16(1), Buffer.alloc(12), u8(0));
+    const name = record(0x18, u16(0x0c), u8(0, 5), u16(0, 0, 0), u8(0, 0, 0, 0), Buffer.from('Macro'));
+    const {xml, warnings} = await read([box(RECTANGLE, 1, {macro, name: 'odd'}), box(OVAL, 2, {macro: cat(u16(1), u32(0), u8(0xff, 0))})], {
+      globals: [font5('Arial'), xf5, name],
+    });
+    expect(attributeOf(xml, 'xdr:sp', 'macro')).to.equal('[0]!Macro');
+    // one that is not known
+    expect(warnings.filter(([feature]) => feature === 'shapeParts')).to.deep.equal([['shapeParts', 1]]);
+  });
+
+  it('are in the warnings if they are not read', async () => {
+    const cut = box(RECTANGLE, 4);
+    const {xml, warnings} = await read([
+      box(8, 1),
+      object(7, 2, Buffer.alloc(36)),
+      box(RECTANGLE, 3),
+      // it says that it has fewer bytes than it needs
+      record(0x5d, cut.subarray(4, 40)),
+      record(0x5d, u16(1)),
+      object(30, 5, Buffer.alloc(40)),
+      // the arrow of a filter, and a list
+      object(20, 6, Buffer.alloc(76), {flags: 0x8000}),
+      object(20, 7, cat(Buffer.alloc(76), u16(0, 0, 0, 0, 0, 0, 0, 2))),
+      object(20, 8, cat(Buffer.alloc(76), u16(0, 0, 0, 0, 0, 0, 0, 0))),
+      // a comment
+      object(25, 9, Buffer.alloc(40)),
+    ]);
+    expect(namesOf(xml)).to.deep.equal(['Rectangle 3']);
+    expect(Object.fromEntries(warnings)).to.deep.equal({images: 1, formControls: 2, shapes: 3});
+  });
+
+  it('do not make a hostile file slow or big', async function() {
+    this.timeout(20000);
+    // groups that never end
+    const {xml, warnings} = await read(Array.from({length: 300}, (_, i) => group(i + 1, 9999)).concat(box(RECTANGLE, 9000)));
+    expect(warnings).to.deep.equal([['shapes', 200]]);
+    expect(namesOf(xml)).to.have.length(101);
+    // the end is for all of them
+    const flat = await read(Array.from({length: 2000}, (_, i) => (i % 2 ? box(RECTANGLE, 7) : group(i, 7))));
+    expect(namesOf(flat.xml)).to.have.length(1000);
+  });
+});
