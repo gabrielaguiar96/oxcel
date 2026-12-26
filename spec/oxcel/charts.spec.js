@@ -521,6 +521,62 @@ describe('charts by code', () => {
       written.names.forEach(name => expect(twice.text(name), name).to.equal(written.text(name)));
     });
 
+    describe('when rows and columns come and go', () => {
+      const about = chart => [chart.options.series.map(({name, categories, values}) => [name && name.formula, categories, values]), chart.range];
+      const placesOf = ({tl, br}) => [tl.nativeCol, tl.nativeRow, br.nativeCol, br.nativeRow];
+
+      it('follow their cells and move with them', async () => {
+        const {workbook, sheet} = sample({type: 'column', data: 'A1:B4'});
+        const panel = workbook.addWorksheet('Panel').addChart({type: 'line', series: [{values: 'Data!B2:B4'}]}, 'A1:H9');
+        const [chart] = sheet.getCharts();
+        sheet.insertRow(1, ['Report']);
+        sheet.insertRow(4, ['Between', 12]);
+        sheet.spliceColumns(1, 0, []);
+        expect(about(chart)[0]).to.deep.equal([['C2', 'B3:B6', 'C3:C6']]);
+        expect(placesOf(chart.range)).to.deep.equal([6, 2, 14, 19]);
+        expect(about(panel)[0]).to.deep.equal([[undefined, undefined, 'Data!C3:C6']]);
+        expect(placesOf(panel.range)).to.deep.equal([0, 0, 8, 9]);
+        const file = await save(workbook);
+        expect(seriesOf(chartsOn(file, 'Data')[0])[0].values).to.deep.equal(['Data!$C$3:$C$6', [10, 12, 20, 15]]);
+        expect(seriesOf(chartsOn(file, 'Panel')[0])[0].values[0]).to.equal('Data!$C$3:$C$6');
+      });
+
+      it('get smaller, and say #REF! when all the cells are gone', async () => {
+        const {workbook, sheet} = sample({type: 'column', data: 'A1:C4'});
+        const [chart] = sheet.getCharts();
+        sheet.spliceRows(3, 1);
+        expect(about(chart)[0][0]).to.deep.equal(['B1', 'A2:A3', 'B2:B3']);
+        sheet.spliceColumns(2, 1);
+        expect(about(chart)[0]).to.deep.equal([['#REF!', 'A2:A3', '#REF!'], ['B1', 'A2:A3', 'B2:B3']]);
+        await save(workbook);
+      });
+
+      it('stay when the rows are cleared and filled again', () => {
+        const {sheet} = sample({type: 'column', data: 'A1:B4'}, 'F2:M18');
+        const [chart] = sheet.getCharts();
+        sheet.spliceRows(2, sheet.rowCount - 1);
+        for (let i = 0; i < 5; i++) sheet.addRow([`Day ${i}`, i]);
+        expect(about(chart)[0]).to.deep.equal([['B1', 'A2:A4', 'B2:B4']]);
+        expect(placesOf(chart.range)).to.deep.equal([5, 1, 13, 18]);
+      });
+
+      it('stay with values that take the place of others', () => {
+        const {sheet} = sample({type: 'column', data: 'A1:B4'});
+        sheet.spliceRows(2, 3, ['x', 1], ['y', 2], ['z', 3]);
+        expect(about(sheet.getCharts()[0])[0]).to.deep.equal([['B1', 'A2:A4', 'B2:B4']]);
+      });
+
+      it('are where editAs says', () => {
+        const {sheet} = sample();
+        const [fixed, moved, sized] = ['absolute', 'oneCell', 'twoCell'].map(editAs =>
+          sheet.addChart({type: 'column', data: 'A1:B4'}, {tl: {col: 0, row: 1}, br: {col: 2, row: 3}, editAs})
+        );
+        sheet.insertRow(1, []);
+        sheet.insertRow(4, []);
+        expect([fixed, moved, sized].map(({range}) => [range.tl.nativeRow, range.br.nativeRow])).to.deep.equal([[1, 3], [2, 4], [2, 5]]);
+      });
+    });
+
     it('leave a file without charts as it was', async () => {
       const file = await save(sample().workbook);
       expect(file.names.filter(name => /chart|drawing/.test(name))).to.deep.equal([]);
