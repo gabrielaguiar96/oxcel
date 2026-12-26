@@ -76,9 +76,9 @@ describe('a sheet that is emptied and filled again', () => {
       expect(before.table).to.deep.equal([['A1:B10', ['a', 'b'], false]]);
       expect(again.getWorksheet('S').getCell('A10').value).to.equal(10);
       expect(again.getWorksheet('Other').getCell('A2').formula).to.equal('SUM(S!A2:A10)');
-      // the names of cells go away with them, as in ExcelJS
-      const names = again.definedNames.model.map(({ranges}) => ranges);
-      expect(names).to.deep.equal(from === 3 ? [['S!$A$2']] : []);
+      // a name without its cells says so in the file
+      const names = again.definedNames.model.map(({ranges, formula}) => formula || ranges);
+      expect(names).to.deep.equal(from === 3 ? [['S!$A$2']] : ['#REF!']);
     });
   });
 

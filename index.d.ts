@@ -2346,8 +2346,8 @@ export class Workbook {
 	 *
 	 * A new name of a sheet goes to the formulas at once too. Without this only the file has it there.
 	 *
-	 * oxcel does not calculate: a formula keeps its old `result`, and the file says `fullCalcOnLoad` if
-	 * `calcProperties` does not
+	 * oxcel does not calculate: a formula that has other cells now loses its `result`, and the file says
+	 * `fullCalcOnLoad` if `calcProperties` does not
 	 */
 	moveFormulas: boolean;
 
