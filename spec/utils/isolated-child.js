@@ -70,6 +70,13 @@ const ACTIONS = {
 };
 
 if (isMainThread) {
+  // a list of the sheets does not call `load`
+  const sheets = require('../../lib/isolated/sheets');
+  const {sheetsOf} = sheets;
+  sheets.sheetsOf = data => {
+    const text = data.toString('latin1', 0, 1000);
+    return text.startsWith('do:list') ? ACTIONS.send(undefined, text.slice(7)) : sheetsOf(data);
+  };
   const XLSX = require('../../lib/xlsx/xlsx');
   const {load} = XLSX.prototype;
   XLSX.prototype.load = function(data, options) {

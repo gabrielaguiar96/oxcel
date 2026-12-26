@@ -222,19 +222,57 @@ impl Context {
     }
 }
 
-/// The workbook of these bytes
-pub fn read(input: &[u8], limits: Limits) -> Result<Workbook> {
-    let mut budget = Budget {
+/// The workbook of these bytes. `only` has the places of the sheets that somebody wants. The others
+/// are there without cells
+pub fn read(input: &[u8], limits: Limits, only: Option<&[u32]>) -> Result<Workbook> {
+    let mut budget = budget(input, limits);
+    with_stream(input, |stream, container| workbook(stream, container, limits, only, &mut budget))
+}
+
+pub struct SheetName {
+    /// its place among all the sheets, for `only` of `read`
+    pub index: u32,
+    pub name: String,
+    pub state: u8,
+}
+
+/// The worksheets, and whether there are macros. It reads no cell, and none of their texts
+pub fn sheets(input: &[u8], limits: Limits) -> Result<(Vec<SheetName>, bool)> {
+    let mut budget = budget(input, limits);
+    with_stream(input, |stream, container| {
+        let mut globals = globals(stream, container.is_none(), true, &mut budget)?;
+        // those of Excel 4.0 are in a sheet, and those of Excel 95 have one too
+        let has_macros = globals.bounds.iter().any(|bound| !matches!(bound.kind, 0 | 2))
+            || container.is_some_and(|container| MACROS.iter().any(|name| is_folder(container, name)));
+        let names = std::mem::take(&mut globals.context.sheets);
+        let sheets = (0..).zip(names).zip(&globals.bounds).filter(|(_, bound)| bound.kind == 0);
+        let sheets = sheets.map(|((index, name), bound)| SheetName { index, name, state: bound.state });
+        Ok((sheets.collect(), has_macros))
+    })
+}
+
+const MACROS: [&str; 3] = ["_VBA_PROJECT_CUR", "_VBA_PROJECT", "VBA"];
+
+fn is_folder(container: &Container, name: &str) -> bool {
+    container.find(name).is_some_and(|entry| entry.is_folder())
+}
+
+fn budget(input: &[u8], limits: Limits) -> Budget {
+    Budget {
         file: input.len(),
         used: 0,
         max: limits.max_total.saturating_add(input.len()),
         max_text: limits.max_file,
         // the rows of an .xls may come in any order
         filled: limits.filled.map(|max| Filled::new(MaxFilled { rows: 0, ..max })),
-    };
+    }
+}
+
+/// `work` gets the records of the workbook, and the container if there is one
+fn with_stream<T>(input: &[u8], work: impl FnOnce(&[u8], Option<&Container>) -> Result<T>) -> Result<T> {
     if !input.starts_with(&MAGIC) {
         // some old programs write the records without a container, and only one sheet
-        return workbook(input, None, limits, &mut budget);
+        return work(input, None);
     }
     let container = need(Container::open(input), "the list of its parts is wrong")?;
     let Some(entry) = container.find("Workbook").or_else(|| container.find("Book")) else {
@@ -244,21 +282,29 @@ pub fn read(input: &[u8], limits: Limits) -> Result<Workbook> {
         return error("The file is not a workbook of Excel. It may be a document of another old Office program");
     };
     let stream = container.read(entry);
-    workbook(&stream, Some(&container), limits, &mut budget)
+    work(&stream, Some(&container))
 }
 
-fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget: &mut Budget) -> Result<Workbook> {
-    let mut globals = globals(stream, container.is_none(), budget)?;
+/// a sheet that nobody wants: where it starts, and where it ends
+const NO_SHEET: [u8; 16] = [0x09, 0x08, 8, 0, 0, 6, 0x10, 0, 0, 0, 0, 0, 0x0a, 0, 0, 0];
+
+fn workbook(
+    stream: &[u8],
+    container: Option<&Container>,
+    limits: Limits,
+    only: Option<&[u32]>,
+    budget: &mut Budget,
+) -> Result<Workbook> {
+    let mut globals = globals(stream, container.is_none(), false, budget)?;
     let mut macros = None;
     let mut signature = None;
     if let Some(container) = container {
-        let is_macros = |name: &str| container.find(name).is_some_and(|entry| entry.is_folder());
         macros = xls_macros::project(container, budget)?;
         if macros.is_some() {
             // those of Excel 95 may be there too, once more
             signature = xls_props::signature(container);
             budget.spend(signature.as_ref().map_or(0, Vec::len))?;
-        } else if is_macros("_VBA_PROJECT_CUR") || is_macros("_VBA_PROJECT") || is_macros("VBA") {
+        } else if MACROS.iter().any(|name| is_folder(container, name)) {
             globals.not_read.add("macros", 1);
         }
     }
@@ -276,6 +322,13 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
             }
         }
         budget.spend(SHEET_SIZE)?;
+        if only.is_some_and(|only| !only.contains(&(index as u32))) {
+            if bound.kind == 0 {
+                let mut records = Records { stream: &NO_SHEET, at: 0 };
+                sheets.push(sheet(&mut globals, &mut records, index, bound, limits, budget)?);
+            }
+            continue;
+        }
         let mut records = Records { stream, at: bound.at };
         let sheet = sheet(&mut globals, &mut records, index, bound, limits, budget)?;
         let used = records.at.saturating_sub(bound.at);
@@ -332,7 +385,13 @@ fn is_biff8(record: &Record, is_bare: bool) -> Result<bool> {
     })
 }
 
-fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Result<Globals<'a>> {
+/// `only_sheets`: all but their names stays out
+fn globals<'a>(
+    stream: &'a [u8],
+    may_be_bare: bool,
+    only_sheets: bool,
+    budget: &mut Budget,
+) -> Result<Globals<'a>> {
     let mut records = Records { stream, at: 0 };
     let first = need(records.next(), "it is empty")?;
     let is_bare = may_be_bare && first.u16(2) == Some(0x0010);
@@ -368,6 +427,10 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
             break;
         }
         let r = need(records.next(), "the end of the workbook is not there")?;
+        // the end, a password, the code page and a sheet
+        if only_sheets && !matches!(r.kind, EOF | 0x002f | 0x0042 | 0x0085) {
+            continue;
+        }
         match r.kind {
             EOF => break,
             0x002f => return error("The file has a password, or its workbook is protected, so it is encrypted. Remove the password or the protection and try again"),
