@@ -355,13 +355,19 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
  formulas of tables, links like `#Old!A1`, charts, and what is kept from a file.
 
 * Without `workbook.moveFormulas` only the file changes. `cell.formula` still says `Old!A1`, also if you write again.
-* A name changes only if no sheet has it when you write the file. So formulas that you write yourself stay, and if you
-  add another sheet `Old`, the formulas are about that one.
-* So a name that goes from one sheet to another is about the new one. After `Feb` is `Mar` and `Jan` is `Feb`, a formula
-  with `Feb!A1` stays as it is, because `Feb` is there. The same goes for two sheets that change their names with each
-  other. Use `workbook.moveFormulas` for this. The charts go with their sheets.
+* A formula is read as in the last moment in which there was a sheet for each name in it. If all the names are there when
+  you write the file, that is now, and the formula stays. So formulas that you write yourself stay, and if you add
+  another sheet `Old`, the formulas are about that one.
+* If one of the names is gone, the formula is older, and all its names go with the sheets of that time. After `Feb` is
+  `Mar` and `Jan` is `Feb`, `Jan!A1+Feb!A1` is `Feb!A1+Mar!A1` in the file.
+* A formula with only `Feb!A1` stays as it is then, because `Feb` is there, and it is about another sheet than before. The
+  same goes for two sheets that change their names with each other. oxcel cannot know if you want that, so
+  `workbook.warnings` has an item with the feature `formulas` and the number of these formulas and links like `#Feb!A1`. With
+  `workbook.moveFormulas` they follow their sheets. The charts always do.
+* If the sheet with the old name was removed, there is no warning: the new sheet is in its place. Only if a formula knows
+  both of them, the one that is gone is `#REF!`.
 * With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
-  name can go from one sheet to another too. The links change only in the file, by the rule above.
+  name can go from one sheet to another too. The links change only in the file, by the rule above, with the same warning.
 * In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
   rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
 
@@ -1689,7 +1695,7 @@ font.size = 20; // Cell A3 now has font size 20!
 | scheme        | Font scheme. | 'minor', 'major', 'none' |
 | charset       | Font charset. An integer value. | 1, 2, etc. |
 | size          | Font size. An integer value. | 9, 10, 12, 16, etc. |
-| color         | Colour description, an object containing an ARGB value. | { argb: 'FFFF0000'} |
+| color         | Colour description, an object containing an ARGB value, the number of a colour of the theme (`theme`) or of the palette (`indexed`), or `auto: true` for the automatic colour. `tint` makes it lighter (up to 1) or darker (down to -1). | { argb: 'FFFF0000'} |
 | bold          | Font **weight** | true, false |
 | italic        | Font *slope* | true, false |
 | underline     | Font <u>underline</u> style | true, false, 'none', 'single', 'double', 'singleAccounting', 'doubleAccounting' |
@@ -2608,7 +2614,7 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes, text boxes, WordArt and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as pivot tables: `{feature, worksheet, count, message}`. It does not have everything yet: the README says what is lost without a warning. Its charts, shapes, text boxes, WordArt and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
 oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read. With `ignoreNodes`, what is in those nodes is not kept.
 
@@ -2766,7 +2772,9 @@ try {
 }
 ```
 
-`await listSheets(filename)` gives `{sheets: [{id, name, state}], hasMacros}` without reading the cells, and `readRows(filename, {sheets: ['Data', 2]})` reads only some of them, by name or by place.
+`await listSheets(filename)` gives `{sheets: [{id, name, state, type}], hasMacros}` without reading the cells, and `readRows(filename, {sheets: ['Data', 2]})` reads only some of them, by name or by place. A chart sheet has the type `chartsheet` and no rows.
+
+For a CSV, `readRows` finds a delimiter that is a semicolon or a tab, and the encoding of a file that starts with a mark for it. Each block says which ones: `csv: {delimiter, encoding}`.
 
 Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
 
@@ -2880,7 +2888,7 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to. |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to. |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`. |
-| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. |
+| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. The styles of conditional formats are always written. |
 | defaultFont      | The font of the cells that have no font of their own. It can also be set later as `workbook.defaultFont`, before the first row is committed. Default is Calibri 11. |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 

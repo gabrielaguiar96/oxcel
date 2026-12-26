@@ -1,5 +1,6 @@
 // The old .xls. Only the Rust engine reads it, and the others must say so
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const JSZip = require('jszip');
 const X = require('./xls-file');
@@ -154,7 +155,7 @@ describe('the .xls of Excel 97 to 2003', () => {
 
   describe('which files are an .xls', () => {
     it('an .xlsx with the name .xls is still an .xlsx', async () => {
-      const file = path.join(process.env.TMPDIR || '/tmp', `oxcel-${process.pid}.xls`);
+      const file = path.join(os.tmpdir(), `oxcel-${process.pid}.xls`);
       const workbook = new ExcelJS.Workbook();
       workbook.addWorksheet('new').getCell('A1').value = 'not old';
       await workbook.xlsx.writeFile(file);
