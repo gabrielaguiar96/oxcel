@@ -284,6 +284,24 @@ describe('sheets, rows and columns that change', function() {
     expect(sheetText(await write(wb), 'Data')).to.include('<cellWatch r="C502"/>');
   });
 
+  it('leave what a sheet consolidates of another workbook as it is', async () => {
+    const refs = [
+      '<dataRef ref="A5:B9" sheet="Other" r:id="rId7"/>',
+      '<dataRef ref="A5:B9" sheet="Data" r:id="rId7"/>',
+      '<dataRef name="Sales" r:id="rId7"/>',
+      '<dataRef ref="A5:B9" sheet="Data"/>',
+    ];
+    const after = `<dataConsolidate><dataRefs count="4">${refs.join('')}</dataRefs></dataConsolidate>`;
+    const link = ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath', 'other.xlsx', 'External'];
+    const wb = await load(await build({sheets: [{name: 'Data', after, rels: {rId7: link}}]}));
+    const [sheet] = wb.worksheets;
+    sheet.spliceRows(1, 0, []);
+    sheet.name = 'New';
+    const file = await write(wb);
+    const own = '<dataRef ref="A6:B10" sheet="New"/>';
+    expect(sheetText(file, 'New')).to.include([...refs.slice(0, 3), own].join(''));
+  });
+
   it('do not change the file that the model came from', async () => {
     const wb = await loadAll();
     const other = new ExcelJS.Workbook();
