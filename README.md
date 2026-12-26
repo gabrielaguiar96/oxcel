@@ -294,7 +294,7 @@ All are environment variables, and all are optional.
 - `addChart`, `getCharts` and `removeChart` of a worksheet, and `addChartsheet`, `chartsheets` and `removeChartsheet` of a workbook, make [charts](#charts). ExcelJS has none. The model of a worksheet has a list `charts`, and that of a workbook a list `chartsheets`, only if there is one.
 - The charts of a file, pivot tables, slicers, controls, sparklines, macros and all else that oxcel has no API for are still there after you read a file and write it. ExcelJS loses them, so a file of oxcel has more parts. See [Charts and macros of a file](#charts-and-macros-of-a-file).
 - `writeFile` with a name that ends with `.xlsm`, `.xltm` or `.xlam` writes a file of that type. The one of ExcelJS does not open in Excel.
-- A drawing with other prefixes than those of Excel (openpyxl writes such files) is an error in ExcelJS. oxcel reads the file and keeps the drawing. Its pictures are not in `getImages()`.
+- A drawing with other prefixes than those of Excel (openpyxl writes such files) is an error in ExcelJS. oxcel reads it, and its pictures are in `getImages()`.
 - `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.
 - When it reads a stream (`WorkbookReader`), ExcelJS breaks some characters like `é` in a large file, can lose the shared strings, and waits for ever if the input closes too early. oxcel gives the right text and an error.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.

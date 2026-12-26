@@ -467,6 +467,38 @@ describe('the last things that a file lost', () => {
       });
     });
 
+    const PREFIXES = {
+      'no prefix, as openpyxl writes them': xml =>
+        xml
+          .replace(/ xmlns:a="[^"]*"/, '')
+          .replace(/<a:(\w+)/g, '<a:$1 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"')
+          .replace('xmlns:xdr=', 'xmlns=')
+          .replace(/(<\/?)xdr:/g, '$1'),
+      'other prefixes': xml =>
+        xml.replace('xmlns:xdr=', 'xmlns:d=').replace('xmlns:a=', 'xmlns:q=').replace(/(<\/?)xdr:/g, '$1d:').replace(/(<\/?)a:/g, '$1q:'),
+    };
+    Object.keys(PREFIXES).forEach(kind => {
+      it(`gives the pictures of a drawing with ${kind}, and keeps its chart`, async () => {
+        const xml = PREFIXES[kind](x.drawing(x.anchor([1, 1], x.picture(2, 'rId1')) + x.anchor([9, 1], x.chartFrame(3, 'rId2'))));
+        expect(xml).not.to.include('xdr:');
+        const parts = {
+          'xl/drawings/drawing1.xml': [xml, types.drawing],
+          'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['image', '../media/image1.png'], rId2: ['chart', '../charts/chart1.xml']}),
+          'xl/media/image1.png': PNG,
+          'xl/charts/chart1.xml': [x.chart(), types.chart],
+        };
+        const wb = await load(await file('<drawing r:id="rId1"/>', {parts, sheetRels: {rId1: ['drawing', '../drawings/drawing1.xml']}}));
+        const [picture, ...others] = wb.getWorksheet('S').getImages();
+        expect(others).to.deep.equal([]);
+        expect(picture.range.tl.nativeCol).to.equal(1);
+        expect(wb.getImage(picture.imageId).buffer.equals(PNG)).to.equal(true);
+        const result = await write(wb);
+        const name = result.drawingOf('S');
+        expect(result.follow(name, 'chart')).to.have.length(1);
+        expect(result.follow(name, 'image')).to.have.length(1);
+      });
+    });
+
     it('reads a note whose elements declare their own prefix', async () => {
       const buffer = await file('<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>', {
         sheetRels: {rId1: [`${REL}/comments`, '../comments1.xml']},
