@@ -384,6 +384,8 @@ impl Packer {
     /// drops what is too far back for a match
     fn forget(&mut self) {
         let n = self.xml.len() - KEEP;
+        // rich texts are not in the places that `strings` gets, and there may be nothing else
+        self.search(self.base + n, 4);
         self.crc.update(&self.xml[..n]);
         self.xml.drain(..n);
         self.base += n;
