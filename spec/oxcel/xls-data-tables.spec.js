@@ -7,7 +7,7 @@ const X = require('./xls-file');
 
 const ExcelJS = verquire('exceljs');
 const {engine} = verquire('engine');
-const {u8, u16, cat, record, number, formula} = X;
+const {u8, u16, u32, cat, record, number, formula} = X;
 
 const read = name => fs.readFileSync(path.join(__dirname, 'data/xls', name));
 const load = async (bytes, options) => {
@@ -45,14 +45,10 @@ const CELLS = [number(0, 0, 7), result(1, 2, 11), result(2, 1, 12), result(2, 2,
       const [mine, theirs] = [now.sheet, before.sheet].map(sheet => sheet.getCell(address).value);
       expect(mine.shareType).to.equal('dataTable');
       expect(mine.ref).to.equal(theirs.ref);
-      // LibreOffice writes another cell as the second input. The records of the next test have it
-      const {r2, ...rest} = mine.dataTable;
-      const {r2: second, ...expected} = theirs.dataTable;
-      expect(rest).to.deep.equal({...expected, ca: '1'});
-      expect(r2 === undefined).to.equal(second === undefined);
+      expect(mine.dataTable).to.deep.equal({...theirs.dataTable, ca: '1'});
       expect(now.saved.getCell(address).value).to.deep.equal(mine);
     });
-    expect(now.sheet.getCell('B4').value).to.deep.equal({formula: 'A1*A2', result: 6});
+    expect(now.sheet.getCell('B4').value).to.deep.equal({formula: 'C2*D3', result: 6});
   });
 
   it('each kind, with its results', async () => {
@@ -72,6 +68,26 @@ const CELLS = [number(0, 0, 7), result(1, 2, 11), result(2, 1, 12), result(2, 2,
         expect(['A1', 'C2', 'B3', 'C3'].map(address => one.getCell(address).value)).to.deep.equal([7, 11, 12, 13]);
       });
       expect(tablesOf(xml)).to.have.length(1);
+    }
+  });
+
+  it('as LibreOffice writes them, with the rows in four bytes', async () => {
+    const wide = (flags, ...data) => record(0x236, u16(1, 2), u8(1, 2), u16(flags), ...data);
+    const NOTHING = u32(0);
+    const kinds = [
+      [[0, u32(4), u16(1), NOTHING], {r1: 'B5'}],
+      [[ROW, u32(4), u16(1), NOTHING], {dtr: '1', r1: 'B5'}],
+      [[BOTH, u32(4), u16(1), u32(6), u16(3)], {dt2D: '1', dtr: '1', r1: 'B5', r2: 'D7'}],
+      [[0, u32(65536), u16(1), NOTHING]],
+      [[BOTH, u32(4), u16(1), u32(65536), u16(3)]],
+      // neither of the two
+      [[0, u32(4), u16(1), u32(6), u16(3)]],
+      [[BOTH, u32(4), u16(1), NOTHING]],
+    ];
+    for (const [data, dataTable] of kinds) {
+      const {sheet, warnings} = await open(X.file([result(1, 1, 10), wide(...data), ...CELLS]));
+      expect(warnings).to.deep.equal(dataTable ? [] : [['dataTables', 1]]);
+      expect(sheet.getCell('B2').value).to.deep.equal(dataTable ? {shareType: 'dataTable', ref: 'B2:C3', result: 10, dataTable} : 10);
     }
   });
 

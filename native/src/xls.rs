@@ -1609,9 +1609,22 @@ struct DataTable {
 fn data_table(r: &Record) -> Option<((u16, u16), DataTable)> {
     let (first, last) = ((r.u16(0)?, u16::from(r.u8(4)?)), (r.u16(2)?, u16::from(r.u8(5)?)));
     let flags = r.u16(6)?;
+    let has_two = flags & 8 != 0;
+    // LibreOffice writes the rows with four bytes, and what is not there as other four
+    let is_wide = match (r.data.len(), has_two) {
+        (16, _) => false,
+        (18, false) | (20, true) => true,
+        _ => return None,
+    };
     let mut text = flags.to_string();
-    for (at, gone, is_there) in [(8, 16, true), (12, 32, flags & 8 != 0)] {
-        let cell = (r.u16(at)?, r.u16(at + 2)?);
+    for (i, gone, is_there) in [(0, 16, true), (1, 32, has_two)] {
+        let cell = if !is_there {
+            (0, 0)
+        } else if is_wide {
+            (u16::try_from(r.u32(8 + i * 6)?).ok()?, r.u16(12 + i * 6)?)
+        } else {
+            (r.u16(8 + i * 4)?, r.u16(10 + i * 4)?)
+        };
         // one that the user took away has no place
         if !is_there || flags & gone != 0 {
             text.push_str(",null");
