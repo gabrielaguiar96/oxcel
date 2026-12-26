@@ -315,6 +315,19 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(warningsOf(workbook)).to.deep.equal([]);
     });
 
+    it('a gradient, with a warning if an .xlsx does not have its kind', async () => {
+      const columns = kind => {
+        const gradient = record(0x1066, X.art(0xf00b, 3, 3, u16(0x180), u32(kind), u16(0x181), u32(0xff), u16(0x183), u32(0xff00)), X.art(0xf122, 0, 3));
+        const looks = [record(0x1007, u32(0), u16(0, 0, 1, 0)), record(0x100a, u32(0, 0), u16(1, 0, 8, 9)), gradient];
+        return readChart({groups: [BAR], list: [C.series(0, {looks})]});
+      };
+      for (const [kind, isSame] of [[5, true], [6, false], [7, true], [8, false]]) {
+        const {root, workbook} = await columns(kind);
+        expect(all(root, 'a:gradFill')).to.have.length(kind < 8 ? 1 : 0);
+        expect(warningsOf(workbook)).to.deep.equal(isSame ? [] : [['chartLooks', 'Sheet1', 1]]);
+      }
+    });
+
     it('prices with a line from the highest to the lowest', async () => {
       const none = record(0x1007, u32(0), u16(5, 0xffff, 0, 0x4d));
       const range = [record(0x101c, u16(1)), record(0x1007, u32(0xff), u16(0, 0, 0, 10))];
@@ -494,7 +507,8 @@ const summaryOf = ({sheet, place, xml}) => {
       const caches = [record(0x1065, u16(1)), ...[1, 1, 1].map((value_, i) => X.number(i, 0, value_))];
       const pie = await readChart({groups: [C.group(0x1019, u16(0, 0, 0))], axes: [], more: [C.text(4, null, {...LABEL, place: [90, 0]})], after: caches, size: [300, 300]});
       expect(layoutOf(pie.root)).to.deep.equal(['-0.44', '-0.44']);
-      expect(warningsOf(pie.workbook)).to.deep.equal([]);
+      // it depends on where Excel puts the others
+      expect(warningsOf(pie.workbook)).to.deep.equal([['chartLooks', 'Sheet1', 1]]);
     });
 
     it('are read, with a warning for what is not', async () => {

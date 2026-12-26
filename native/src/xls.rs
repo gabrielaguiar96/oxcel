@@ -308,6 +308,9 @@ fn workbook(
     let mut macros = None;
     let mut signature = None;
     if let Some(container) = container {
+        if ["User Names", "Revision Log"].iter().any(|name| container.find(name).is_some()) {
+            globals.not_read.add("sharedWorkbook", 1);
+        }
         macros = xls_macros::project(container, budget)?;
         if macros.is_some() {
             // those of Excel 95 may be there too, once more
@@ -525,6 +528,16 @@ fn globals<'a>(
                     _ => "revisionsPassword",
                 };
                 list(&mut g.meta, name, words(&r, 1));
+            }
+            0x0060 => g.not_read.add("template", 1),
+            0x080b => g.not_read.add("webOptions", 1),
+            // what another program shows if the workbook is in one of its documents
+            0x00de => {
+                if let (Some(top), Some(bottom), Some(left), Some(right)) = (r.u16(2), r.u16(4), r.u8(6), r.u8(7)) {
+                    if top <= bottom && left <= right {
+                        list(&mut g.meta, "visible", [top, bottom, left.into(), right.into()]);
+                    }
+                }
             }
             0x01ba => {
                 g.meta.push_str(",\"codeName\":");
@@ -1322,6 +1335,7 @@ fn sheet<'a>(
             }
             0x087b => rules.more(&r, budget)?,
             0x00b0 => not_read.add("pivotTables", 1),
+            0x0801 => not_read.add("webOptions", 1),
             0x0872 | 0x0878 => not_read.add("tables", 1),
             0x00ae => list(&mut meta, "scenario", words(&r, 3).skip(1)),
             0x00af => {
