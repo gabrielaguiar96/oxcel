@@ -987,6 +987,33 @@ row.splice(4, 1, 'new value 1', 'new value 2');
 | count    | Number of rows/cells to remove |  |
 | ...inserts            | New row/cell values to insert |  |
 
+### What follows the rows and columns
+
+`spliceRows`, `insertRow`, `insertRows`, `duplicateRow` and `spliceColumns` take with them all that is about the
+ cells of the sheet: merges, notes, heights, page breaks, names, data validations, conditional formats, the auto
+ filter, and the print area and titles. A range gets bigger with what is new in the middle of it, smaller with what
+ goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
+ replaced: they have other values, and keep their names and rules.
+
+The formulas of the cells stay as they are, as in ExcelJS. To move them as Excel does:
+
+```javascript
+workbook.moveFormulas = true;
+
+worksheet.getCell('C1').value = {formula: 'SUM(A1:A9)+$B$5'};
+worksheet.insertRow(3, ['new']);
+worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
+```
+
+* The formulas of all the sheets change, those of names like `OFFSET(Sheet1!$A$5,1,0)` too. A reference to a cell
+  that is gone is `#REF!`.
+* The values of the new rows are written as you give them: their formulas are about the sheet after the change.
+* The copies of `duplicateRow` are about their own row, as if they were copied in Excel.
+* A formula that looked at a cell that is gone has no `result` until Excel calculates it.
+* oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
+
+`row.splice` moves the cells of one row only, and nothing else follows them.
+
 ## Duplicate a Row[⬆](#contents)<!-- Link generated with jump2header -->
 
 ```javascript
@@ -1369,7 +1396,7 @@ On commit:
   like the one above it. A value that is `undefined` in a new row gets the
   `calculatedColumnFormula` of its column.
 * The formulas in the table that look at cells of the table follow them.
-  Formulas in other places do not change, as with `worksheet.spliceRows`.
+  Formulas in other places do not change.
 * A new name for the table or a column goes to the header and the totals, but
   not to the other formulas that use it, like `Sales[[#This Row],[Amount]]`.
 * If the table grows over cells that are not empty, there is an error and
@@ -2991,8 +3018,7 @@ Merged cells move with their rows and columns, as in Excel. A merge gets smaller
 
 `row.splice()` moves the cells of one row only, so a merge of more rows that these cells are in is undone.
 
-Heights, hidden rows, notes, page breaks and the names of cells move too. These stay where they are: data
- validations, tables, images, conditional formatting, the auto filter, the print area, and the addresses in formulas.
+What else moves is in <a href="#splice">Splice</a>. Tables and images stay where they are.
 
 # Release History[⬆](#contents)<!-- Link generated with jump2header -->
 
