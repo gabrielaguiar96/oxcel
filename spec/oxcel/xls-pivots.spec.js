@@ -6,6 +6,7 @@ const path = require('path');
 const JSZip = require('jszip');
 const {SaxesParser} = require('saxes');
 const X = require('./xls-file');
+const C = require('./chart-records');
 
 const ExcelJS = verquire('exceljs');
 const {engine} = verquire('engine');
@@ -1139,6 +1140,71 @@ const one = async (book, change) => {
       expect(childrenOf(cache, 'cacheFields')[3]).to.deep.include({
         attributes: {name: 'Total', numFmtId: '0', formula: '\'Unit\'\'s price\'*Paid-#NAME?', databaseField: '0'},
         children: [],
+      });
+    });
+
+    describe('a chart that shows it', () => {
+      const BAR = C.group(0x1017, u16(0, 150, 0));
+      const CELLS = {name: 'It\'s 1', records: cells};
+      const chartOf = ({name = 'Pivot', place = [4, 8, 4, 6], bits = 0}) => [
+        record(0x858, u16(0x858, 0, 0), u8(name.length, 0), Buffer.from(name)),
+        bits === undefined ? Buffer.alloc(0) : record(0x859, u16(0x859, 0, bits, 0, 0, 0)),
+        place ? record(0x1048, u16(...place)) : Buffer.alloc(0),
+        ...C.chart({groups: [BAR]}),
+      ];
+      const read_ = async (options, {change, others = [], views = [view(VIEW)]} = {}) => {
+        const book = X.container({
+          Workbook: X.stream({
+            globals: [X.font('Arial'), X.xf()],
+            after: [...C.LINKS, sourceOf({place: own(CELLS.name, 0, 3, 0, 2)})],
+            sheets: [
+              {...CELLS, records: [...cells, X.drawing([C.shape(chartOf(options))]), ...views]},
+              ...others,
+              {name: 'Alone', kind: 2, bof: 0x20, records: chartOf(options)},
+            ],
+          }),
+          _SX_DB_CUR: {'0001': cacheOf({fields: FIELDS, rows: ROWS})},
+        });
+        const workbook = await load(book);
+        if (change) change(workbook);
+        const parts = await partsOf(await workbook.xlsx.writeBuffer());
+        const charts = Object.keys(parts).filter(one_ => /charts\/chart\d+\.xml$/.test(one_)).map(one_ => parts[one_].replace(/&apos;/g, '\''));
+        const sourcesOf = xml => (/<c:pivotSource>.*<.c:pivotSource>/.exec(xml) || [])[0];
+        return {charts, sources: charts.map(sourcesOf), warnings: workbook.warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])};
+      };
+      const sourceAt = place => `<c:pivotSource><c:name>${place}</c:name><c:fmtId val="0"/></c:pivotSource>`;
+
+      it('stays with it', async () => {
+        const {charts, sources, warnings} = await read_({});
+        expect(warnings).to.deep.equal([]);
+        const wanted = sourceAt('\'[Book1.xlsx]It\'\'s 1\'!Pivot');
+        expect(sources).to.deep.equal([wanted, wanted]);
+        charts.forEach(xml => {
+          expect(xml).to.contain(`${wanted}<c:chart>`);
+          expect(xml).to.contain('<c14:dropZonesVisible val="1"/></c14:pivotOptions></c:ext></c:extLst></c:chartSpace>');
+        });
+        const hidden = await read_({bits: 1});
+        expect(hidden.sources).to.deep.equal(sources);
+        hidden.charts.forEach(xml => expect(xml).not.to.contain('c:extLst'));
+        const renamed = await read_({}, {change: workbook => (workbook.worksheets[0].name = 'New')});
+        expect(renamed.sources[0]).to.contain('New\'!Pivot</c:name>');
+      });
+
+      it('finds the one of two with the same name by its place', async () => {
+        const others = [{name: 'Other', records: [view({...VIEW, ref: [20, 24, 4, 6], start: [21, 21, 5]})]}];
+        const {sources, warnings} = await read_({place: [20, 24, 4, 6]}, {others});
+        expect(warnings).to.deep.equal([]);
+        expect(sources).to.deep.equal([sourceAt('[Book1.xlsx]Other!Pivot'), sourceAt('[Book1.xlsx]Other!Pivot')]);
+        const unknown = await read_({}, {others: [{...others[0], records: [view(VIEW)]}]});
+        expect(unknown.sources).to.deep.equal([undefined, undefined]);
+        expect(unknown.warnings).to.deep.equal([['chartParts', 'It\'s 1', 1], ['chartParts', 'Alone', 1]]);
+      });
+
+      it('is a chart of its cells if it is not known', async () => {
+        const {charts, sources, warnings} = await read_({name: 'Nobody'});
+        expect(sources).to.deep.equal([undefined, undefined]);
+        charts.forEach(xml => expect(xml).to.contain('<c:barChart>'));
+        expect(warnings).to.deep.equal([['chartParts', 'It\'s 1', 1], ['chartParts', 'Alone', 1]]);
       });
     });
 
