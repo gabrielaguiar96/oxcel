@@ -165,6 +165,39 @@ describe('a part of a style that cells share', () => {
     }
   });
 
+  // `cell.font` makes a copy, and `cell.style.font` does not
+  it('is not copied by what moves, copies and writes the cells', async () => {
+    const wb = await load(await file());
+    const [ws] = wb.worksheets;
+    const prototype = Object.getPrototypeOf(ws.getCell('A1'));
+    const getters = Object.keys(STYLE).map(key => [key, Object.getOwnPropertyDescriptor(prototype, key)]);
+    const asked = [];
+    let step;
+    const steps = {
+      duplicateRow: () => ws.duplicateRow(1, 2, true),
+      insertRow: () => ws.insertRow(2, [1, 2], 'i'),
+      spliceRows: () => ws.spliceRows(3, 1, [1, 2, 3]),
+      spliceColumns: () => ws.spliceColumns(2, 1, [1], [2]),
+      mergeCells: () => ws.mergeCells('A1:B2'),
+      unMergeCells: () => ws.unMergeCells('A1'),
+      csv: () => wb.csv.writeBuffer(),
+      model: () => { new ExcelJS.Workbook().model = wb.model; },
+      write: () => wb.xlsx.writeBuffer(),
+    };
+    try {
+      getters.forEach(([key, own]) =>
+        Object.defineProperty(prototype, key, {...own, get() { asked.push(`${step}: ${key}`); return own.get.call(this); }})
+      );
+      for (step of Object.keys(steps)) await steps[step]();
+      expect(asked).to.deep.equal([]);
+      step = 'here';
+      expect(ws.getCell('A1').font).to.deep.equal(FONT);
+      expect(asked).to.deep.equal(['here: font']);
+    } finally {
+      getters.forEach(([key, own]) => Object.defineProperty(prototype, key, own));
+    }
+  });
+
   it('does not change the file when it is only read', async () => {
     const buffer = await file();
     const [wb, other] = [await load(buffer), await load(buffer)];

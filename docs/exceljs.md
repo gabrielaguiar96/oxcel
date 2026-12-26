@@ -1633,7 +1633,26 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
  So does a change inside a part (`cell.font.bold = true`, `cell.border.top.style = 'thick'`). For a column it also changes the cells of the column that had the same font, fill...
  A change in the style object itself (`cell.style.font.bold = true`, `cell.style.fill = {...}`) changes all the cells that share it. With `workbook.ownStyles = true` before the file is read, each cell gets a style object of its own when you ask for it.
- `cell.font` of a file is a copy for that cell. To only read the fonts of very many cells, `cell.style.font` gives the shared one and makes no copy.
+ For this `cell.font`, `cell.fill`, `cell.border`, `cell.alignment` and `cell.protection` of a file are copies for that cell, made when you ask for them. To only read them in very many cells, use `cell.style`, which makes no copy:
+
+```javascript
+worksheet.eachRow(row => {
+  row.eachCell(cell => {
+    if (cell.style.font && cell.style.font.bold) count++; // to read
+  });
+});
+worksheet.getCell('A1').font.bold = true; // to change: only this cell
+```
+
+ What it costs to read them in the 500,000 cells of a file, measured on a Mac with Node.js 24:
+
+| | Time | Memory |
+| --- | --- | --- |
+| `cell.style.font` | 0.04 s | 52 MB |
+| `cell.font` | 0.09 s | 112 MB |
+| `cell.font`, `cell.fill`, `cell.border` and `cell.alignment` | 0.3 s | 250 MB |
+
+ The memory is that of the whole workbook after it. A file that is only read and written makes none of these copies.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
