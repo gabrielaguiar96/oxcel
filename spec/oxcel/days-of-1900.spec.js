@@ -1,6 +1,7 @@
 // For Excel the day 1 is 1900-01-01, and there is a day 60, 1900-02-29, that never was. A Date of
 // ExcelJS is one day less before that. A duration ([h]:mm) has the same numbers, and is no day.
 const {ExcelJS, SHEET, load, texts, fileOf, stream, streamOut} = require('./files');
+const {patch} = require('./edit-xml');
 
 const utc = text => new Date(`${text}Z`);
 const valueIn = (xml, address) => Number(new RegExp(`<c r="${address}"[^>]*>(?:<f>[^<]*</f>)?<v>([^<]*)`).exec(xml)[1]);
@@ -72,6 +73,14 @@ describe('the first days of 1900', () => {
       const xml = (await texts(buffer))[SHEET];
       expect(['A1', 'B1', 'C1', 'D1', 'E1'].map(address => valueIn(xml, address))).to.deep.equal([1, 59.25, 61, 2, 1]);
     }
+  });
+
+  it('are the same with the format of the row', async () => {
+    const xml = '<sheetData><row r="1" s="1" customFormat="1"><c r="B1"><v>1</v></c><c r="C1"><v>59</v></c></row></sheetData>';
+    const file = await fileOf(ws => { ws.getCell('A1').numFmt = 'yyyy-mm-dd'; });
+    const buffer = await patch(file, {[SHEET]: old => old.replace(/<sheetData>.*<\/sheetData>/, xml)});
+    const [[row]] = await stream(buffer);
+    expect([row.getCell(2).value, row.getCell(3).value]).to.deep.equal([utc('1900-01-01T00:00'), utc('1900-02-28T00:00')]);
   });
 
   it('are other days with date1904', async () => {
