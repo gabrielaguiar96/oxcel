@@ -1042,6 +1042,8 @@ Validation types can be one of the following:
 | list       | Define a discrete set of valid values. Excel will offer these in a dropdown for easy entry |
 | whole      | The value must be a whole number |
 | decimal    | The value must be a decimal number |
+| date       | The value must be a date. The formulae can be dates or formulas |
+| time       | The value must be a time. The formulae can be texts like `'08:30'`, the time of a date (UTC), parts of a day like `0.5`, or formulas |
 | textLength | The value may be text but the length is controlled |
 | custom     | A custom formula controls the valid values |
 
@@ -1067,12 +1069,23 @@ worksheet.getCell('A1').dataValidation = {
   formulae: ['"One,Two,Three,Four"']
 };
 
-// Specify list of valid values from a range.
+// Specify list of valid values from a range. Excel takes no more than 255 characters in a list like
+// the one above, and more is an error when you write the file. A range has no such limit.
 // Excel will provide a dropdown with these values.
 worksheet.getCell('A1').dataValidation = {
   type: 'list',
   allowBlank: true,
   formulae: ['$D$5:$F$5']
+};
+
+// The $ is needed when more than one cell has the rule. As in Excel, a range without it belongs to
+// the first cell of the rule and moves with the others: with 'D5:F5' for A1, A2 gets 'D6:F6'.
+
+// A list without the arrow. The name is the one of the file, and it says the opposite
+worksheet.getCell('A1').dataValidation = {
+  type: 'list',
+  showDropDown: true,
+  formulae: ['"One,Two"']
 };
 
 // Specify Cell must be a whole number that is not 5.
@@ -1115,6 +1128,15 @@ worksheet.getCell('A1').dataValidation = {
   showErrorMessage: true,
   allowBlank: true,
   formulae: [new Date(2016,0,1)]
+};
+
+// Specify Cell must have a time between 08:30 and 18:00
+worksheet.getCell('A1').dataValidation = {
+  type: 'time',
+  operator: 'between',
+  showErrorMessage: true,
+  allowBlank: true,
+  formulae: ['08:30', '18:00']
 };
 ```
 
@@ -1305,6 +1327,8 @@ column.
 | totalsRowLabel     | Label to describe the totals row (first column) | N | 'Total' |
 | totalsRowFunction  | Name of the totals function | N | 'none' |
 | totalsRowFormula   | Optional formula for custom functions | N |   |
+| calculatedColumnFormula | The formula that Excel puts in the new rows of the column. The rows of the model need their own values | N |   |
+| width              | The width of the column in the sheet, as in `worksheet.getColumn(n).width` | N |   |
 
 ### Totals Functions[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1351,6 +1375,29 @@ once complete.
 
 All index values in the table are zero based, so the first row number
 and first column number is 0.
+
+A table of a file that was read works in the same way. `table.rows` has the
+values of its cells, with changes to make, and `table.columns` its columns.
+On commit:
+
+* Cells keep their styles and notes, also when they move. A new row looks
+  like the one above it. A value that is `undefined` in a new row gets the
+  `calculatedColumnFormula` of its column.
+* The formulas in the table that look at cells of the table follow them.
+  Formulas in other places do not change, as with `worksheet.spliceRows`.
+* A new name for the table or a column goes to the header and the totals, but
+  not to the other formulas that use it, like `Sales[[#This Row],[Amount]]`.
+* If the table grows over cells that are not empty, there is an error and
+  nothing changes. Excel moves those cells down.
+
+```javascript
+await workbook.xlsx.readFile('sales.xlsx');
+const table = workbook.getWorksheet('Sales').getTable('Sales');
+
+table.rows[0][1] = 12;
+table.addRow([new Date('2019-08-10'), 10, 'End']);
+table.commit();
+```
 
 **Adding or Removing Headers and Totals**
 
@@ -1808,10 +1855,15 @@ worksheet.addConditionalFormatting({
 | cellIs       | Compares cell value with supplied formula using specified operator |
 | top10        | Applies formatting to cells with values in top (or bottom) ranges |
 | aboveAverage | Applies formatting to cells with values above (or below) average |
+| duplicateValues | Applies formatting to cells with a value that other cells of the range have too |
+| uniqueValues | Applies formatting to cells with a value that no other cell of the range has |
 | colorScale   | Applies a coloured background to cells based on where their values lie in the range |
 | iconSet      | Adds one of a range of icons to cells based on value |
 | containsText | Applies formatting based on whether cell a specific text |
 | timePeriod   | Applies formatting based on whether cell datetime value lies within a specified range |
+
+All the rules can have `stopIfTrue: true`: where the rule applies, the next ones do not.
+A rule without what it needs, like an expression without `formulae`, is not in the file.
 
 ### Expression[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1859,8 +1911,18 @@ worksheet.addConditionalFormatting({
 | ------------- | -------- | ------- | ----------- |
 | type          |          |         | 'aboveAverage' |
 | priority      | Y        | &lt;auto&gt;  | determines priority ordering of styles |
-| aboveAverage  | Y        | false   | if true, the rank field is a percentage, not an absolute |
+| aboveAverage  | Y        | true    | if false, the values below the average are included |
+| equalAverage  | Y        | false   | if true, values that are equal to the average are included too |
+| stdDev        | Y        |         | how many standard deviations above (or below) the average |
 | style         |          |         | style structure to apply if the comparison returns true |
+
+### Duplicate and Unique Values[⬆](#contents)<!-- Link generated with jump2header -->
+
+| Field    | Optional | Default | Description |
+| -------- | -------- | ------- | ----------- |
+| type     |          |         | 'duplicateValues' or 'uniqueValues' |
+| priority | Y        | &lt;auto&gt;  | determines priority ordering of styles |
+| style    |          |         | style structure to apply to the cells |
 
 ### Color Scale[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1891,8 +1953,8 @@ worksheet.addConditionalFormatting({
 | ---------- | -------- | ------- | ----------- |
 | type       |          |         | 'dataBar' |
 | priority   | Y        | &lt;auto&gt;  | determines priority ordering of styles |
-| minLength  |          | 0       | Specifies the length of the shortest data bar in this conditional formatting range |
-| maxLength  |          | 100     | Specifies the length of the longest data bar in this conditional formatting range |
+| minLength  |          | 0       | Specifies the length of the shortest data bar in this conditional formatting range. It is 10 for a bar of a file without a part for Excel 2010, and for a new one with nothing but `gradient: true` |
+| maxLength  |          | 100     | Specifies the length of the longest data bar in this conditional formatting range. It is 90 for the same bars |
 | showValue  |          | true    | Specifies whether the cells in the conditional formatting range display both the data bar and the numeric value or the data bar |
 | gradient   |          | true    | Specifies whether the data bar has a gradient fill |
 | border     |          | true    | Specifies whether the data bar has a border |
@@ -1900,7 +1962,8 @@ worksheet.addConditionalFormatting({
 | negativeBarBorderColorSameAsPositive  |          | true        | Specifies whether the data bar has a negative border color that is different from the positive border color |
 | axisPosition  |       | 'auto'             | Specifies the axis position for the data bar |
 | direction  |          | 'leftToRight'      | Specifies the direction of the data bar |
-| cfvo          |          |         | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range |
+| color      | Y        | the blue of Excel | The color of the bar. `borderColor`, `negativeFillColor`, `negativeBorderColor` and `axisColor` are the others |
+| cfvo          | Y        | 'min' and 'max' | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range |
 | style         |          |         | style structure to apply if the comparison returns true |
 
 ### Contains Text[⬆](#contents)<!-- Link generated with jump2header -->
@@ -1918,6 +1981,9 @@ worksheet.addConditionalFormatting({
 | Operator          | Description |
 | ----------------- | ----------- |
 | containsText      | Apply format if cell value contains the value specified in the 'text' field |
+| notContainsText   | Apply format if cell value does not contain it |
+| beginsWith        | Apply format if cell value starts with it |
+| endsWith          | Apply format if cell value ends with it |
 | containsBlanks    | Apply format if cell value contains blanks |
 | notContainsBlanks | Apply format if cell value does not contain blanks |
 | containsErrors    | Apply format if cell value contains errors |

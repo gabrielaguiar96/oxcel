@@ -157,6 +157,14 @@ All are environment variables, and all are optional.
 - In the clones of a shared formula, ExcelJS also changes what only looks like a cell: `'Q1 2024'!A1` becomes `'Q2 2024'!A2`, and so do texts and names of table columns. oxcel changes only the cells, and a cell out of the sheet is `#REF!`. It also moves whole columns and rows (`B:C` becomes `C:D`), which ExcelJS leaves as they are.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
+- A data validation for a large range, like a whole column, stays one range (`'A2:A1048576'` in `worksheet.dataValidations.model`) after 200,000 cells in a file. `cell.dataValidation` and `model['A500']` work as before. ExcelJS makes one entry for each cell, and can run out of memory with a file of 5 KB. A range that is not valid (`A2:8-3`) is ignored.
+- Data validations with a formula (`TODAY()`, `$B$1`) keep it. ExcelJS reads and writes `NaN`. Rules that look at another sheet are read too, where ExcelJS loses them.
+- A list of a data validation that is a text in the formula (`'"One,Two"'`) and has more than 255 characters is an error when you write the file, because Excel repairs such a file and takes the rules away. One that came from a file is written as it was. With ExcelJS there is no error.
+- A table of a file can be read (`table.rows`, `table.columns`) and changed (`addRow`, `removeRows`, `commit` and the others), as one made with `addTable`. In ExcelJS this is an error. See [Modifying Tables](docs/exceljs.md#modifying-tables).
+- A table of a file keeps its header, its filters, its calculated columns and the styles of its columns. ExcelJS loses them, and some of its files need a repair in Excel.
+- Names of tables and columns that Excel does not take are changed: `Sales 2020` is `Sales_2020` in the file, and the second column `a` is `a2`. `getTable` still takes the name that you gave. A table without rows has an empty one, as in Excel.
+- All the rules of conditional formatting that Excel makes are still there after you read a file and write it: duplicate and unique values, texts at the start or the end, and the ones that look at another sheet. ExcelJS loses some, makes an error for others, or writes a file that needs a repair. A rule that begins with a text is `type: 'containsText'` with `operator: 'beginsWith'`, as the other texts.
+- A data bar that has no part for Excel 2010 in the file, as in Excel 2007, gets none, and keeps its `minLength` and `maxLength` (10 and 90 if the file does not say). ExcelJS adds one with 0 and 100, so the bars get another length.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
