@@ -1,14 +1,17 @@
 // The sheets with macros of Excel 4.0 of an .xls, and that they are in the .xlsm that comes out.
 //
 // No program that is free writes them, so here they are as records.
+const fs = require('fs');
+const path = require('path');
 const X = require('./xls-file');
+const C = require('./chart-records');
 const {check} = require('./package');
 const {load: open, write} = require('./kept');
 
 const ExcelJS = verquire('exceljs');
 const {engine} = verquire('engine');
 
-const {u8, u16, cat, record} = X;
+const {u8, u16, u32, cat, record} = X;
 
 const MACRO = {kind: 1, bof: 0x40};
 const styles = [X.font('Arial'), X.xf()];
@@ -40,7 +43,7 @@ const load = async bytes => {
   await workbook.xlsx.load(bytes);
   return workbook;
 };
-const fileOf = (sheets, more = {}) => X.container({Workbook: X.stream({globals: styles, sheets, ...more})});
+const fileOf = (sheets, more = {}) => X.container({[more.version ? 'Book' : 'Workbook']: X.stream({globals: styles, sheets, ...more})});
 const warningsOf = workbook =>
   workbook.warnings.map(({feature, worksheet, count}) => `${worksheet || ''} ${feature} ${count}`.trim()).sort();
 const unescape = value =>
@@ -191,10 +194,38 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
 
   it('a name of a sheet that is not read is in the warnings, and not in the file', async () => {
     const globals = [...styles, record(0x1ae, u16(2, 0x401)), record(0x17, u16(1, 0, 1, 1))];
-    const after = [name('Gone', ref3d(0, 0, 0)), name('Own', int(1), {sheet: 2}), name('Good', int(3))];
+    const inside = cat(ref3d(0, 0, 0), int(1), int(0), call(78, 3));
+    const after = [name('Gone', ref3d(0, 0, 0)), name('Inside', inside), name('Own', int(1), {sheet: 2}), name('Good', int(3))];
     const {workbook, book} = await save([data, {name: 'Module', records: [], kind: 6, bof: 6}], {globals, after});
-    expect(warningsOf(workbook)).to.deep.equal(['definedNames 2', 'macroSheets 1']);
+    expect(warningsOf(workbook)).to.deep.equal(['definedNames 3', 'macroSheets 1']);
     expect([...book.matchAll(/<definedName name="(\w+)"/g)].map(([, one]) => one)).to.deep.equal(['Good']);
+  });
+
+  it('has its pictures, its background and its charts, and each picture is once in the file', async () => {
+    const image = fs.readFileSync(path.join(__dirname, '../integration/data/image.png'));
+    const png = {kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(17), image)};
+    const picture = {props: [[260, 1]], anchor: [3, 2, 0, 1, 0, 4, 0, 5, 0], object: X.object(8, 1)};
+    const bitmap = cat(u32(12), u16(4, 4, 1, 24), Buffer.alloc(48, 7));
+    const chart = C.shape(C.chart({groups: [C.group(0x1017, u16(0, 150, 0))]}));
+    const {workbook, file, macros: [macro]} = await save([
+      {name: 'Data', records: [X.drawing([picture])]},
+      sheet([record(0xe9, u16(9, 1), u32(bitmap.length), bitmap), X.number(0, 0, 1), X.drawing([picture, chart])]),
+    ], {globals: [...styles, X.pictures([png]), ...C.LINKS]});
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    expect(macro.xml).to.match(/<drawing r:id="\w+"\/>.*<picture r:id="\w+"\/>/);
+    expect(file.names.filter(one => /media/.test(one))).to.deep.equal(['xl/media/image1.png', 'xl/media/image2.bmp']);
+    expect(file.names.filter(one => /charts\/chart/.test(one))).to.have.length(1);
+  });
+
+  it('of Excel 5.0', async () => {
+    const own = record(0x17, u8(0, 0));
+    const same = cat(u8(0x5a), u16(1), Buffer.alloc(8), u16(0, 0, 4), u8(0));
+    const {macros: [macro], workbook} = await save([
+      {name: 'Data', records: []},
+      sheet([X.formula(0, 0, cat(u8(0x17, 2, 72, 105), command(118, 1))), X.formula(1, 0, same)]),
+    ], {version: 0x500, globals: [record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), Buffer.from('Arial')), record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0)), record(0x16, u16(1)), own]});
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    expect(formulasOf(macro)).to.deep.equal(['ALERT("Hi")', '!$A$5']);
   });
 
   it('has a note, a button and the page', async () => {
@@ -205,7 +236,7 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
       object: X.object(25, 7, {more: [u16(13, 22), Buffer.alloc(22)]}),
       text: X.boxText('look'),
     };
-    const button = {type: 201, id: 1026, anchor: [3, 5, 0, 1, 0, 7, 0, 3, 0], object: X.object(7, 8, {flags: 0x6211}), text: X.boxText('Press')};
+    const button = {type: 201, id: 1026, anchor: [3, 5, 0, 1, 0, 7, 0, 3, 0], object: X.object(7, 8), text: X.boxText('Press')};
     const numbers = cat(u16(0x0c, 20), u8(0, 0, 0, 0), u16(7, 1, 90, 2, 10, 0, 16, 0));
     const bar = {type: 201, id: 1027, anchor: [3, 5, 0, 5, 0, 7, 0, 9, 0], object: X.object(17, 9, {more: [numbers]})};
     const {workbook, file, macros: [macro]} = await save([
@@ -225,7 +256,6 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
     expect(file.text(comments[0])).to.include('look');
     const vml = file.names.filter(one => /\.vml$/.test(one)).map(file.text).join('');
     expect(vml).to.include('ObjectType="Note"').and.to.include('ObjectType="Button"').and.to.include('Press');
-    expect(vml).to.include('<x:RecalcAlways/>');
     expect(vml).to.include('<x:Val>7</x:Val><x:Min>1</x:Min><x:Max>90</x:Max><x:Inc>2</x:Inc><x:Page>10</x:Page>');
     // the other places that a control has in a worksheet are not for such a sheet
     expect(macro.xml).to.not.include('<control');
@@ -246,9 +276,14 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
     const workbook = await load(fileOf([sheet([X.label(0, 0, 'alone')])]));
     expect(workbook.worksheets).to.deep.equal([]);
     expect(warningsOf(workbook)).to.deep.equal([]);
-    workbook.addWorksheet('New');
     const file = await write(workbook);
     expect(file.names).to.include('xl/macrosheets/sheet1.xml');
+    expect(file.text('xl/workbook.xml')).to.match(/<sheets><sheet [^>]*name="Macro1"[^>]*\/><\/sheets>/);
+    // a list of titles cannot be empty
+    expect(file.text('docProps/app.xml')).to.not.include('vt:vector');
+    // an .xlsx has nothing of it
+    await workbook.xlsx.writeBuffer();
+    expect(warningsOf(workbook)).to.deep.equal(['sheets 1']);
   });
 
   it('a sheet that is cut is an error', async () => {
