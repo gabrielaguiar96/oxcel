@@ -1,10 +1,11 @@
 // What oxcel writes in another way than ExcelJS on purpose, about pictures, notes and printing. Each
 // change has tests of its own. This takes it out of both files, so that all the rest can be compared.
 // ExcelJS shows another picture at times, and has a rel for each place of a picture. It writes no size,
-// and one creationId for all
+// and one creationId for all, and `editAs` where the format has none
 const drawing = xml =>
   xml
     .replace(/ r:(embed|id)="[^"]*"/g, '')
+    .replace(/(<xdr:oneCellAnchor) editAs="oneCell"/g, '$1')
     .replace(/<a:off [^>]*><a:ext c[^>]*>/g, '')
     .replace(/(<a16:creationId [^>]*id=")[^"]*/g, '$1');
 

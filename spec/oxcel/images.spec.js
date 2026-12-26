@@ -244,8 +244,8 @@ describe('what happens to a picture when the cells change', () => {
     const ext = {width: 100, height: 50};
     [undefined, 'oneCell', 'absolute', 'twoCell'].forEach(editAs => ws.addImage(id, {tl, ext, editAs}));
     const file = await write(wb);
-    // only an anchor of two cells can have it
-    expect(anchors(file)).to.deep.equal(['one oneCell', 'one oneCell', 'two absolute', 'two twoCell']);
+    // only an anchor of two cells can have it: openpyxl loses all the pictures of a sheet if another one does
+    expect(anchors(file)).to.deep.equal(['one undefined', 'one undefined', 'two absolute', 'two twoCell']);
     // 32 pixels in B and 68 in C, 10 in 2, 20 in 3, and 20 in 4
     const to = '<xdr:to><xdr:col>2</xdr:col><xdr:colOff>647700</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>';
     expect(file.text(DRAWING1).split(to)).to.have.length(3);
