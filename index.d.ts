@@ -1022,6 +1022,204 @@ export interface ImagePosition {
 	ext: { width: number; height: number };
 }
 
+/** Columns stand and bars lie */
+export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
+
+/** `'#C00000'`, or as in the style of a cell */
+export type ChartColor = string | (Partial<Color> & { tint?: number });
+
+/** `false` for no line */
+export type ChartLine = false | {
+	color?: ChartColor;
+	/** In points */
+	width?: number;
+	dash?: 'solid' | 'roundDot' | 'squareDot' | 'dash' | 'dashDot' | 'longDash' | 'longDashDot' | 'longDashDotDot';
+};
+
+/** That of a cell can be given: a chart has no place for `family`, `charset`, `scheme`, `outline` and `vertAlign` */
+export type ChartFont = Omit<Partial<Font>, 'color'> & { color?: ChartColor };
+
+/** A text, that of a cell (`{formula: 'Data!B1'}`), or one with parts */
+export type ChartText = string | { text: string } | { formula: string } | { richText: Array<{ text: string; font?: ChartFont }> };
+
+/** `false` for no title */
+export type ChartTitle = false | string | (Exclude<ChartText, string> & {
+	font?: ChartFont;
+	/** Over the chart, and not next to it */
+	overlay?: boolean;
+});
+
+export type ChartLegendPosition = 'right' | 'left' | 'top' | 'bottom' | 'topRight';
+
+export interface ChartLegend {
+	/** @default 'bottom' */
+	position?: ChartLegendPosition;
+	overlay?: boolean;
+	font?: ChartFont;
+}
+
+export interface ChartLabels {
+	/** @default true, if nothing else is asked for */
+	value?: boolean;
+	category?: boolean;
+	series?: boolean;
+	/** Only in a pie and a doughnut */
+	percent?: boolean;
+	legendKey?: boolean;
+	/** Between the parts of a label */
+	separator?: string;
+	/**
+	 * - `column` and `bar`: `outsideEnd` (not if they are stacked), `insideEnd`, `center`, `insideBase`
+	 * - `line` and `scatter`: `above`, `below`, `left`, `right`, `center`
+	 * - `pie`: `bestFit`, `outsideEnd`, `insideEnd`, `center`
+	 * - `area` and `doughnut`: only where Excel puts them
+	 */
+	position?: 'center' | 'insideEnd' | 'insideBase' | 'outsideEnd' | 'bestFit' | 'above' | 'below' | 'left' | 'right';
+	numFmt?: string;
+	font?: ChartFont;
+	fill?: ChartColor;
+	border?: ChartLine;
+}
+
+export interface ChartMarker {
+	symbol?: 'auto' | 'none' | 'circle' | 'square' | 'diamond' | 'triangle' | 'x' | 'star' | 'dot' | 'dash' | 'plus';
+	/** From 2 to 72 */
+	size?: number;
+	color?: ChartColor;
+	line?: ChartLine;
+}
+
+/** One point of a series that looks different */
+export interface ChartPoint {
+	/** The first one is 0 */
+	index: number;
+	color?: ChartColor;
+	line?: ChartLine;
+	marker?: boolean | ChartMarker;
+	/** How far a slice is from the middle, from 0 to 400 */
+	explosion?: number;
+}
+
+/**
+ * Cells are a text: `A2:A13` of the sheet with the chart, `Data!A2:A13`, `'My sheet'!A2:A13`, whole
+ * columns (`Data!B:B`) or the column of a table (`Sales[Total]`)
+ */
+export interface ChartSeries {
+	name?: ChartText;
+	/** In a `scatter` these are the values of X, and it needs them */
+	categories?: string;
+	/** Needed, if the chart has no `data` */
+	values?: string;
+	/** Another type than the one of the chart. `column`, `line` and `area` go together */
+	type?: ChartType;
+	/** @default 'primary' */
+	axis?: 'primary' | 'secondary';
+	color?: ChartColor;
+	line?: true | ChartLine;
+	marker?: boolean | ChartMarker;
+	/** @default false */
+	smooth?: boolean;
+	labels?: boolean | ChartLabels;
+	points?: ChartPoint[];
+	explosion?: number;
+}
+
+export interface ChartAxis {
+	title?: ChartTitle;
+	/** In an axis of categories, this and the units make it an axis of dates */
+	min?: number | Date;
+	max?: number | Date;
+	majorUnit?: number;
+	minorUnit?: number;
+	/** That of the cells, if it is not given */
+	numFmt?: string;
+	/** From 2 to 1000 */
+	logBase?: number;
+	/** From the other side */
+	reverse?: boolean;
+	/** @default true, if the categories are dates */
+	dates?: boolean;
+	baseTimeUnit?: 'days' | 'months' | 'years';
+	majorTimeUnit?: 'days' | 'months' | 'years';
+	minorTimeUnit?: 'days' | 'months' | 'years';
+	gridlines?: boolean | ChartLine;
+	minorGridlines?: boolean | ChartLine;
+	line?: ChartLine;
+	font?: ChartFont;
+	/** In degrees, from -90 to 90 */
+	textRotation?: number;
+	tickLabels?: 'nextTo' | 'low' | 'high' | 'none';
+	majorTicks?: 'none' | 'inside' | 'outside' | 'cross';
+	minorTicks?: 'none' | 'inside' | 'outside' | 'cross';
+	/** 2 for the label of every second category */
+	labelInterval?: number;
+	/** Where this axis crosses the other one: a value of the other one, or one of its ends */
+	crosses?: 'auto' | 'min' | 'max' | number;
+	hidden?: boolean;
+}
+
+export interface ChartOptions {
+	type: ChartType;
+	/** The values of the series on top of each other. For `column`, `bar`, `line` and `area` */
+	grouping?: 'stacked' | 'percentStacked';
+	/**
+	 * A range with the names of the series in its first row and the categories in its first column, or
+	 * the name of a table. A range of one column has no categories
+	 */
+	data?: string;
+	/** @default 'columns' */
+	seriesIn?: 'columns' | 'rows';
+	/** With `data`, what is here is added to the series of the range, in their order */
+	series?: ChartSeries[];
+	/** If it is not given, a chart with one series has the name of the series */
+	title?: ChartTitle;
+	/** If it is not given, it is at the bottom, and a chart with one series has none */
+	legend?: boolean | ChartLegendPosition | ChartLegend;
+	/** The categories, also in a `bar` chart, where they are on the left */
+	xAxis?: ChartAxis;
+	yAxis?: ChartAxis;
+	/** The axes of the series with `axis: 'secondary'` */
+	x2Axis?: ChartAxis;
+	y2Axis?: ChartAxis;
+	/** For all the series */
+	labels?: boolean | ChartLabels;
+	font?: ChartFont;
+	fill?: false | ChartColor;
+	border?: ChartLine;
+	plotFill?: false | ChartColor;
+	/** Between the categories, in % of the width of a column, from 0 to 500 */
+	gapWidth?: number;
+	/** Of the columns of one category, in %, from -100 to 100 */
+	overlap?: number;
+	/** Of a doughnut, in %, from 10 to 90 */
+	holeSize?: number;
+	/** Of a pie or a doughnut, in degrees */
+	firstSliceAngle?: number;
+	/** @default 'gap' */
+	emptyCells?: 'gap' | 'zero' | 'connect';
+	/** @default false */
+	showHiddenCells?: boolean;
+	name?: string;
+	/** For those who do not see the chart */
+	altText?: string;
+}
+
+/** `'E2:L18'`, one cell (`'E2'`, the chart has 480 × 288 pixels then), or as in `addImage` */
+export type ChartRange =
+	| string
+	| { editAs?: 'oneCell' | 'twoCell' | 'absolute'; tl: ImageAnchor; br: ImageAnchor }
+	| { editAs?: 'oneCell' | 'twoCell' | 'absolute'; tl: ImageAnchor; ext?: ImagePosition['ext'] };
+
+export interface Chart {
+	readonly type: ChartType;
+	readonly name: string | undefined;
+	readonly worksheet: Worksheet;
+	/** A copy. Give new options to change the chart: `chart.options = {...chart.options, title: 'New'}` */
+	options: ChartOptions;
+	/** Where it is. It has `br` or `ext` */
+	range: { tl: Anchor; br?: Anchor; ext?: ImagePosition['ext']; editAs?: string };
+}
+
 export interface ImageHyperlinkValue {
 	hyperlink: string;
 	tooltip?: string;
@@ -1498,6 +1696,18 @@ export interface Worksheet {
 		imageId: string;
 		range: ImageRange;
 	}>;
+
+	/**
+	 * Put a chart of Excel in the sheet. The options are checked now, and an error says where the mistake is.
+	 *
+	 * In a `WorkbookWriter`, add the chart before the rows that it is about
+	 */
+	addChart(chart: ChartOptions, range: ChartRange): Chart;
+
+	/** The charts of `addChart`. Those that came with a file are kept, and are not in this list */
+	getCharts(): Chart[];
+
+	removeChart(chart: Chart): void;
 
 	commit(): void;
 

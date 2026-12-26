@@ -311,6 +311,43 @@ describe('what an .xls has around its cells', () => {
       ]);
     });
 
+    it('a conditional format that takes something away from a cell', async () => {
+      // bold, italic, struck and underlined: what the format says about each one, and what it leaves as it is
+      const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0]}) =>
+        cat(Buffer.alloc(64), u32(0xffffffff, options), u16(weight, position), u8(line, 0, 0, 0), u32(0xffffffff, 0, same), u32(...others), Buffer.alloc(14));
+      const LEFT_AND_TOP = 0x3fffff - 0x1400;
+      const looks = [
+        [0x04000000, font({same: 130})],
+        [0x04000000, font({same: 128, others: [1, 1, 1]})],
+        [0x04000000, font({same: 2, others: [1, 1, 1]})],
+        [0x04000000, font({weight: 700, options: 2, line: 1})],
+        // no line on the left, a thin one at the top, and nothing about the others
+        [0x10000000 + LEFT_AND_TOP, cat(u32(0x100), u32(8))],
+      ];
+      const records = looks.flatMap(([flags, look], i) => [
+        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(flags), u16(0), look, u8(0x1d, 1)),
+      ]);
+      const {workbook, parts} = await save(records);
+      const expected = [
+        '<font><b val="0"/><u val="none"/><vertAlign val="baseline"/></font>',
+        '<font><i val="0"/></font>',
+        '<font><strike val="0"/></font>',
+        '<font><b/><i/><u/><vertAlign val="baseline"/><strike val="0"/></font>',
+        '<border><left/><top style="thin"><color rgb="FF000000"/></top></border>',
+      ];
+      const dxfsOf = files => files['xl/styles.xml'].match(/<dxf>[^]*?<\/dxf>/g).map(text => text.slice(5, -6));
+      expect(dxfsOf(parts)).to.deep.equal(expected);
+      expect(workbook.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style.font)[1]).to.deep.equal({italic: false});
+      // and again, from the .xlsx, with another format for one of them
+      const again = await load(await workbook.xlsx.writeBuffer());
+      again.worksheets[0].conditionalFormattings[2].rules[0].style.font = {bold: true};
+      const files = await partsOf(await again.xlsx.writeBuffer());
+      const ids = files['xl/worksheets/sheet1.xml'].match(/dxfId="\d+"/g).map(text => Number(/\d+/.exec(text)[0]));
+      expected[2] = '<font><b/></font>';
+      expect(ids.map(id => dxfsOf(files)[id])).to.deep.equal(expected);
+    });
+
     it('the rules that LibreOffice cannot write are one warning, with how many they are', async () => {
       const group = (id, count) => record(0x1b0, u16(count, id << 1), u16(0, 4, 0, 0), u16(1, 0, 4, 0, 0));
       const rule = (kind, operator, tokens) =>

@@ -123,6 +123,7 @@ To be clear, all contributions added to this library will be included in the lib
       <li><a href="#conditional-formatting">Conditional Formatting</a></li>
       <li><a href="#outline-levels">Outline Levels</a></li>
       <li><a href="#images">Images</a></li>
+      <li><a href="#charts">Charts</a></li>
       <li><a href="#sheet-protection">Sheet Protection</a></li>
       <li><a href="#file-io">File I/O</a>
         <ul>
@@ -1037,8 +1038,9 @@ A table goes with its rows and columns too. What is new in the middle of it is a
 
 What you have changed in a table without `commit()` is committed first.
 
-A picture with `editAs: 'oneCell'` goes with the cell that it starts in, one with `'twoCell'` gets bigger and smaller with
- its cells too, and one with `'absolute'` stays.
+A picture with `editAs: 'oneCell'` goes with the cell that it starts in and keeps its size, one with `'twoCell'` gets
+ bigger and smaller with its cells too, and one with `'absolute'` stays in its place on the sheet. The same goes for the
+ charts and shapes of a file.
 
 The formulas of the cells stay as they are, as in ExcelJS. To move them as Excel does:
 
@@ -2274,6 +2276,171 @@ worksheet.addImage(imageId2, {
 });
 ```
 
+## Charts[⬆](#contents)<!-- Link generated with jump2header -->
+
+ExcelJS has no charts. In oxcel, `worksheet.addChart(chart, range)` puts a chart of Excel in the sheet. It is about the cells, so it changes when somebody changes them in Excel.
+
+```javascript
+sheet.addChart({type: 'column', data: 'A1:C13'}, 'F2:M18');
+```
+
+`data` always has the names of the series in its first row and the categories in its first column. Each of the other columns is a series. With `seriesIn: 'rows'` it is the other way around. A range of one column has a name and values, and no categories.
+
+The range says where the chart is, as in `addImage`: `'F2:M18'`, `{tl, br}` or `{tl, ext}`, with `editAs`. A single cell, like `'F2'`, gives the size of a new chart in Excel, 480 × 288 pixels.
+
+### Chart Types[⬆](#contents)<!-- Link generated with jump2header -->
+
+`type` is `column`, `bar` (columns that lie on their side), `line`, `area`, `pie`, `doughnut` or `scatter`. In the first four, `grouping: 'stacked'` puts the series on top of each other, and `'percentStacked'` does so up to 100%.
+
+Each series can have a type and an axis of its own. `column`, `line` and `area` go together, and `scatter` goes with them if one of them is on `axis: 'secondary'`:
+
+```javascript
+sheet.addChart({
+  type: 'column',
+  title: 'Sales and margin',
+  series: [
+    {name: {formula: 'B1'}, categories: 'A2:A13', values: 'B2:B13'},
+    {name: 'Margin', categories: 'A2:A13', values: 'D2:D13', type: 'line', axis: 'secondary', marker: true},
+  ],
+  xAxis: {title: 'Month', numFmt: 'mmm yy'},
+  yAxis: {title: 'Sales', min: 0, numFmt: '#,##0'},
+  y2Axis: {numFmt: '0%', max: 1},
+}, {tl: {col: 5, row: 19}, br: {col: 13, row: 36}});
+```
+
+A pie, about the columns of a table:
+
+```javascript
+sheet.addChart({
+  type: 'pie',
+  title: 'Share',
+  legend: 'right',
+  series: [{
+    categories: 'Clients[Client]',
+    values: 'Clients[Total]',
+    labels: {percent: true, position: 'outsideEnd'},
+    points: [{index: 0, color: '#C00000', explosion: 10}],
+  }],
+}, 'O2');
+```
+
+In a `scatter`, the `categories` are the values of X:
+
+```javascript
+sheet.addChart({
+  type: 'scatter',
+  legend: false,
+  series: [{name: 'Tests', categories: 'B2:B13', values: 'C2:C13', marker: {symbol: 'diamond', size: 8}}],
+  xAxis: {title: 'Sales', min: 80},
+  yAxis: {title: 'Costs', gridlines: false},
+}, {tl: {col: 14, row: 19}, ext: {width: 480, height: 320}});
+```
+
+### Chart Data[⬆](#contents)<!-- Link generated with jump2header -->
+
+Cells are a text, as in a formula:
+
+| Example | The cells |
+| ------- | --------- |
+| `A2:A13` | of the sheet with the chart |
+| `Data!A2:A13`, `'My sheet'!A2:A13` | of another sheet. It can come after the chart, but it must be there when the file is written |
+| `Data!B:B` | a whole column, up to its last value |
+| `Clients[Total]` | a column of a table. In `data`, the name of the table alone is the whole table. The file gets the cells that the table has when it is written |
+
+A text that comes from a cell is `{formula: 'B1'}`: the name of a series, or the title of the chart or of an axis. One with parts is `{richText: [...]}`, as in a cell.
+
+If a sheet gets another name, the charts follow it. If it is removed, they say `#REF!`, as in Excel. With `spliceRows`, `insertRow` and the others, the series and the place of the chart follow the cells.
+
+The file also has a copy of the values, for programs that show a chart and do not calculate. A formula without a `result` has no value, so then there is no copy of these cells, and Excel makes it when it opens the file.
+
+### Chart Options[⬆](#contents)<!-- Link generated with jump2header -->
+
+A wrong option is an error of `addChart` that says where it is, such as `Chart: series[1].labels.position must be one of ...`.
+
+| Of the chart | |
+| ------------ | ----------- |
+| type | See above |
+| grouping | `'stacked'` or `'percentStacked'` |
+| data, seriesIn | A range or a table, and `'columns'` (default) or `'rows'` |
+| series | The series. With `data`, what is here is added to those of the range, in their order: `series: [{}, {type: 'line'}]` |
+| title | A text, `{formula}` or `{richText}`, with `font` and `overlay`. If you do not give it, a chart with one series has the name of the series. `false` for none |
+| legend | `'bottom'`, `'top'`, `'left'`, `'right'`, `'topRight'`, `{position, overlay, font}`, `true` or `false`. If you do not give it, it is at the bottom, and a chart with one series has none |
+| xAxis, yAxis | The axes. `xAxis` is always the one of the categories, also in a `bar` chart, where it is on the left |
+| x2Axis, y2Axis | The axes of the series with `axis: 'secondary'` |
+| labels | The labels of all the series |
+| font, fill, border, plotFill | Of the whole chart. `plotFill` is behind the series only |
+| gapWidth, overlap | Of columns and bars, in %: 0 to 500, and -100 to 100 |
+| holeSize, firstSliceAngle | 10 to 90 (%) for a doughnut, and 0 to 360 degrees |
+| emptyCells | `'gap'` (default), `'zero'` or `'connect'` |
+| showHiddenCells | `true` to show the values of hidden rows and columns |
+| name, altText | The name in Excel, and a text for those who do not see the chart |
+
+| Of a series | |
+| ------------ | ----------- |
+| name, categories, values | See above. Only `values` is needed |
+| type, axis | Another type than the one of the chart, and `'primary'` (default) or `'secondary'` |
+| color, line | The color, and `{color, width, dash}` or `false` |
+| marker | Of `line` and `scatter`: `true`, `false` or `{symbol, size, color, line}` |
+| smooth | `true` for a line without corners |
+| labels | `true` for the values, or `{value, category, series, percent, legendKey, separator, position, numFmt, font, fill, border}` |
+| points | What is different in some points: `{index, color, line, marker, explosion}`. The first one is 0 |
+| explosion | How far the slices are from the middle, 0 to 400 |
+
+| Of an axis | |
+| ------------ | ----------- |
+| title | As the one of the chart |
+| min, max, majorUnit, minorUnit | Numbers. In an axis of dates `min` and `max` can be a `Date`, and `majorTimeUnit`, `minorTimeUnit` and `baseTimeUnit` are `'days'`, `'months'` or `'years'` |
+| dates | An axis of dates, with a place for each day also if there is no value. That is what you get if the categories are dates. `false` for one place for each category |
+| numFmt | The one of the cells, if you do not give it |
+| logBase | 10 for a logarithmic axis |
+| reverse | `true` to start at the other side |
+| gridlines, minorGridlines | `true`, `false` or `{color, width, dash}` |
+| line, font, textRotation | How the axis and its texts look |
+| tickLabels, majorTicks, minorTicks | `'nextTo'`, `'low'`, `'high'` or `'none'`, and `'none'`, `'inside'`, `'outside'` or `'cross'` |
+| labelInterval | 2 for the label of every second category |
+| crosses | Where it crosses the other axis: `'auto'`, `'min'`, `'max'` or a value of the other axis |
+| hidden | `true` for no axis |
+
+A color is `'#C00000'`, `{argb: 'FFC00000'}` or `{theme: 4, tint: 0.4}`, a font is the one of a cell, and `width` of a line is in points.
+
+### Modifying Charts[⬆](#contents)<!-- Link generated with jump2header -->
+
+`chart.options` is a copy. To change the chart, give it new options. They are checked too:
+
+```javascript
+const chart = sheet.addChart({type: 'line', data: 'A1:C13'}, 'F38');
+chart.options = {...chart.options, title: 'Sales and costs'};
+
+sheet.getCharts(); // those of addChart, in their order
+sheet.removeChart(chart);
+```
+
+The `series` of `chart.options` are all there, also those that came from a range in `data`. So for another range, give `data` without them: `chart.options = {...chart.options, series: undefined, data: 'A1:C25'}`.
+
+A chart that came with a file is not in `getCharts()`. It is kept as it is, next to the new ones.
+
+### Charts in a Streaming Writer[⬆](#contents)<!-- Link generated with jump2header -->
+
+A `WorkbookWriter` does not remember the rows that are committed. So **add the chart first, and then the rows**:
+
+```javascript
+const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({stream: output, useStyles: true});
+const sheet = workbook.addWorksheet('Data');
+
+// before the rows: their values go to the chart while they are written
+sheet.addChart({type: 'line', data: 'A1:B1001'}, 'D2:M20');
+
+sheet.addRow(['Day', 'Visits']).commit();
+for (let day = 1; day <= 1000; day++) {
+  sheet.addRow([day, Math.round(500 + 300 * Math.sin(day / 60))]).commit();
+}
+await workbook.commit();
+```
+
+If the chart comes after a row that it is about, the file has no copy of the values. Excel shows the chart, for it reads the cells, but a program that only looks at the copy (the preview of a mail or a phone, for example) shows an empty one. A chart about another sheet follows the same rule: add it before the rows of that sheet. The values wait in memory until `workbook.commit()`.
+
+There are no tables in a streaming writer, so a chart is about ranges there. `addChart` must come before `worksheet.commit()`.
+
 ## Sheet Protection[⬆](#contents)<!-- Link generated with jump2header -->
 
 Worksheets can be protected from modification by adding a password.
@@ -2329,7 +2496,7 @@ Options supported when reading XLSX files.
 
 oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as form controls or pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes and text boxes are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
-oxcel keeps what it has no API for, such as charts, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros)). What it cannot keep is in `workbook.warnings` too. With `ignoreNodes`, what is in those nodes is not kept.
+oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too. With `ignoreNodes`, what is in those nodes is not kept.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
@@ -2659,6 +2826,8 @@ worksheet.getCell('C1').value = 'I am not';
 worksheet.getCell('C2').value = 'Neither am I';
 worksheet.getRow(2).commit(); // now rows 1 and two are committed.
 ```
+
+A [chart](#charts-in-a-streaming-writer) must come before the rows that it is about.
 
 As each worksheet is completed, it must also be committed:
 
