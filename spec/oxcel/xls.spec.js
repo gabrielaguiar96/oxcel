@@ -534,7 +534,7 @@ describe('the .xls of Excel 97 to 2003', () => {
         record(0x1c, u16(1, 0, 0, 2)),
         record(0x1be, u32(3)),
       ];
-      const sheets = [{name: 'Data', records}, {name: 'Chart', records: [], kind: 2, bof: 0x20}, {name: 'Macro', records: [], kind: 1, bof: 0x40}];
+      const sheets = [{name: 'Data', records}, {name: 'Chart', records: [], kind: 2, bof: 0x20}, {name: 'Module', records: [], kind: 6, bof: 6}];
       const workbook = await load(X.container({Workbook: X.stream({sheets}), _VBA_PROJECT_CUR: null}));
       expect(workbook.worksheets.map(({name}) => name)).to.deep.equal(['Data']);
       expect(workbook.worksheets[0].getCell('J10').value).to.equal(null);
@@ -613,7 +613,7 @@ describe('the .xls of Excel 97 to 2003', () => {
     Object.keys(ERRORS).forEach(name => {
       it(`gives an error for ${name}`, async () => {
         const message = await failure(ERRORS[name]());
-        expect(message).to.match(/^The \.xls file (is damaged or incomplete: |has no worksheet)/);
+        expect(message).to.match(/^The \.xls file (is damaged or incomplete: |has no sheet)/);
         expect(message).to.not.match(/panic/);
       });
     });

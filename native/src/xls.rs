@@ -410,6 +410,7 @@ fn globals<'a>(
     let mut g = Globals {
         context: Context {
             is_biff8,
+            is_macro: false,
             page: CodePage::new(1252),
             sheets: Vec::new(),
             names: Vec::new(),
@@ -728,6 +729,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
 
 /// The names with the text of their formulas
 fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> {
+    g.context.is_macro = false;
     meta.push_str(",\"names\":[");
     for (i, name) in g.names.iter().enumerate() {
         if i > 0 {
@@ -910,6 +912,7 @@ fn sheet<'a>(
     limits: Limits,
     budget: &mut Budget,
 ) -> Result<Sheet> {
+    g.context.is_macro = bound.kind == 1;
     let start = records.next().filter(|r| r.kind == BOF);
     need(start, "a sheet is not where the file says")?;
     let mut meta = String::from("{\"name\":");

@@ -119,6 +119,8 @@ fn prefix_of(sheets: &[String], first: i16, last: i16, book: &str) -> String {
 /// What a formula can talk about
 pub struct Context {
     pub is_biff8: bool,
+    /// if the formulas are those of a sheet with macros. No other formula has a command
+    pub is_macro: bool,
     pub page: CodePage,
     pub sheets: Vec<String>,
     pub names: Vec<String>,
@@ -394,6 +396,9 @@ impl Decoder<'_> {
             0x22 => {
                 let (count, id) = (tokens.u8()?, tokens.u16()?);
                 let command = (id & COMMAND != 0).then(|| command(id & !COMMAND).ok_or(Why::Unknown)).transpose()?;
+                if command.is_some() && !self.context.is_macro {
+                    return Err(Why::Unknown);
+                }
                 let id = usize::from(id);
                 match (command, usize::from(count & 0x7f)) {
                     // it asks the user first
