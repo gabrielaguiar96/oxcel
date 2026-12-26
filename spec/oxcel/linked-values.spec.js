@@ -185,6 +185,17 @@ describe('a value that is not a text', () => {
       expect(cells.A1).to.equal('<c r="A1" t="str"><f>D1</f><v>shared</v></c>');
     });
 
+    ['99', '-1', 'x'].forEach(number => {
+      it(`is not there, with a warning, if there is no string ${number}`, async () => {
+        const wb = await load(await fileOf({cells: [`<c r="A1" t="s"><f>D1</f><v>${number}</v></c>`, CELLS[3]]}));
+        expect(wb.worksheets[0].getCell('A1').value).to.deep.equal({formula: 'D1'});
+        expect(wb.worksheets[0].getCell('D1').value).to.equal('shared');
+        expect(wb.warnings.map(({message}) => message)).to.deep.equal([
+          'xl/sharedStrings.xml has no text for some cells, so the workbook may not have all of it',
+        ]);
+      });
+    });
+
     const readAll = async options => {
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([await fileOf({cells: CELLS})]), options);
       const values = [];
