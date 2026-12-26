@@ -149,6 +149,12 @@ const save = async (shapes, {rules, globals = [], records = []} = {}) => {
     expect(xml).to.match(/<cdr:cxnSp macro=""><cdr:nvCxnSpPr><cdr:cNvPr id="1027" name="Line"\/><cdr:cNvCxnSpPr><a:stCxn id="1025" idx="3"\/><a:endCxn id="1026" idx="1"\/>/);
   });
 
+  it('may be WordArt', async () => {
+    const {xml, warnings} = await save([box('Words', {type: 156, props: [[192, wide('Big')]]})]);
+    expect(warnings).to.deep.equal([]);
+    expect(xml).to.match(/<cdr:txBody>[^]*prst="textWave1"[^]*<a:t>Big<\/a:t>[^]*<\/cdr:txBody>/);
+  });
+
   it('look as Excel 2007 says', async () => {
     const zip = new JSZip();
     const rel = '<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2006/relationships/shapeXml" Target="drs/shapexml.xml"/>';
