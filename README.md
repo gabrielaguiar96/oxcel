@@ -2,6 +2,8 @@
 
 A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a Rust engine. Same API, same content in the files, a fraction of the time and memory.
 
+> **Not released yet.** The packages are not on npm, so the install commands below do not work for now. The numbers are provisional too.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/benchmark-dark.svg">
   <img src="docs/benchmark-light.svg" alt="Time and peak memory of ExcelJS 4.4.0 and oxcel. The table below has the numbers." width="800">
