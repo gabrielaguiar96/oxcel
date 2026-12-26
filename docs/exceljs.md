@@ -1000,7 +1000,8 @@ row.splice(4, 1, 'new value 1', 'new value 2');
 `spliceRows`, `insertRow`, `insertRows`, `duplicateRow` and `spliceColumns` take with them all that is about the
  cells of the sheet: merges, notes, heights, page breaks, names, data validations, conditional formats, the auto
  filter, the print area and titles, tables, pictures, and what is kept from a file, as its charts and sparklines and
- the cells that they show. A range gets bigger with what is new in the middle of it, smaller with what
+ the cells that they show, and the cells of its controls and shapes. A chart, a control or a shape of a cell that is gone
+ says `#REF!`. This is so for those of the other sheets too. A range gets bigger with what is new in the middle of it, smaller with what
  goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
  replaced: they have other values, and keep their names and rules.
 
