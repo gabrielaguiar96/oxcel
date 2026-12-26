@@ -340,7 +340,7 @@ describe('damaged files', function() {
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), OPTIONS);
     const rows = [];
     for await (const ws of reader) for await (const row of ws) rows.push(row.values);
-    return {rows, warnings: reader.warnings.map(({message}) => message)};
+    return {rows, warnings: reader.warnings.filter(({feature}) => feature === 'parts').map(({message}) => message)};
   };
 
   describe('in a stream', () => {

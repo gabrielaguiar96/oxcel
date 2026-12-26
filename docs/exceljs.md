@@ -3005,6 +3005,43 @@ for await (const worksheetReader of workbookReader) {
 
 Please note that `worksheetReader` returns an array of rows rather than each row individually for performance reasons: https://github.com/nodejs/node/issues/31979
 
+###### What a stream does not give
+
+A stream has the rows of the worksheets, their links, the shared strings and the styles. After the last row, `warnings` says
+what else the file has, with one item for each kind, in the form of `workbook.warnings`:
+
+```js
+const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader('./file.xlsx');
+for await (const worksheetReader of workbookReader) {
+  for await (const row of worksheetReader) {
+    // ...
+  }
+}
+console.log(workbookReader.warnings);
+// [{feature: 'charts', count: 2, message: 'The charts of the file are not in a stream'},
+//  {feature: 'formulas', worksheet: 'Data', count: 30, message: "Some cells have '' as their formula, ..."}]
+```
+
+| Feature | What the file has |
+| ------- | ----------------- |
+| `parts` | A part that is missing or damaged. Some of the data may not be there |
+| `formulas` | Cells of this worksheet whose formula is `''`, because the file has its text only in another cell (a shared formula), or because it is a data table. Their result is there |
+| `charts`, `images`, `diagrams` | Charts, images and SmartArt |
+| `shapes` | Drawings with none of the others in them. They may have shapes or text boxes |
+| `tables`, `pivotTables`, `queryTables`, `slicers` | Tables, pivot tables, queries or a data model, slicers and timelines. The cells are there |
+| `comments` | Notes and conversations |
+| `controls` | Buttons, lists, ActiveX controls and documents of other programs |
+| `macros`, `ribbon` | Macros, and changes of the ribbon |
+| `sheets` | Chart sheets, dialog sheets and macro sheets |
+| `externalLinks` | Links to other workbooks |
+| `sharedWorkbook`, `signatures` | The changes of a shared workbook, and a digital signature |
+
+The reader knows this from the names and types of the parts and reads none of them, so it takes no time or memory, and
+`count` is the number of parts: all the notes of a worksheet are one part. If a file has a chart and also a shape, only the
+chart is in the list. Nothing is there for the printer settings, `calcChain`, the small picture of the file, the theme and the
+properties. Merged cells, data validations, conditional formats and all else that is in a worksheet beside the rows are not
+in a stream either, and there is no item for them. For all of this, read the file with `workbook.xlsx.readFile`.
+
 ###### Iterating over all events(#contents)<!-- Link generated with jump2header -->
 
 Events on workbook are 'worksheet', 'shared-strings' and 'hyperlinks'. Events on worksheet are 'row' and 'hyperlinks'.

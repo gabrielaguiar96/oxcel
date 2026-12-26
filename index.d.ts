@@ -2757,7 +2757,9 @@ export namespace stream {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
 			/**
-			 * The parts of the file that are missing or damaged. All of them are there after the last row
+			 * The parts of the file that are missing or damaged (the feature is `parts`), and what the file has and
+			 * a stream does not give: `charts`, `images`, `pivotTables`, `macros`, `controls`, `formulas`... All of
+			 * them are there after the last row
 			 */
 			readonly warnings: WorkbookWarning[];
 			// These need `es2018` in the `lib` of the project. Without it the rest works

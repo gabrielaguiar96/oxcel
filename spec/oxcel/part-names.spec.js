@@ -320,7 +320,9 @@ describe('the names of the parts of a file', function() {
           links.push(eventType);
         }
       }
-      return {sheets: sheets.sort(([a], [b]) => (a < b ? -1 : 1)), links, warnings: reader.warnings.map(({message}) => message)};
+      const of = isParts => reader.warnings.filter(({feature}) => (feature === 'parts') === isParts).map(({message}) => message);
+      // `leftOut` is what a stream does not give, see stream-warnings.spec.js
+      return {sheets: sheets.sort(([a], [b]) => (a < b ? -1 : 1)), links, warnings: of(true), leftOut: of(false)};
     };
     // the parts in another order
     const reordered = async (parts, isFirst) => {
@@ -355,7 +357,10 @@ describe('the names of the parts of a file', function() {
       const usual = await readAll(await pack(everything()));
       const {'_rels/.rels': root, ...parts} = renamed(everything(), strange());
       const isFirst = name => /^\[Content|\.rels$/.test(name);
-      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal(usual);
+      // and only they know the ribbon
+      const leftOut = usual.leftOut.filter(message => !message.includes('ribbon'));
+      expect(leftOut).to.have.length(usual.leftOut.length - 1);
+      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal({...usual, leftOut});
       expect(await readAll(await reordered({...parts, '_rels/.rels': root}, name => !isRoot(name)))).to.deep.equal(usual);
     });
 

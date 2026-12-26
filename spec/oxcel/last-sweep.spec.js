@@ -229,6 +229,38 @@ describe('the last things that a file lost', () => {
       expect(sheet.getCell('B1').value).to.deep.equal({formula: 'C1', result: 'in'});
     });
 
+    it('says when a cell has the formula of another one, and that one is not there', async () => {
+      const {warnings} = await load(
+        await pack({
+          ...small(
+            '<c r="A1"><f t="shared" si="0"/><v>1</v></c><c r="B1" t="str"><f t="shared" si="0"/><v>x</v></c>' +
+              // this one has a text of its own, and the next ones are as Excel writes them
+              '<c r="C1"><f t="shared" si="1">1+1</f><v>2</v></c>' +
+              '<c r="D1"><f t="shared" ref="D1:E1" si="2">D2+1</f><v>1</v></c><c r="E1"><f t="shared" si="2"/><v>1</v></c>'
+          ),
+          'xl/workbook.xml': [
+            `${HEAD}<workbook ${ROOT}><sheets><sheet name="S" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId9"/></sheets></workbook>`,
+            types.xlsx,
+          ],
+          'xl/_rels/workbook.xml.rels': rels({
+            rId1: ['sheet', 'worksheets/sheet1.xml'],
+            rId2: [`${REL}/styles`, 'styles.xml'],
+            rId9: ['sheet', 'worksheets/sheet2.xml'],
+          }),
+          // the one of the other sheet does not count
+          'xl/worksheets/sheet2.xml': [
+            `${HEAD}<worksheet ${ROOT}><sheetData><row r="1"><c r="A1"><f t="shared" si="2"/><v>1</v></c></row></sheetData></worksheet>`,
+            SHEET,
+          ],
+        })
+      );
+      expect(warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])).to.deep.equal([
+        ['formulas', 'S', 2],
+        ['formulas', 'Other', 1],
+      ]);
+      expect(warnings[0].message).to.include('They have only their last result');
+    });
+
     it('writes a time as Excel does', async () => {
       // 07:00, and dates with parts of a millisecond
       const numbers = ['0.2916666666666667', '45306.123456789', '0.64604166', '45000.99999'];
