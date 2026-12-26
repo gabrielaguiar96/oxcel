@@ -2413,6 +2413,8 @@ sheet.getCharts(); // those of addChart, in their order
 sheet.removeChart(chart);
 ```
 
+The `series` of `chart.options` are all there, also those that came from a range in `data`. So for another range, give `data` without them: `chart.options = {...chart.options, series: undefined, data: 'A1:C25'}`.
+
 A chart that came with a file is not in `getCharts()`. It is kept as it is, next to the new ones.
 
 ### Charts in a Streaming Writer[⬆](#contents)<!-- Link generated with jump2header -->

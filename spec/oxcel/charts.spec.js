@@ -361,6 +361,25 @@ describe('charts by code', () => {
       }
     });
 
+    it('has the end that the size of the cells gives, with a size and editAs', async () => {
+      const range = {tl: {col: 5, row: 1}, ext: {width: 400, height: 200}, editAs: 'twoCell'};
+      const edit = sheet => {
+        sheet.getColumn(6).width = 30;
+        sheet.addChart({type: 'column', data: 'A1:B2'}, range);
+        sheet.getRow(3).height = 60;
+        sheet.addRow([1]);
+      };
+      const {workbook, sheet} = sample();
+      edit(sheet);
+      const normal = await save(workbook);
+      const [anchor] = parse(normal.text(normal.drawingOf('Data'))).children;
+      expect([anchor.name, anchor.attributes.editAs]).to.deep.equal(['xdr:twoCellAnchor', 'twoCell']);
+      // 215 pixels, and then two columns of 64 and a part. 20, 80 and five rows of 20
+      expect(at(own(anchor, 'xdr:to')[0])).to.deep.equal([8, 8]);
+      const written = await checked(await streamOut(edit));
+      expect(written.text(written.drawingOf('S'))).to.equal(normal.text(normal.drawingOf('Data')));
+    });
+
     it('has the name and the text for those who do not see it', async () => {
       const [{attributes}] = all({children: await anchorsOf('F2')}, 'xdr:cNvPr');
       expect(attributes).to.deep.include({name: 'My chart', descr: 'Sales & costs'});
@@ -382,6 +401,7 @@ describe('charts by code', () => {
       [{type: 'column', data, series: [{}, {}, {}]}, 'series has 3 series, and data only 2'],
       [{type: 'column', data, series: [{}, {labels: {position: 'above'}}]}, 'series[1].labels.position must be one of'],
       [{type: 'column', data, grouping: 'stacked', labels: {position: 'outsideEnd'}}, 'labels.position must be one of'],
+      [{type: 'column', data, series: [{values: 'B2:B4'}]}, 'series[0].values does not go with data'],
       [{type: 'column', data, y2Axis: {max: 1}}, 'y2Axis needs a series with axis: \'secondary\''],
       [{type: 'column', data, yAxis: {min: 5, max: 5}}, 'yAxis.min must be less than max'],
       [{type: 'column', data, yAxis: {min: 0, logBase: 10}}, 'yAxis.min must be more than 0'],
@@ -430,6 +450,15 @@ describe('charts by code', () => {
       chart.options = {...chart.options, title: 'New'};
       expect(chart.options.title).to.deep.equal({text: 'New'});
     });
+  });
+
+  it('can get another range', () => {
+    const {sheet} = sample({type: 'column', data: 'A1:B4', title: 'Mine'});
+    const [chart] = sheet.getCharts();
+    expect(() => (chart.options = {...chart.options, data: 'A1:C9'})).to.throw('series[0].values does not go with data');
+    chart.options = {...chart.options, series: undefined, data: 'A1:C9'};
+    expect(chart.options.series.map(({values}) => values)).to.deep.equal(['B2:B9', 'C2:C9']);
+    expect(chart.options.title).to.deep.equal({text: 'Mine'});
   });
 
   describe('with the rest of the workbook', () => {
@@ -556,6 +585,17 @@ describe('charts by code', () => {
         sheet.spliceColumns(2, 1);
         expect(about(chart)[0]).to.deep.equal([['#REF!', 'A2:A3', '#REF!'], ['B1', 'A2:A3', 'B2:B3']]);
         await save(workbook);
+      });
+
+      it('stay whole columns and rows', async () => {
+        const {workbook, sheet} = sample({type: 'column', data: 'A:B'});
+        sheet.addChart({type: 'column', data: '1:2', seriesIn: 'rows'}, 'F20');
+        sheet.spliceRows(3, 1);
+        sheet.insertRow(3, ['New', 12]);
+        sheet.spliceColumns(3, 1);
+        const [columns, rows] = chartsOn(await save(workbook), 'Data').map(seriesOf);
+        expect(columns[0].values).to.deep.equal(['Data!$B$2:$B$1048576', [10, 12, 15]]);
+        expect(rows[0].values).to.deep.equal(['Data!$B$2:$XFD$2', [10]]);
       });
 
       it('stay when the rows are cleared and filled again', () => {
