@@ -50,4 +50,11 @@ const known = (key, value) => {
 const withoutKnownChanges = (name, parts) =>
   CHANGES.filter(([names]) => names.test(name)).reduce((xml, [, change]) => change(xml), parts[name].toString());
 
-module.exports = {withoutKnownChanges, known};
+// The error of a damaged file has the name of the part, and the text of the original one if it says something
+const knownError = (actual, expected) => {
+  const [, part, more] = /^The file is damaged: (\S+) .*?(?: \((.*)\))?$/s.exec(actual || '') || [];
+  const isInternal = /^(Cannot (read|set) prop|undefined is not|.* is not (iterable|a function))/.test(expected);
+  return part && (isInternal || more === expected) ? expected : actual;
+};
+
+module.exports = {withoutKnownChanges, known, knownError};
