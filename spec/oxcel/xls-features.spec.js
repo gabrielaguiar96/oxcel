@@ -673,6 +673,41 @@ describe('what an .xls has around its cells', () => {
         const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
         await isDefault(await pack(`<a:blip xmlns:r="${relationships}" r:embed="rId1"/>`));
       });
+
+      it('the pictures of the theme come too, or its colors without them', async () => {
+        const main = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+        const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const picture = '<a:blipFill><a:blip r:embed="rId1"><a:duotone/></a:blip><a:tile/></a:blipFill>';
+        const xml = `<a:theme xmlns:a="${main}" xmlns:r="${office}" name="Paper"><a:clrScheme name="x"/><a:bgFillStyleLst>${picture}</a:bgFillStyleLst></a:theme>`;
+        const saveWith = async change => {
+          const zip = new JSZip();
+          zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>');
+          zip.file('theme/theme/theme1.xml', xml);
+          zip.file('theme/theme/_rels/theme1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/image" Target="../media/image1.jpeg"/></Relationships>`);
+          zip.file('theme/media/image1.jpeg', 'a paper');
+          if (change) change(zip);
+          const data = await zip.generateAsync({type: 'nodebuffer'});
+          return save([X.number(0, 0, 1)], {after: [record(0x896, u16(0x896, 0), Buffer.alloc(8), u32(0), data)]});
+        };
+        const {workbook, parts} = await saveWith();
+        expect(warningsOf(workbook)).to.deep.equal([]);
+        expect(parts['xl/theme/theme1.xml']).to.equal(xml);
+        const [, target] = /Id="rId1"[^>]* Target="\.\.\/([^"]*)"/.exec(parts['xl/theme/_rels/theme1.xml.rels']);
+        expect(parts[`xl/${target}`].toString()).to.equal('a paper');
+        const damages = [
+          zip => zip.remove('theme/media/image1.jpeg'),
+          zip => zip.remove('theme/theme/_rels/theme1.xml.rels'),
+          zip => zip.remove('[Content_Types].xml'),
+          zip => zip.file('theme/theme/_rels/theme1.xml.rels', '<Relationships'),
+        ];
+        for (const damage of damages) {
+          // eslint-disable-next-line no-await-in-loop
+          const other = await saveWith(damage);
+          expect(warningsOf(other.workbook)).to.deep.equal([['themePictures', 1]]);
+          expect(other.parts['xl/theme/theme1.xml']).to.include('name="Paper"').and.to.include('<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>');
+          expect(other.parts).to.not.have.property('xl/theme/_rels/theme1.xml.rels');
+        }
+      });
     });
 
     // a rule of Excel 2007
