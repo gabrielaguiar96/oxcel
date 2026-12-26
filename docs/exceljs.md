@@ -1012,7 +1012,7 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
 * A formula that looked at a cell that is gone has no `result` until Excel calculates it.
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
 
-`row.splice` moves the cells of one row only, and nothing else follows them.
+`row.splice` moves the cells of one row only: rules, names of ranges and formulas do not follow them.
 
 ## Duplicate a Row[⬆](#contents)<!-- Link generated with jump2header -->
 
