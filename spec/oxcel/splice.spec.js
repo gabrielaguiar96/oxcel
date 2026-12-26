@@ -350,3 +350,33 @@ describe('shared formulas', () => {
     expect(worksheet.getCell('B7').formula).to.equal('A7*2');
   });
 });
+
+describe('duplicateRow of a row without cells', () => {
+  const oneAndFive = () => {
+    const worksheet = new ExcelJS.Workbook().addWorksheet('S');
+    worksheet.getCell('A1').value = 1;
+    worksheet.getCell('A5').value = 5;
+    return worksheet;
+  };
+
+  it('puts empty rows below it', () => {
+    const worksheet = oneAndFive();
+    worksheet.duplicateRow(3, 2, true);
+    expect(worksheet.getCell('A5').value).to.equal(null);
+    expect(worksheet.getCell('A7').value).to.equal(5);
+  });
+
+  it('makes the next ones empty without insert', () => {
+    const worksheet = oneAndFive();
+    worksheet.duplicateRow(4, 1, false);
+    expect(worksheet.getCell('A5').value).to.equal(null);
+    expect(worksheet.getCell('A1').value).to.equal(1);
+  });
+
+  it('is no error after the last row', () => {
+    const worksheet = oneAndFive();
+    worksheet.duplicateRow(9, 2, true);
+    expect(worksheet.getCell('A5').value).to.equal(5);
+    expect(worksheet.actualRowCount).to.equal(2);
+  });
+});
