@@ -166,6 +166,7 @@ All are environment variables, and all are optional.
 - An invalid date in `created`, `modified` or `lastPrinted` is left out of the file. In ExcelJS `writeFile` stops with an error.
 - If the active sheet is hidden, the first sheet that is not hidden is the active one in the file, because Excel shows the active sheet even when it is hidden. `workbook.views` stays as it is.
 - A new `fill`, `font` or other part of the style of a cell, a row or a column that came from a file changes only that one. In ExcelJS it also changes all the others with the same style. The objects themselves are still shared, as there: write `cell.font = {...cell.font, bold: true}`, not `cell.font.bold = true`.
+- A side of a border without a line (`style="none"`, or only a color) is not in `cell.border`.
 - If the destination of `WorkbookWriter` fails or closes too early, `workbook.commit()` rejects. With ExcelJS it can wait for ever, and a path that cannot be opened ends the process. An error of the stream you give is in that promise too, also when nobody else listens to it.
 - `WorkbookWriter` keeps some things that ExcelJS loses: the rich texts with `useSharedStrings` (there they all become the first one), the clones of a shared formula in later rows, icon sets with mixed icons, and `views`, `properties` or `pageSetup` that you change after `addWorksheet` and before the first committed row.
 - `useSharedStrings: false` works in `xlsx.writeFile`, `write` and `writeBuffer`: the texts are in the sheets.

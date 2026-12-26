@@ -94,11 +94,15 @@ const correct = load => {
     return reconcile.call(this, model, options);
   });
 
-  // a new font for one of the cells with a style of the file
+  // a new font for one of the cells with a style of the file, and the sides of a border without a line
   const ofFile = new WeakSet();
   replace(Styles.prototype, 'getStyleModel', getStyleModel => function(id) {
     const style = getStyleModel.call(this, id);
     if (style) ofFile.add(style);
+    const {border = {}} = style || {};
+    Object.keys(border).forEach(side => {
+      if ((border[side].style || 'none') === 'none') delete border[side];
+    });
     return style;
   });
   for (const name of ['cell', 'row', 'column']) {

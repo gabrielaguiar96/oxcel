@@ -106,6 +106,24 @@ describe('styles', () => {
     });
   });
 
+  describe('of a border', () => {
+    it('is nothing with style="none"', async () => {
+      const buffer = await patch(
+        await fileOf(ws => {
+          ws.getCell('A1').value = 1;
+          ws.getCell('A1').border = {left: {style: 'thin'}, right: {style: 'thin', color: {argb: 'FFFF0000'}}, top: {style: 'thin'}};
+        }),
+        {[STYLES]: xml => xml.replace('<left style="thin"', '<left style="none"').replace('<right style="thin"', '<right style="none"')}
+      );
+      const border = {top: {style: 'thin'}};
+      const wb = await load(buffer);
+      expect(wb.worksheets[0].getCell('A1').border).to.deep.equal(border);
+      const [[row]] = await stream(buffer);
+      expect(row.getCell(1).border).to.deep.equal(border);
+      expect((await load(await wb.xlsx.writeBuffer())).worksheets[0].getCell('A1').border).to.deep.equal(border);
+    });
+  });
+
   describe('and the theme', () => {
     const withoutTheme = async () =>
       patch(await fileOf(ws => ws.addRow([1])), {
