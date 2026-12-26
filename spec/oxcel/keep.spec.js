@@ -588,7 +588,8 @@ describe('a sheet with macros of Excel 4.0', function() {
       () => {},
       // the same texts in many rows go together at the end
       ({worksheets: [sheet]}) => {
-        for (let i = 0; i < 3000; i++) sheet.getCell(i + 10, 20).value = i % 3 ? `text ${i % 1500}` : 'Macro & co';
+        for (let i = 0; i < 6000; i++) sheet.getCell(i + 10, 20).value = `text ${i % 3000}`;
+        sheet.getCell('T9').value = 'Macro & co';
         for (let i = 0; i < 50; i++) sheet.getCell(i + 10, 21).font = {size: i + 5, italic: true};
       },
     ];
@@ -608,12 +609,27 @@ describe('a sheet with macros of Excel 4.0', function() {
   it('follows a sheet with a new name, and knows its texts without a list of them', async () => {
     const wb = await read();
     wb.getWorksheet('Data').name = 'New';
-    expect(seen(await write(wb)).A2.formula).to.equal('ALERT(New!A2,2)'.replace('New!', '&apos;New&apos;!'));
+    expect(seen(await write(wb)).A2.formula).to.equal('ALERT(New!A2,2)');
     const {A1} = seen(await write(await read(), {...MACROS, useSharedStrings: false}));
     expect(A1).to.deep.equal(expected.A1);
     const plain = seen(await write(await read(), {...MACROS, useStyles: false}));
     expect([plain.row, plain.col, plain.A2.numFmtId]).to.deep.equal([PLAIN, PLAIN, '0']);
     expect(plain.A1.value).to.equal(expected.A1.value);
+  });
+
+  it('has formulas about itself, another one and any sheet, that stay as they are', async () => {
+    const formula = 'Macro1!B2+Dialog1!A1+!A5+[1]Data!A2+B2+Data!A2+Pivot!A1+\'Macro1\'!$B$2:$B$3+SET.VALUE(!R1C1,Data!B3)';
+    const formulaIn = async change => {
+      const wb = await loadAll(parts => {
+        replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', `<sheetData><row r="1"><c r="A1"><f>${formula}</f></c></row></sheetData>`);
+      });
+      change(wb);
+      return /<f>(.*)<\/f>/.exec(only(await write(wb), /macrosheet/))[1].replace(/&apos;/g, '\'');
+    };
+    expect(await formulaIn(() => {})).to.equal(formula);
+    expect(await formulaIn(wb => (wb.getWorksheet('Data').name = 'New'))).to.equal(formula.replace(/([+,])Data!/g, '$1New!'));
+    expect(await formulaIn(wb => wb.getWorksheet('Data').spliceRows(2, 0, [], []))).to.equal(formula.replace('+Data!A2', '+Data!A4').replace('Data!B3', 'Data!B5'));
+    expect(await formulaIn(wb => wb.removeWorksheet('Pivot'))).to.equal(formula.replace('Pivot!A1', '#REF!'));
   });
 
   it('finds its conditional formats', async () => {
