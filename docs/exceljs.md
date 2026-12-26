@@ -3133,6 +3133,22 @@ E.g.
 worksheet.getCell('A1').value = new Date(2017, 2, 15);
 ```
 
+In Excel a time of the day and a duration are numbers too: parts of a day. With a format such as `h:mm` or `[h]:mm:ss`
+ their `value` is a Date that counts from 1899-12-30, as in ExcelJS. `duration` gives the time in milliseconds:
+
+```javascript
+// a cell that shows 36:00:00
+cell.value; // 1899-12-31T12:00:00.000Z
+cell.duration; // 129600000
+
+// and to write one
+cell.value = milliseconds / 86400000;
+cell.numFmt = '[h]:mm:ss';
+```
+
+The first days of 1900 are what Excel shows if the format has a year or a month: the number 1 is 1900-01-01.
+ Excel also has a day 1900-02-29, that never was. It is read as 1900-02-28.
+
 ## Hyperlink Value[⬆](#contents)<!-- Link generated with jump2header -->
 
 Enum: Excel.ValueType.Hyperlink

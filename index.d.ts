@@ -554,6 +554,12 @@ export interface Cell extends Style, Address {
 	value: CellValue;
 
 	/**
+	 * The number, date or result of the cell as a time in milliseconds. For cells with a duration (`[h]:mm`) or a
+	 * time of the day (`h:mm`), whose `value` is a Date in the last days of 1899 or later. 36 hours are 129600000
+	 */
+	readonly duration: number | undefined;
+
+	/**
 	 * comment of the cell
 	 */
 	note: string | Comment;
