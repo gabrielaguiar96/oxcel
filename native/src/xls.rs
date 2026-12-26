@@ -16,7 +16,8 @@ use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
-use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
+use crate::xls_formula::{self as formula, error_text, Context, Why};
+use crate::xls_links::Links;
 use crate::xls_macros;
 use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
@@ -117,10 +118,10 @@ impl Budget {
 
 /// what is in the file and does not go to the workbook, and how many of it
 #[derive(Default)]
-struct NotRead(Vec<(&'static str, usize)>);
+pub struct NotRead(Vec<(&'static str, usize)>);
 
 impl NotRead {
-    fn add(&mut self, what: &'static str, count: usize) {
+    pub fn add(&mut self, what: &'static str, count: usize) {
         match self.0.iter_mut().find(|known| known.0 == what) {
             Some(known) => known.1 += count,
             None if count > 0 => self.0.push((what, count)),
@@ -426,6 +427,7 @@ fn globals<'a>(
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
     let mut looks = Looks::default();
+    let mut links = Links::default();
     if is_bare {
         // there is only a sheet
         g.context.sheets.push("Sheet1".to_string());
@@ -539,23 +541,14 @@ fn globals<'a>(
                 g.bounds.push(Bound { at, state, kind });
             }
             0x01ae => {
-                let source = match (r.data.len(), r.u16(2)) {
-                    (4, Some(0x0401)) => Source::Own,
-                    (4, Some(0x3a01)) => Source::AddIn,
-                    _ => Source::External,
-                };
-                g.context.books.push(Book { source, names: Vec::new() });
+                let book = links.book(&g.context, &r, budget)?;
+                g.context.books.push(book);
             }
-            0x0023 => {
-                if let Some(book) = g.context.books.last() {
-                    let name = match book.source {
-                        Source::AddIn => g.context.string(&mut r.reader(6), true)?,
-                        _ => String::new(),
-                    };
-                    if let Some(book) = g.context.books.last_mut() {
-                        book.names.push(name);
-                    }
-                }
+            0x0023 => links.name(&mut g.context, &r, budget)?,
+            0x0059 => links.sheet(&g.context, &r),
+            0x005a => {
+                let is_whole = links.cells(&g.context, &r, budget)?;
+                g.not_read.add("externalValues", usize::from(!is_whole));
             }
             0x0017 if is_biff8 => {
                 let count = usize::from(r.u16(0).unwrap_or(0));
@@ -568,12 +561,8 @@ fn globals<'a>(
                 }
             }
             0x0017 => {
-                let source = match r.u8(1) {
-                    Some(0x3a) => Source::AddIn,
-                    Some(0x02 | 0x03) => Source::Own,
-                    _ => Source::External,
-                };
-                g.context.books.push(Book { source, names: Vec::new() });
+                let book = links.old_book(&g.context, &r, budget)?;
+                g.context.books.push(book);
             }
             0x0018 => name(&mut g, &r)?,
             0x00eb => {
@@ -589,8 +578,9 @@ fn globals<'a>(
         // the text of the numbers is up to three times as long
         budget.spend(r.data.len() * 3)?;
     }
-    let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
-    g.not_read.add("externalLinks", external);
+    Links::count_lost(&g.context.books, &mut g.not_read);
+    g.meta.push_str(",\"links\":");
+    links.json(&mut g.meta);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
     Ok(g)
 }
@@ -716,24 +706,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     g.context.characters(&mut reader, count, &mut text)?;
     let is_built_in = flags & 0x20 != 0;
     if is_built_in {
-        const NAMES: [&str; 14] = [
-            "Consolidate_Area",
-            "Auto_Open",
-            "Auto_Close",
-            "Extract",
-            "Database",
-            "Criteria",
-            "Print_Area",
-            "Print_Titles",
-            "Recorder",
-            "Data_Form",
-            "Auto_Activate",
-            "Auto_Deactivate",
-            "Sheet_Title",
-            "_FilterDatabase",
-        ];
-        let known = text.chars().next().and_then(|c| NAMES.get(c as usize));
-        text = known.map_or(text, |name| name.to_string());
+        text = formula::built_in_name(&text).map_or(text, str::to_string);
     }
     // only a formula of many thousands of tokens goes on in another record
     let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
