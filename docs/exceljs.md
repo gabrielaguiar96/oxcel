@@ -1036,8 +1036,9 @@ A table goes with its rows and columns too. What is new in the middle of it is a
 
 What you have changed in a table without `commit()` is committed first.
 
-A picture with `editAs: 'oneCell'` goes with the cell that it starts in, one with `'twoCell'` gets bigger and smaller with
- its cells too, and one with `'absolute'` stays.
+A picture with `editAs: 'oneCell'` goes with the cell that it starts in and keeps its size, one with `'twoCell'` gets
+ bigger and smaller with its cells too, and one with `'absolute'` stays in its place on the sheet. The same goes for the
+ charts and shapes of a file.
 
 The formulas of the cells stay as they are, as in ExcelJS. To move them as Excel does:
 

@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const {loadAll, load, write, replace} = require('./kept');
-const {build, rels, drawing, anchor, chartFrame, chart, types} = require('./package');
+const {build, rels, drawing, anchor, chartFrame, chart, shape, types} = require('./package');
 const {random} = require('./random-sheet');
 
 const {engine} = verquire('engine');
@@ -286,5 +286,144 @@ describe('a chart of a template', function() {
     worksheet.insertRow(1, ['title']);
     const down = text => text.replace(/\$(\d+)/g, (_all, row) => `$${Number(row) + 1}`);
     expect((await placesOf(workbook)).charts).to.deep.equal(before.charts.map(list => list.map(down)));
+  });
+});
+
+describe('a chart or a shape of a file', function() {
+  this.timeout(20000);
+
+  const from = '<xdr:from><xdr:col>3</xdr:col><xdr:colOff>7</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>9</xdr:rowOff></xdr:from>';
+  const to = '<xdr:to><xdr:col>8</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>9</xdr:row><xdr:rowOff>9</xdr:rowOff></xdr:to>';
+  const ext = '<xdr:ext cx="100" cy="100"/>';
+  const wrap = (name, attributes, place, content) => `<xdr:${name}${attributes}>${place}${content}<xdr:clientData/></xdr:${name}>`;
+  // two of each kind: a chart and a shape
+  const KINDS = [
+    ['twoCellAnchor', '', from + to],
+    ['twoCellAnchor', ' editAs="twoCell"', from + to],
+    ['twoCellAnchor', ' editAs="oneCell"', from + to],
+    ['twoCellAnchor', ' editAs="absolute"', from + to],
+    ['oneCellAnchor', '', from + ext],
+    ['absoluteAnchor', '', `<xdr:pos x="5" y="5"/>${ext}`],
+  ];
+  const file = async () => {
+    const anchors = KINDS.map((kind, i) => wrap(...kind, i % 2 ? shape(i + 2, `Shape ${i}`, 'text') : chartFrame(i + 2, `rId${i + 1}`)));
+    const charts = [0, 2, 4];
+    return load(
+      await build({
+        sheets: [{name: 'Data', drawing: '../drawings/drawing1.xml'}],
+        parts: {
+          'xl/drawings/drawing1.xml': [drawing(anchors.join('')), types.drawing],
+          'xl/drawings/_rels/drawing1.xml.rels': rels(
+            Object.fromEntries(charts.map(i => [`rId${i + 1}`, ['chart', `../charts/chart${i + 1}.xml`]]))
+          ),
+          ...Object.fromEntries(charts.map(i => [`xl/charts/chart${i + 1}.xml`, [chart(), types.chart]])),
+        },
+      })
+    );
+  };
+  // [column, row, column, row] of each one
+  const read_ = async (workbook, name = 'Data') => {
+    const text = await write(workbook);
+    const xml = text.text(text.drawingOf(name));
+    return allOf(xml, /(<xdr:(?:twoCell|oneCell|absolute)Anchor.*?<\/xdr:(?:twoCell|oneCell|absolute)Anchor>)/g).map(one =>
+      allOf(one, /<xdr:(?:row|col)>(\d+)/g).map(Number)
+    );
+  };
+  const START = [[3, 5, 8, 9], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5], []];
+  const content = worksheet => {
+    worksheet.getCell('Z40').value = 'end';
+  };
+
+  it('goes as its anchor says', async () => {
+    const cases = [
+      [worksheet => worksheet.insertRow(2, []), [3, 6, 8, 10], [3, 6, 8, 10], [3, 5, 8, 9], [3, 6]],
+      [worksheet => worksheet.insertRow(8, []), [3, 5, 8, 10], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5]],
+      [worksheet => worksheet.insertRow(12, []), [3, 5, 8, 9], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5]],
+      [worksheet => worksheet.spliceRows(2, 2), [3, 3, 8, 7], [3, 3, 8, 7], [3, 5, 8, 9], [3, 3]],
+      [worksheet => worksheet.spliceRows(7, 2), [3, 5, 8, 7], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5]],
+      [worksheet => worksheet.spliceColumns(1, 0, []), [4, 5, 9, 9], [4, 5, 9, 9], [3, 5, 8, 9], [4, 5]],
+      [worksheet => worksheet.spliceColumns(6, 0, []), [3, 5, 9, 9], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5]],
+      [worksheet => worksheet.spliceColumns(6, 1), [3, 5, 7, 9], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5]],
+      // it ends where the first new column starts
+      [worksheet => worksheet.spliceColumns(9, 0, []), [3, 5, 8, 9], [3, 5, 8, 9], [3, 5, 8, 9], [3, 5]],
+      // two changes, and nothing below
+      [
+        worksheet => {
+          worksheet.spliceRows(1, 1);
+          worksheet.insertRow(1, []);
+          worksheet.insertRow(7, []);
+          worksheet.spliceRows(41, 1);
+          worksheet.spliceRows(30, 5);
+        },
+        [3, 5, 8, 10],
+        [3, 5, 8, 9],
+        [3, 5, 8, 9],
+        [3, 5],
+      ],
+    ];
+    expect(await read_(await file())).to.deep.equal(START);
+    for (const [change, twoCell, oneCell, absolute, sized] of cases) {
+      // eslint-disable-next-line no-await-in-loop
+      const workbook = await file();
+      const worksheet = workbook.getWorksheet('Data');
+      content(worksheet);
+      change(worksheet);
+      const expected = [twoCell, twoCell, oneCell, absolute, sized, []];
+      for (let i = 0; i < 2; i++) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await read_(workbook), `${change}`).to.deep.equal(expected);
+      }
+    }
+  });
+
+  it('keeps its size and its place if the rows are not all the same', async () => {
+    const workbook = await file();
+    const worksheet = workbook.getWorksheet('Data');
+    content(worksheet);
+    worksheet.getRow(1).height = 60;
+    worksheet.spliceRows(1, 1);
+    // 60 points are 4 rows of 15
+    expect(await read_(workbook)).to.deep.equal([[3, 4, 8, 8], [3, 4, 8, 8], [3, 4, 8, 8], [3, 8, 8, 12], [3, 4], []]);
+    worksheet.getRow(6).height = 60;
+    worksheet.spliceRows(6, 1);
+    expect(await read_(workbook)).to.deep.equal([[3, 4, 8, 7], [3, 4, 8, 7], [3, 4, 8, 11], [3, 11, 8, 15], [3, 4], []]);
+  });
+
+  it('does not move that of a copy of the sheet, also after JSON', async () => {
+    const workbook = await file();
+    const worksheet = workbook.getWorksheet('Data');
+    content(worksheet);
+    worksheet.insertRow(2, []);
+    const copy = workbook.addWorksheet('Copy');
+    copy.model = {...JSON.parse(JSON.stringify(worksheet.model)), name: 'Copy', id: copy.id};
+    worksheet.insertRow(8, []);
+    const [twoCell, oneCell] = [[3, 6, 8, 11], [3, 6, 8, 10]];
+    expect(await read_(workbook)).to.deep.equal([twoCell, twoCell, oneCell, START[3], [3, 6], []]);
+    expect(await read_(workbook, 'Copy')).to.deep.equal([oneCell, oneCell, oneCell, START[3], [3, 6], []]);
+  });
+
+  it('that is a button is in one place in all the parts', async () => {
+    // columns 9 and 10, and rows 2 to 4
+    const placesOfButton = async workbook => {
+      const own = await write(workbook);
+      const sheet = own.text(own.sheets.find(({name}) => name === 'Data').part);
+      const control = /<control shapeId="1026".*?<\/control>/.exec(sheet)[0];
+      const numbers = xml => allOf(xml, /<(?:xdr:)?(?:row|col)(?: [^>]*)?>(\d+)/g).map(Number);
+      const button = allOf(own.text(own.drawingOf('Data')), /(<xdr:twoCellAnchor.*?<\/xdr:twoCellAnchor>)/g).find(xml => /id="1026"/.test(xml));
+      const [vml] = own.names.filter(name => /vmlDrawing/.test(name) && /_x0000_s1026/.test(own.text(name)));
+      const box = /id="_x0000_s1026".*?<x:Anchor>([^<]*)/s.exec(own.text(vml))[1].split(',').map(Number);
+      return [numbers(control), numbers(button), [0, 2, 4, 6].map(i => box[i])];
+    };
+    const workbook = await loadAll();
+    const start = [8, 1, 9, 3];
+    expect(await placesOfButton(workbook)).to.deep.equal([start, start, start]);
+    const worksheet = workbook.getWorksheet('Data');
+    // it goes with its cells and keeps its size
+    worksheet.insertRow(3, []);
+    expect(await placesOfButton(workbook)).to.deep.equal([start, start, start]);
+    worksheet.insertRow(1, []);
+    worksheet.spliceColumns(1, 0, []);
+    const now = [9, 2, 10, 4];
+    expect(await placesOfButton(workbook)).to.deep.equal([now, now, now]);
   });
 });

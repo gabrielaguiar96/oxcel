@@ -200,7 +200,8 @@ const summaryOf = ({sheet, place, xml}) => {
       const [after] = charts;
       expect(before.sheet).to.equal('Kinds');
       expect(formulas(after)).to.deep.equal(formulas(before).map(down));
-      expect(after.place).to.deep.equal([before.place[0] + 1, before.place[1]]);
+      // LibreOffice says in this file that its charts do not move with the cells
+      expect(after.place).to.deep.equal(before.place);
       const [kinds, copies] = ['Kinds', 'Copy'].map(name => charts.filter(({sheet}) => sheet === name));
       expect(copies).to.have.length(kinds.length);
       expect(formulas(copies[0])).to.deep.equal(formulas(after));
