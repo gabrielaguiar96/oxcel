@@ -2678,8 +2678,146 @@ export namespace stream {
 			addWorkbook(): Promise<void>;
 		}
 
+		/**
+		 * What a `Worksheet` has, and the sheet of a `WorkbookWriter` does not
+		 */
+		type NotInWorksheetWriter =
+			| 'hasMerges'
+			| 'actualRowCount'
+			| 'columnCount'
+			| 'lastColumn'
+			| 'actualColumnCount'
+			| 'spliceColumns'
+			| 'rowCount'
+			| 'findRows'
+			| 'spliceRows'
+			| 'insertRow'
+			| 'insertRows'
+			| 'duplicateRow'
+			| 'getRows'
+			| 'getSheetValues'
+			| 'mergeCellsWithoutStyle'
+			| 'unMergeCells'
+			| 'fillFormula'
+			| 'addImage'
+			| 'getImages'
+			| 'model'
+			| 'addTable'
+			| 'getTable'
+			| 'removeTable'
+			| 'getTables';
+
+		/**
+		 * The sheet of a `WorkbookWriter`, with only what it has. With this type, the compiler stops at
+		 * what does not work in a stream:
+		 *
+		 * `const sheet: stream.xlsx.WorksheetWriter = writer.addWorksheet('Data');`
+		 */
+		interface WorksheetWriter extends Omit<Worksheet, NotInWorksheetWriter> {
+			/**
+			 * True after `commit()`
+			 */
+			readonly committed?: boolean;
+		}
+
+		/**
+		 * What `addWorksheet` of a `WorkbookWriter` gives. It goes where a `Worksheet` goes, as in
+		 * ExcelJS, but an editor strikes out what does not work in a stream. `WorksheetWriter` is the
+		 * type without that
+		 */
+		interface WorksheetOfWriter extends Worksheet {
+			/**
+			 * True after `commit()`
+			 */
+			readonly committed?: boolean;
+			/** @deprecated It does not exist in a stream */
+			readonly hasMerges: Worksheet['hasMerges'];
+			/** @deprecated It does not exist in a stream */
+			readonly actualRowCount: Worksheet['actualRowCount'];
+			/** @deprecated It does not exist in a stream */
+			readonly columnCount: Worksheet['columnCount'];
+			/** @deprecated It does not exist in a stream */
+			readonly lastColumn: Worksheet['lastColumn'];
+			/** @deprecated It does not exist in a stream */
+			readonly actualColumnCount: Worksheet['actualColumnCount'];
+			/** @deprecated It does not exist in a stream */
+			spliceColumns: Worksheet['spliceColumns'];
+			/** @deprecated It does not exist in a stream */
+			readonly rowCount: Worksheet['rowCount'];
+			/** @deprecated It does not exist in a stream */
+			findRows: Worksheet['findRows'];
+			/** @deprecated It does not exist in a stream */
+			spliceRows: Worksheet['spliceRows'];
+			/** @deprecated It does not exist in a stream */
+			insertRow: Worksheet['insertRow'];
+			/** @deprecated It does not exist in a stream */
+			insertRows: Worksheet['insertRows'];
+			/** @deprecated It does not exist in a stream */
+			duplicateRow: Worksheet['duplicateRow'];
+			/** @deprecated It does not exist in a stream */
+			getRows: Worksheet['getRows'];
+			/** @deprecated It does not exist in a stream */
+			getSheetValues: Worksheet['getSheetValues'];
+			/** @deprecated It does not exist in a stream */
+			mergeCellsWithoutStyle: Worksheet['mergeCellsWithoutStyle'];
+			/** @deprecated It does not exist in a stream */
+			unMergeCells: Worksheet['unMergeCells'];
+			/** @deprecated It does not exist in a stream */
+			fillFormula: Worksheet['fillFormula'];
+			/** @deprecated It does not exist in a stream */
+			addImage: Worksheet['addImage'];
+			/** @deprecated It does not exist in a stream */
+			getImages: Worksheet['getImages'];
+			/** @deprecated It does not exist in a stream */
+			model: Worksheet['model'];
+			/** @deprecated It does not exist in a stream */
+			addTable: Worksheet['addTable'];
+			/** @deprecated It does not exist in a stream */
+			getTable: Worksheet['getTable'];
+			/** @deprecated It does not exist in a stream */
+			removeTable: Worksheet['removeTable'];
+			/** @deprecated It does not exist in a stream */
+			getTables: Worksheet['getTables'];
+		}
+
 
 		interface WorkbookStreamReaderOptions {
+			addWorksheet(name?: string, options?: Partial<AddWorksheetOptions>): WorksheetOfWriter;
+			getWorksheet(idOrName?: number | string): WorksheetOfWriter | undefined;
+			/** @deprecated A stream does not write it */
+			company: string;
+			/** @deprecated A stream does not write it */
+			manager: string;
+			/** @deprecated It does not exist in a stream */
+			properties: WorkbookProperties;
+			/** @deprecated It does nothing in a stream */
+			moveFormulas: boolean;
+			/** @deprecated It does not exist in a stream, which writes to its `stream` or `filename` */
+			readonly xlsx: Xlsx;
+			/** @deprecated It does not exist in a stream */
+			readonly csv: Csv;
+			/** @deprecated It does not exist in a stream */
+			model: WorkbookModel;
+			/** @deprecated It does not exist in a stream. `getWorksheet` does */
+			worksheets: Worksheet[];
+			/** @deprecated It does not exist in a stream */
+			readonly chartsheets: Chartsheet[];
+			/** @deprecated In a stream this is an error */
+			addChartsheet(
+				name: string,
+				chart: ChartOptions,
+				options?: { state?: WorksheetState; properties?: { tabColor?: ChartColor } }
+			): Chartsheet;
+			/** @deprecated It does not exist in a stream */
+			removeChartsheet(chartsheet: Chartsheet): void;
+			/** @deprecated It does not exist in a stream */
+			removeWorksheetEx(worksheet: Worksheet): void;
+			/** @deprecated It does not exist in a stream */
+			removeWorksheet(idOrName: number | string): void;
+			/** @deprecated It does not exist in a stream */
+			eachSheet(callback: (worksheet: Worksheet, id: number) => void): void;
+			/** @deprecated It does not exist in a stream */
+			clearThemes(): void;
 			/**
 			 * @default 'emit'
 			 */

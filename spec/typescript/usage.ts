@@ -125,6 +125,17 @@ export async function streams() {
 
   for await (const reader of new stream.xlsx.WorkbookReader('a.xlsx', {})) {
     const name: string = reader.name;
+  // with this type, what does not work in a stream is an error
+  const sheet: stream.xlsx.WorksheetWriter = writer.addWorksheet('two');
+  sheet.columns = [{key: 'a', width: 9}];
+  sheet.addRows([[1], {a: 2}]);
+  sheet.eachRow((row, number) => row.number === number);
+  sheet.addChart({type: 'pie', data: 'A1:B3'}, 'D2');
+  // @ts-expect-error
+  sheet.insertRow(1, []);
+  // @ts-expect-error
+  sheet.addTable({name: 'Table', ref: 'A1', columns: [], rows: []});
+  sheet.commit();
     const column: Column = reader.getColumn(1);
     for await (const row of reader) {
       const typed: Row = row;
