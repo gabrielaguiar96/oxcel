@@ -155,6 +155,10 @@ pub struct Rules {
     areas: HashMap<u16, Area>,
     /// the group of the next rule
     now: Option<u16>,
+    /// how many rules the groups should have and do not
+    pub missing: usize,
+    /// and the last one of them
+    expected: usize,
 }
 
 impl Rules {
@@ -175,8 +179,11 @@ impl Rules {
         self.now = None;
         let bytes = r.whole(if is_new { 12 } else { 0 });
         let mut bytes = Bytes(&bytes);
-        // how many rules, the number, and the range around all
-        let Some(id) = bytes.u16().and_then(|_| bytes.u16()).filter(|_| bytes.take(8).is_some()) else {
+        // LibreOffice says how many there are, and then does not write those that it cannot
+        self.expected = bytes.u16().unwrap_or(0).into();
+        self.missing += self.expected;
+        // the number, and the range around all
+        let Some(id) = bytes.u16().filter(|_| bytes.take(8).is_some()) else {
             return Ok(());
         };
         let Some(area) = Area::new(&mut bytes, false, budget)? else {
@@ -196,6 +203,10 @@ impl Rules {
     /// `priority,flags,template,parameters,values`
     pub fn rule(&mut self, context: &Context, r: &Record, is_new: bool, budget: &mut Budget) -> Result<bool> {
         budget.spend(RULE_SIZE + r.data.len() * 4)?;
+        if self.expected > 0 {
+            self.expected -= 1;
+            self.missing -= 1;
+        }
         let Some((id, area)) = self.now.and_then(|id| Some((id, self.areas.get(&id)?))) else {
             return Ok(false);
         };
@@ -226,6 +237,7 @@ impl Rules {
         // here the number has no other bit before it, as in a group
         if is_new != 0 {
             self.now = Some(id);
+            self.expected = 0;
         } else if more(&mut bytes, id, &mut out).is_some() {
             separate(&mut self.conditions);
             self.conditions.push_str(&out);

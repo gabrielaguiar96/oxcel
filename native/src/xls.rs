@@ -1267,6 +1267,9 @@ fn sheet<'a>(
         }
     }
     meta.push(']');
+    if rules.missing > 0 {
+        not_read.add("conditionalFormattings", rules.missing);
+    }
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
