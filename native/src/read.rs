@@ -93,7 +93,7 @@ pub struct Limits {
     pub max_cols: usize,
     pub max_total: usize,
     pub max_file: usize,
-    /// lib/isolated has it. Then an empty text is a result too: ExcelJS takes it for no result
+    /// lib/isolated has it
     pub filled: Option<MaxFilled>,
     /// for WorksheetReader. It has rules of its own for formulas, and for texts without characters
     /// or with white space around them. The cells where it matters it gets as text
@@ -686,8 +686,8 @@ fn parse_cell(
                 .as_ref()
                 .and_then(|share| share.kind.as_ref())
                 .is_some_and(|kind| !kind.is_empty());
-        let is_empty_result = limits.filled.is_some() && has_formula && t == T::Str && text == Some(b"");
-        let text = text.filter(|text| !text.is_empty());
+        // a text without characters is a result too, of =IF(A1="","",A1)
+        let text = text.filter(|text| !text.is_empty() || (t == T::Str && has_formula));
         let inline = inline.filter(|text| !text.is_empty());
         if let (true, Some(text)) = (known, text) {
             let number = match t {
@@ -722,9 +722,6 @@ fn parse_cell(
             } else {
                 value = s.strings.push(&text) as f64;
             }
-        } else if known && is_empty_result {
-            kind = RESULT;
-            value = s.strings.push("") as f64;
         }
 
         // attributes that a cell without a formula keeps
