@@ -8,6 +8,12 @@ use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_text::{latin1, utf16, CodePage};
 
 pub const CONTINUE: u16 = 0x003c;
+/// no record that Excel writes is longer
+const LONGEST: usize = 8224;
+/// how many good records there are after a place, if a record starts there
+const ENOUGH: usize = 6;
+/// how many records with a wrong length a file may have. Each one costs time
+const MAX_REPAIRS: usize = 16;
 
 pub struct Record<'a> {
     pub kind: u16,
@@ -19,15 +25,44 @@ pub struct Record<'a> {
 pub struct Records<'a> {
     pub stream: &'a [u8],
     pub at: usize,
+    /// how many had a wrong length
+    pub repairs: usize,
 }
 
 impl<'a> Records<'a> {
+    pub fn new(stream: &'a [u8], at: usize) -> Self {
+        Records { stream, at, repairs: 0 }
+    }
+
     fn take(&mut self) -> Option<(u16, &'a [u8])> {
         let kind = u16_at(self.stream, self.at)?;
         let from = self.at + 4;
-        let data = self.stream.get(from..from + usize::from(u16_at(self.stream, self.at + 2)?))?;
+        let mut end = from + usize::from(u16_at(self.stream, self.at + 2)?);
+        if end - from > LONGEST && self.repairs < MAX_REPAIRS && !self.is_start(end, usize::MAX) {
+            // the length is wrong, and the next record is the first place that looks like one
+            self.repairs += 1;
+            end = (from..=from + LONGEST).find(|at| self.is_start(*at, LONGEST)).unwrap_or(end);
+        }
+        let data = self.stream.get(from..end)?;
         self.at = from + data.len();
         Some((kind, data))
+    }
+
+    /// If some records start here, one after the other. Some programs write long ones
+    fn is_start(&self, mut at: usize, longest: usize) -> bool {
+        for _ in 0..ENOUGH {
+            if at == self.stream.len() {
+                return true;
+            }
+            let (Some(kind), Some(size)) = (u16_at(self.stream, at), u16_at(self.stream, at + 2)) else {
+                return false;
+            };
+            at += 4 + usize::from(size);
+            if !(1..0x1100).contains(&kind) || usize::from(size) > longest || at > self.stream.len() {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -45,6 +80,50 @@ impl<'a> Iterator for Records<'a> {
             more.push(data);
         }
         Some(Record { kind, data, more })
+    }
+}
+
+/// How many bytes a record has at least, in the files of Excel and of other programs. Not for those
+/// of the cells, nor for those that say it themselves
+pub fn least(kind: u16, is_biff8: bool) -> usize {
+    let of = |new, old| if is_biff8 { new } else { old };
+    match kind {
+        // how a sheet looks and calculates
+        0x000c | 0x000d | 0x000f | 0x0011..=0x0013 | 0x0019 | 0x0022 | 0x002a | 0x002b | 0x0055 | 0x005f | 0x0063 => 2,
+        0x0081 | 0x0083 | 0x0084 | 0x0099 | 0x00dd => 2,
+        0x0010 | 0x0026..=0x0029 => 8,
+        0x001d => 9,
+        0x003d | 0x0041 | 0x023e => 10,
+        0x00a0 | 0x0225 | 0x0293 => 4,
+        0x00a1 => 34,
+        0x00ae => 6,
+        0x0862 => 20,
+        0x0867 => 19,
+        0x088b => 16,
+        // charts
+        0x086b => 16,
+        0x100b | 0x100c | 0x1018 | 0x101a | 0x101c | 0x1021 | 0x1024 | 0x1026 | 0x103f | 0x1045 | 0x1046 | 0x104a => 2,
+        0x104e | 0x105d | 0x105f | 0x1065 => 2,
+        0x1032 => 4,
+        0x1027 => 6,
+        0x1017 => 6,
+        0x1019 => of(6, 4),
+        0x101b => of(6, 0),
+        0x1006 | 0x1020 | 0x1051 | 0x1064 => 8,
+        0x1003 => of(12, 8),
+        0x1007 => of(12, 10),
+        0x1009 | 0x100a => of(16, 12),
+        0x1060 => 10,
+        0x103a | 0x105b => 14,
+        0x1002 => 16,
+        0x101d | 0x1041 | 0x1062 => 18,
+        0x1014 | 0x1015 | 0x104f | 0x1061 => 20,
+        0x101e => of(30, 26),
+        0x1025 => of(32, 26),
+        0x104b => 28,
+        0x101f => 42,
+        0x1044 => of(4, 3),
+        _ => 0,
     }
 }
 

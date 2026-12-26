@@ -14,6 +14,8 @@ pub enum Fail {
     Refused(String),
     /// an error for the user
     Error(String),
+    /// the same, for a part of an .xls that is not whole. Who asked for it may go on without it
+    Damaged(String),
     /// what comes out of the zip has this many bytes more than the zip
     TooBig(usize),
     /// more than the caller wants. The text is the name of the limit

@@ -127,6 +127,23 @@ const stream = ({sheets, globals = [font('Arial'), xf()], after = [], version}) 
   return cat(start, ...bounds(at), end, ...bodies);
 };
 
+// the records of a file of another program: a stream of 4096 bytes or more
+const workbookOf = bytes => {
+  const sector = id => bytes.subarray((id + 1) * SECTOR, (id + 2) * SECTOR);
+  const word = at => bytes.readUInt32LE(at);
+  const fat = [].concat(
+    ...Array.from({length: word(44)}, (_, i) => sector(word(76 + i * 4))).map(list => Array.from({length: SECTOR / 4}, (_, i) => list.readUInt32LE(i * 4)))
+  );
+  const read = start => {
+    const parts = [];
+    for (let id = start; id !== END; id = fat[id]) parts.push(sector(id));
+    return cat(...parts);
+  };
+  const directory = read(word(48));
+  const at = directory.indexOf(Buffer.from('Workbook\0', 'utf16le'));
+  return read(directory.readUInt32LE(at + 116)).subarray(0, directory.readUInt32LE(at + 120));
+};
+
 // one sheet with these records
 const file = (records, more = {}) => container({Workbook: stream({sheets: [{name: 'Sheet1', records}], ...more})});
 
@@ -243,4 +260,4 @@ module.exports = {
   usualShape,
   list,
   pictures,
-u8, u16, u32, f64, cat, record, characters, text8, text16, BOF, EOF, font, format, xf, number, label, shared, formula, container, stream, file};
+u8, u16, u32, f64, cat, record, characters, text8, text16, BOF, EOF, font, format, xf, number, label, shared, formula, container, workbookOf, stream, file};

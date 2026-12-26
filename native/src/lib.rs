@@ -67,7 +67,7 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
     .unwrap_or_else(|_| kinds::refuse("the engine panicked"));
     result.map_err(|fail| match fail {
         Fail::Refused(why) => Error::from_reason(format!("{REFUSED}{why}")),
-        Fail::Error(message) => Error::from_reason(message),
+        Fail::Error(message) | Fail::Damaged(message) => Error::from_reason(message),
         Fail::TooBig(total) => Error::from_reason(format!("{TOO_BIG}{total}")),
         Fail::Over(limit) => Error::from_reason(format!("{OVER}{limit}")),
     })

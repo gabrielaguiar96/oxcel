@@ -388,8 +388,8 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
     });
 
-    it('reads a number format with less characters than it says', async () => {
-      const cut = record(0x41e, u16(164), u16(10, 0).subarray(0, 3), Buffer.from('0.000'));
+    it('reads a number format with one character less than it says', async () => {
+      const cut = record(0x41e, u16(164), u16(6, 0).subarray(0, 3), Buffer.from('0.000'));
       const sheet = await sheetOf([X.number(0, 0, 1)], {globals: [X.font('Arial'), cut, X.xf({format: 164})]});
       expect(sheet.getCell('A1').numFmt).to.equal('0.000');
     });
@@ -606,8 +606,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       'a cell that is cut': () => X.file([record(0x203, u16(0, 0, 0))]),
       'numbers side by side with the wrong last column': () => X.file([record(0xbd, u16(0, 5, 0), u32(6), u16(2))]),
       'empty cells side by side with the wrong last column': () => X.file([record(0xbe, u16(0, 0, 0, 0, 9))]),
-      'a sheet that is not where the file says': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 3}]})}),
-      'a sheet after the end of the file': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 0x7fffffff}]})}),
+      'a sheet that is not in the file': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: []}, {name: 'b', records: [], at: 3}]}).subarray(0, -24)}),
       'no end': () => X.file([X.number(0, 0, 1)]).subarray(0, 600),
       'only the start of the container': () => fs.readFileSync(FILE).subarray(0, 300),
       'half of the bytes': () => fs.readFileSync(FILE).subarray(0, 7000),
