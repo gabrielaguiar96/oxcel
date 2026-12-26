@@ -158,8 +158,8 @@ describe('the size of a note', () => {
     ws.getCell('B4').note = note({width: 300, height: 200});
     ws.getCell('XFD9').note = note({width: 128, height: 20});
     ws.getCell('A1048576').note = note({width: 64});
-    const file = await write(wb);
-    expect(sizes(file)).to.deep.equal([
+    const written = await write(wb);
+    expect(sizes(written)).to.deep.equal([
       ['2, 6, 1, 14, 4, 2, 5, 16', 97.8, 59.1],
       // from 6 in C: 58, 145 in D, 64 in E and 33. From 14 in 3: 6, 20, 100, 60 and 14
       ['2, 6, 2, 14, 5, 33, 8, 14', 225, 150],
@@ -169,7 +169,7 @@ describe('the size of a note', () => {
     const again = await load(await wb.xlsx.writeBuffer());
     // a note that is only text is a string, and it still has its size
     expect(again.worksheets[0].getCell('B4').note).to.equal(SMALL);
-    expect(sizes(await write(again))).to.deep.equal(sizes(file));
+    expect(sizes(await write(again))).to.deep.equal(sizes(written));
   });
 
   it('is there after load when the note is more than text', async () => {

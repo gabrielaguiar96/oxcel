@@ -188,7 +188,6 @@ describe('page breaks', () => {
 });
 
 describe('the page setup of a file', () => {
-  const SHEET = 'xl/worksheets/sheet1.xml';
   const read = async setup =>
     load(await patchFile(await create().wb.xlsx.writeBuffer(), {[SHEET]: xml => xml.replace(/<pageSetup [^>]*>/, setup)}));
   const setupOf = async wb => ((await write(wb)).text(SHEET).match(/<pageSetup[^>]*>/) || [''])[0];
@@ -234,7 +233,6 @@ describe('the page setup of a file', () => {
 });
 
 describe('the lock of a sheet', () => {
-  const SHEET = 'xl/worksheets/sheet1.xml';
   const read = async (protection, more = '') =>
     load(
       await patchFile(await create().wb.xlsx.writeBuffer(), {
