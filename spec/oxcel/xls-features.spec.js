@@ -311,21 +311,30 @@ describe('what an .xls has around its cells', () => {
       ]);
     });
 
-    it('a conditional format with a format of the program, and with the usual color of a text', async () => {
+    it('a conditional format with a number format of the program', async () => {
+      // their numbers are not those that a cell has
+      const records = [21, 30, 14, 0, 4].flatMap((id, i) => [
+        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(0x0237ffff), u16(0), u8(0, id), u8(0x1d, 1)),
+      ]);
+      const {workbook} = await save(records);
+      const formatsOf = book => book.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style.numFmt);
+      const formats = ['d-mmm', '@', '0.00%', 'General', '#,##0.00'];
+      expect(formatsOf(workbook)).to.deep.equal(formats);
+      const saved = formatsOf(await load(await workbook.xlsx.writeBuffer()));
+      expect(saved.map(({formatCode}) => formatCode)).to.deep.equal(formats);
+    });
+
+    it('a conditional format with the usual color of a text', async () => {
       const font = Buffer.alloc(118);
       u32(0xffffffff, 2, 400, 0).copy(font, 64);
       u32(0x7fff, 0, 0x9a, 1, 1, 1).copy(font, 80);
-      // their numbers are not those that a cell has
-      const looks = [...[21, 30, 14].map(id => [0x0237ffff, u8(0, id)]), [0x043fffff, font]];
-      const records = looks.flatMap(([flags, look], i) => [
-        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
-        record(0x1b1, u8(2, 0), u16(2, 0), u32(flags), u16(0), look, u8(0x1d, 1)),
+      const {workbook, parts} = await save([
+        record(0x1b0, u16(1, 2), u16(0, 0, 0, 0), u16(1, 0, 0, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(0x043fffff), u16(0), font, u8(0x1d, 1)),
       ]);
-      const {workbook, parts} = await save(records);
-      const styles = workbook.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style);
-      expect(styles.map(({numFmt}) => numFmt)).to.deep.equal(['d-mmm', '@', '0.00%', undefined]);
-      expect(styles[3].font.color).to.deep.equal({auto: true});
-      expect(parts['xl/styles.xml']).to.include('formatCode="d-mmm"').and.include('<color auto="1"/>');
+      expect(workbook.worksheets[0].conditionalFormattings[0].rules[0].style.font.color).to.deep.equal({auto: true});
+      expect(parts['xl/styles.xml']).to.include('<color auto="1"/>');
     });
 
     it('a conditional format that takes something away from a cell', async () => {
