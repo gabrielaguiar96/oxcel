@@ -11,16 +11,14 @@ A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a R
 
 ## Install
 
-Nothing changes in your code if you install it under the name of ExcelJS:
+```sh
+npm install @oxcel/exceljs@beta
+```
+
+If you use ExcelJS already, you can install it under that name, and nothing changes in your code:
 
 ```sh
 npm install exceljs@npm:@oxcel/exceljs@beta
-```
-
-Or use its own name:
-
-```sh
-npm install @oxcel/exceljs@beta
 ```
 
 ```js
