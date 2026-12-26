@@ -186,3 +186,49 @@ describe('page breaks', () => {
     expect((await load(buffer)).worksheets[0].rowBreaks).to.deep.equal([{id: 2, man: 1}]);
   });
 });
+
+describe('the page setup of a file', () => {
+  const SHEET = 'xl/worksheets/sheet1.xml';
+  const read = async setup =>
+    load(await patchFile(await create().wb.xlsx.writeBuffer(), {[SHEET]: xml => xml.replace(/<pageSetup [^>]*>/, setup)}));
+  const setupOf = async wb => ((await write(wb)).text(SHEET).match(/<pageSetup[^>]*>/) || [''])[0];
+
+  it('gets nothing that was not there', async () => {
+    for (const setup of [
+      '',
+      '<pageSetup paperSize="9"/>',
+      '<pageSetup orientation="landscape"/>',
+      '<pageSetup paperSize="9" orientation="portrait" scale="100" copies="1"/>',
+      // only the number, and it is not in use
+      '<pageSetup firstPageNumber="5"/>',
+      '<pageSetup firstPageNumber="5" useFirstPageNumber="0"/>',
+      '<pageSetup firstPageNumber="0" useFirstPageNumber="1"/>',
+      '<pageSetup blackAndWhite="false" draft="true" cellComments="asDisplayed" errors="displayed"/>',
+    ]) {
+      const wb = await read(setup);
+      expect(await setupOf(wb)).to.equal(setup);
+      // in another sheet too
+      const other = new ExcelJS.Workbook();
+      other.addWorksheet('S').model = wb.worksheets[0].model;
+      expect(await setupOf(other)).to.equal(setup);
+    }
+  });
+
+  it('can be read as before, and changed', async () => {
+    const wb = await read('<pageSetup paperSize="9" draft="true"/>');
+    const {pageSetup} = wb.worksheets[0];
+    expect(pageSetup).to.include({scale: 100, copies: 1, firstPageNumber: 1, useFirstPageNumber: false, orientation: 'portrait', draft: true});
+    Object.assign(pageSetup, {paperSize: 8, scale: 50, firstPageNumber: 3, draft: false});
+    expect(await setupOf(wb)).to.equal('<pageSetup paperSize="8" scale="50" firstPageNumber="3" useFirstPageNumber="1"/>');
+    Object.assign(pageSetup, {firstPageNumber: undefined, scale: 100});
+    expect(await setupOf(wb)).to.equal('<pageSetup paperSize="8"/>');
+  });
+
+  it('numbers the pages from the number that a new sheet says', async () => {
+    const setup = async pageSetup => setupOf(create({pageSetup}).wb);
+    expect(await setup({firstPageNumber: 1})).to.include(' firstPageNumber="1" useFirstPageNumber="1"');
+    expect(await setup({firstPageNumber: 0})).to.include(' firstPageNumber="0" useFirstPageNumber="1"');
+    expect(await setup({firstPageNumber: 7, useFirstPageNumber: false})).not.to.include('useFirst');
+    expect(await setup({cellComments: 'asDisplayed'})).to.include(' cellComments="asDisplayed"');
+  });
+});
