@@ -154,7 +154,7 @@ All are environment variables, and all are optional.
 - `useSharedStrings: false` works in `xlsx.writeFile`, `write` and `writeBuffer`: the texts are in the sheets.
 - `WorkbookReader` gives what ExcelJS loses: the names of the sheets in files of openpyxl, the dates (with `styles: 'cache'`) if the styles come after the sheets, `hidden` of rows and columns, `worksheet.columns`, and the result of a formula that is an error or `true`/`false` (there it is `NaN`, 1 or 0).
 - In CSV, `parserOptions.headers` works (there it is an error), a field with nothing but spaces stays a text (there it is 0), and `encoding` can be `latin1` or `utf16le` in all three ways to write (there it is always UTF-8).
-- In the clones of a shared formula, ExcelJS also changes what only looks like a cell: `'Q1 2024'!A1` becomes `'Q2 2024'!A2`, and so do texts and names of table columns. oxcel changes only the cells, and a cell out of the sheet is `#REF!`.
+- In the clones of a shared formula, ExcelJS also changes what only looks like a cell: `'Q1 2024'!A1` becomes `'Q2 2024'!A2`, and so do texts and names of table columns. oxcel changes only the cells, and a cell out of the sheet is `#REF!`. It also moves whole columns and rows (`B:C` becomes `C:D`), which ExcelJS leaves as they are.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.

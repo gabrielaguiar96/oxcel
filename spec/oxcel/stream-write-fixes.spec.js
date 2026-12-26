@@ -219,7 +219,7 @@ describe('streaming writer, corrections', () => {
 
     it('takes no time for a formula made to be slow', () => {
       const start = Date.now();
-      ['-', 'A-', 'A1', '$', 'a!', '[', '[a', '"\'', '('].forEach(part => slideFormula(part.repeat(100000 / part.length), 'A1', 'B2'));
+      ['-', 'A-', 'A1', '$', 'a!', '[', '[a', '"\'', '(', 'A:', 'A:A', '1:', '1:1', ':', '$A:$'].forEach(part => slideFormula(part.repeat(100000 / part.length), 'A1', 'B2'));
       expect(Date.now() - start).to.be.below(1000);
     });
 
@@ -231,6 +231,21 @@ describe('streaming writer, corrections', () => {
       expect(slide('IF(A1="A1","see B2",Tab[Col1]+[1]Plan1!A1)')).to.equal('IF(B2="A1","see B2",Tab[Col1]+[1]Plan1!B2)');
       expect(slide('ABCD1+total.A1+ação1+1E5+A1:B$2')).to.equal('ABCD1+total.A1+ação1+1E5+B2:C$2');
       expect(slideFormula('Plan1!A1', 'B2', 'A1')).to.equal('Plan1!#REF!');
+    });
+
+    it('moves whole columns and rows', () => {
+      const slide = (formula, to) => slideFormula(formula, 'B2', to);
+      expect(slide('VLOOKUP(A2,Plan2!B:C,2,0)', 'C2')).to.equal('VLOOKUP(B2,Plan2!C:D,2,0)');
+      expect(slide('SUM(A:A)+SUM(1:1)', 'C2')).to.equal('SUM(B:B)+SUM(1:1)');
+      expect(slide('SUM(A:A)+SUM(1:1)', 'B3')).to.equal('SUM(A:A)+SUM(2:2)');
+      expect(slide('$A:B+$A:$B+A:$B+$1:2+$1:$2+1:$2', 'C3')).to.equal('$A:C+$A:$B+B:$B+$1:3+$1:$2+2:$2');
+      expect(slide("'a:b'!C:C+\"D:D\"+T[E:E]+a1:INDEX(B:B,3)", 'C3')).to.equal("'a:b'!D:D+\"D:D\"+T[E:E]+B2:INDEX(C:C,3)");
+      // sheets from one to another, names, and what is no range
+      const others = 'Jan:Mar!$A$1+a:b!$A$1+total:x+ABCD:ABCE+XFE:XFE+x.A:$B$1+0:0+1:1048577+é:é+A:$1';
+      expect(slide(others, 'C3')).to.equal(others);
+      expect(slide('Plan1!A:B+1:2', 'A1')).to.equal('Plan1!#REF!+#REF!');
+      expect(slide('XFC:XFD', 'C2')).to.equal('#REF!');
+      expect(slide('1048575:1048576', 'B3')).to.equal('#REF!');
     });
 
     it('random ones', async () => {
