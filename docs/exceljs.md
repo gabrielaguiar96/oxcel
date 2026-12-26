@@ -1191,6 +1191,7 @@ The following table defines the properties supported by cell comments.
 | editAs   | N        | 'absolute' | Use the 'editAs' attribute to specify how the annotation is anchored to the cell  |
 | author   | N        | 'Author' | Who wrote the comment |
 | size     | N        | {width: 124, height: 82} | The size of the box of the comment, in pixels at 96 dpi |
+| visible  | N        | false | Whether the box is always there, and not only when the pointer is on the cell |
 
 ### Cell Comments Size
 
@@ -2261,6 +2262,8 @@ faster or more resilient.
 Options supported when reading XLSX files.
 
 oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as shapes or pivot tables: `{feature, worksheet, count, message}`. Its charts are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+
+oxcel keeps what it has no API for, such as charts, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros)). What it cannot keep is in `workbook.warnings` too. With `ignoreNodes`, what is in those nodes is not kept.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |

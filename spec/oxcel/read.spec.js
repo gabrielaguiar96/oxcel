@@ -93,7 +93,7 @@ const ODD_CELLS = {
   'a value before the formula': '<row r="1"><c r="A1"><v>2</v><f>1+1</f></c></row>',
   'a cell twice': '<row r="1"><c r="A1"><v>1</v></c><c r="A1"><v>2</v></c><c r="C1"><v>3</v></c><c r="B1"><v>4</v></c></row>',
   'rows out of order': '<row r="3"><c r="A3"><v>3</v></c></row><row r="1"><c r="A1"><v>1</v></c></row><row r="3"><c r="B3"><v>4</v></c></row>',
-  'row attributes': '<row r="1" spans="1:2" s="1" customFormat="1" ht="20.5" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1" outlineLevel="2"/><row r="3" hidden="true" ht="0"></row><row r="4" collapsed="1"><c r="B4"><v>1</v></c></row>',
+  'row attributes': '<row r="1" spans="1:2" s="1" customFormat="1" ht="20.5" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1" outlineLevel="2"/><row r="3" hidden="true" ht="0"></row><row r="4" collapsed="0"><c r="B4"><v>1</v></c></row>',
   'single quotes and spaces': "<row  r='1' ><c  r = 'A1'  s='1' ><v>1</v></c >\n<c\n r=\"B1\"><v>2</v></c></row >",
   'single quotes and odd spaces': "<row  r='1' ><c  r = 'A1'  s='1' ><v>1</v></c>\n<c\n r=\"B1\"><v>2</v></c></row>",
   'single quotes': "<row  r='1' ><c  r='A1'  s='1' ><v>1</v></c>\n<c\n r=\"B1\"><v>2</v></c></row>",

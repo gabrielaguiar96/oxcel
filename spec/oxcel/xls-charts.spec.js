@@ -185,6 +185,25 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(namesOf(await save(own_))).to.deep.equal(['#REF!']);
     });
 
+    it('follow their cells when a row comes before them, and are in a copy of their sheet', async () => {
+      const own_ = await load(fs.readFileSync(path.join(DATA, 'charts.xls')));
+      const [before] = chartsOf(await save(own_));
+      const formulas = ({xml}) => all(parse(xml), 'f').map(({text}) => text);
+      const down = text => text.replace(/\$(\d+)/g, (_all, row) => `$${Number(row) + 1}`);
+      own_.getWorksheet('Data').insertRow(1, ['x']);
+      own_.getWorksheet('Kinds').insertRow(1, ['x']);
+      const copy = own_.addWorksheet('Copy');
+      copy.model = {...own_.getWorksheet('Kinds').model, name: 'Copy', id: copy.id};
+      const charts = chartsOf(await save(own_));
+      const [after] = charts;
+      expect(before.sheet).to.equal('Kinds');
+      expect(formulas(after)).to.deep.equal(formulas(before).map(down));
+      expect(after.place).to.deep.equal([before.place[0] + 1, before.place[1]]);
+      const [kinds, copies] = ['Kinds', 'Copy'].map(name => charts.filter(({sheet}) => sheet === name));
+      expect(copies).to.have.length(kinds.length);
+      expect(formulas(copies[0])).to.deep.equal(formulas(after));
+    });
+
     it('are there after the .xlsx is read and saved once more', async () => {
       const again = await save(await load(await workbook.xlsx.writeBuffer()));
       const [ours, first] = [again, saved].map(texts => chartsOf(texts).map(summaryOf));

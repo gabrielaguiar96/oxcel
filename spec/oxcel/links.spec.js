@@ -35,7 +35,7 @@ describe('links', () => {
     // a formula is worth more than its link
     expect(row.getCell(4).formula).to.equal('A1');
     expect(linksOf(await partOf(workbook, SHEET))).to.equal(
-      '<hyperlink ref="A1" tooltip="tip" location="T!B2"/><hyperlink ref="B1" location="&apos;My sheet&apos;!A1:B2"/><hyperlink ref="C1" location="name"/>'
+      '<hyperlink ref="A1" tooltip="tip" location="T!B2"/><hyperlink ref="B1" location="&apos;My sheet&apos;!A1:B2"/><hyperlink ref="C1" location="name"/><hyperlink ref="D1" location="T!A1"/>'
     );
     expect(await partOf(workbook, RELS)).to.equal(undefined);
   });
@@ -72,7 +72,10 @@ describe('links', () => {
     expect(worksheet.getCell('A3').font).to.deep.equal({bold: true});
     expect(worksheet.getCell('E1').master.address).to.equal('D1');
     expect(worksheet.rowCount).to.equal(5);
-    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1', 'ref="B1', 'ref="D1', 'ref="A4', 'ref="A5']);
+    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1:B4', 'ref="D1:E1', 'ref="A5:XFD1048576']);
+    // the cells have one each if they are not the same any more. The formula is one of them
+    worksheet.getCell('A1').value = 'no link';
+    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g).sort()).to.deep.equal(['ref="A4', 'ref="A5:XFD1048576', 'ref="B1', 'ref="B2', 'ref="D1:E1']);
   });
 
   it('keeps the tooltip', async () => {
@@ -99,6 +102,7 @@ describe('links', () => {
     const rows = Array.from({length: 2000}, (_k, i) => [i, 'x']);
     const start = Date.now();
     const workbook = await load(await withLinks(links, rows));
+    await workbook.xlsx.writeBuffer();
     expect(workbook.getWorksheet('S').getCell('B2000').hyperlink).to.match(/^#T!A\d+$/);
     expect(Date.now() - start).to.be.below(5000);
   });

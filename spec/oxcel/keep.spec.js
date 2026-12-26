@@ -1,0 +1,576 @@
+// What a file has and oxcel does not model must still be right after the values, the sheets, the rows
+// and the columns have changed.
+const JSZip = require('jszip');
+const {build, check, chart, drawing, anchor, chartFrame, rels, types} = require('./package');
+const {THREAD, MAIN, SHEET, REL} = require('./everything');
+const {patch, fileOf, SHEET: SHEET1} = require('./edit-xml');
+const {load, write, all, loadAll, replace, features, sheetText, byType, only, MACROS} = require('./kept');
+
+const ExcelJS = verquire('exceljs');
+
+const PIVOT = /pivotTable\+xml/;
+const CACHE = /pivotCacheDefinition\+xml/;
+
+describe('pivot tables of a file', function() {
+  this.timeout(20000);
+
+  const isRefreshed = file => only(file, CACHE).includes('refreshOnLoad="1"');
+
+  it('are calculated again by Excel only if their data has changed', async () => {
+    const wb = await loadAll();
+    expect(isRefreshed(await write(wb))).to.equal(false);
+    wb.getWorksheet('Data').getCell('F9').value = 'outside';
+    expect(isRefreshed(await write(wb))).to.equal(false);
+    wb.getWorksheet('Data').getCell('C2').value = 11;
+    expect(isRefreshed(await write(wb))).to.equal(true);
+  });
+
+  it('follow the new name of the sheet with their data', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').name = 'It\'s & new';
+    const file = await write(wb);
+    expect(only(file, CACHE)).to.include('sheet="It&apos;s &amp; new"');
+    expect(isRefreshed(file)).to.equal(false);
+  });
+
+  it('stay as they were without their data', async () => {
+    const wb = await loadAll();
+    wb.removeWorksheet('Data');
+    const file = await write(wb);
+    expect(byType(file, PIVOT)).to.have.length(1);
+    // Excel could only say that it is not there
+    expect(isRefreshed(file)).to.equal(false);
+  });
+
+  it('go away with their sheet, with their slicers and their data', async () => {
+    const wb = await loadAll();
+    wb.removeWorksheet('Pivot');
+    const file = await write(wb);
+    expect(byType(file, /pivot|timeline/)).to.deep.equal([]);
+    // the slicer of the table stays
+    expect(only(file, /slicerCache\+xml/)).to.include('Slicer_Total');
+    expect(file.text('xl/workbook.xml')).not.to.include('<pivotCache');
+  });
+
+  it('are two in a copy of the sheet, with the same data', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('Copy').model = {...wb.getWorksheet('Pivot').model, name: 'Copy'};
+    const file = await write(wb);
+    expect(byType(file, PIVOT)).to.have.length(2);
+    expect(byType(file, CACHE)).to.have.length(1);
+    expect(byType(file, /slicer\+xml/)).to.have.length(2);
+    expect(features(wb)).to.include('slicers');
+    const charts = byType(file, /drawingml\.chart\+xml/).map(file.text);
+    expect(charts.map(text => /<c:name>([^<]*)/.exec(text)[1])).to.have.members([
+      '[Book1.xlsm]Pivot!PivotTable1',
+      '[Book1.xlsm]Copy!PivotTable1',
+    ]);
+  });
+
+  it('take their data to another workbook', async () => {
+    const wb = await loadAll();
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('First');
+    other.addWorksheet('Pivot').model = wb.getWorksheet('Pivot').model;
+    const file = await write(other, {});
+    expect(byType(file, PIVOT)).to.have.length(1);
+    expect(byType(file, CACHE)).to.have.length(1);
+    expect(file.text('xl/workbook.xml')).to.match(/<pivotCaches><pivotCache cacheId="\d+" r:id="rId\d+"\/><\/pivotCaches>/);
+    expect(byType(file, /slicer|timeline/)).to.deep.equal([]);
+    expect(features(other)).to.include('elements');
+  });
+
+  it('live with a pivot table of oxcel', async () => {
+    const wb = await loadAll();
+    const {warn} = console;
+    console.warn = () => {};
+    try {
+      const source = wb.addWorksheet('Source');
+      source.addRows([['A', 'B', 'C'], ['a', 'b', 1], ['c', 'd', 2]]);
+      wb.addWorksheet('New').addPivotTable({sourceSheet: source, rows: ['A'], columns: ['B'], values: ['C'], metric: 'sum'});
+    } finally {
+      console.warn = warn;
+    }
+    const file = await write(wb);
+    expect(byType(file, PIVOT)).to.have.length(2);
+    const ids = file.text('xl/workbook.xml').match(/<pivotCache cacheId="\d+"/g);
+    expect(new Set(ids).size).to.equal(2);
+  });
+
+  it('keep their chart, which is a normal chart without them', async () => {
+    const wb = await loadAll();
+    expect(only(await write(wb), /drawingml\.chart\+xml/)).to.include('<c:pivotSource><c:name>[Book1.xlsm]Pivot!PivotTable1<');
+    wb.getWorksheet('Pivot').name = 'Other name';
+    expect(only(await write(wb), /drawingml\.chart\+xml/)).to.include('Other name!PivotTable1<');
+    const none = await loadAll(parts => {
+      delete parts['xl/pivotTables/pivotTable1.xml'];
+      replace(parts, 'xl/worksheets/_rels/sheet2.xml.rels', /<Relationship Id="rId1"[^>]*>/.exec(parts['xl/worksheets/_rels/sheet2.xml.rels'])[0], '');
+    });
+    const file = await write(none);
+    expect(only(file, /drawingml\.chart\+xml/)).not.to.include('pivotSource');
+    // and no slicer without its pivot table
+    expect(only(file, /slicerCache\+xml/)).to.include('Slicer_Total');
+    expect(features(none)).to.include('slicers');
+  });
+});
+
+describe('notes, conversations and controls of a file', function() {
+  this.timeout(20000);
+
+  const threads = file => byType(file, /threadedcomments/).map(file.text);
+
+  it('stay with the cell when a row comes in', async () => {
+    const wb = await loadAll();
+    const ws = wb.getWorksheet('Data');
+    const {note} = ws.getCell('A3');
+    ws.spliceRows(1, 0, ['new']);
+    ws.getCell('A4').note = note;
+    const file = await write(wb);
+    expect(threads(file)[0].match(/ ref="\w+"/g)).to.deep.equal([' ref="A4"', ' ref="A4"']);
+    const comments = only(file, /\.comments\+xml/);
+    expect(comments).to.match(new RegExp(`<comment ref="A4"[^>]* xr:uid="${THREAD}"`));
+    expect(comments).to.include(`<author>tc=${THREAD}</author>`);
+  });
+
+  it('lose the conversation with its note, and say so', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').getCell('A3').note = 'another text';
+    const file = await write(wb);
+    expect(threads(file)).to.deep.equal([]);
+    expect(only(file, /\.comments\+xml/)).not.to.include('tc=');
+    expect(features(wb)).to.include('comments');
+  });
+
+  it('have other ids in a copy of the sheet', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('Copy').model = {...wb.getWorksheet('Data').model, name: 'Copy'};
+    const file = await write(wb);
+    const ids = threads(file).map(text => / id="([^"]*)"/.exec(text)[1]);
+    expect(ids).to.have.length(2);
+    expect(ids).to.include(THREAD);
+    expect(new Set(ids).size).to.equal(2);
+    // one list of people
+    expect(byType(file, /person\+xml/)).to.have.length(1);
+  });
+
+  it('share the VML with the controls', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').getCell('C4').note = 'one more';
+    const file = await write(wb);
+    const [name] = file.names.filter(part => /\.vml$/.test(part) && file.text(part).includes('ObjectType="Note"'));
+    const text = file.text(name);
+    expect(text.match(/ObjectType="\w+"/g).sort()).to.deep.equal(
+      ['ObjectType="Button"', 'ObjectType="Note"', 'ObjectType="Note"', 'ObjectType="Note"', 'ObjectType="Pict"'].sort()
+    );
+    const ids = text.match(/<v:shape id="[^"]*"/g);
+    expect(new Set(ids).size).to.equal(ids.length);
+  });
+
+  it('keep the controls of a sheet that has lost its notes', async () => {
+    const wb = await loadAll();
+    const ws = wb.getWorksheet('Data');
+    ['A2', 'A3', 'B3'].forEach(address => {
+      const {value} = ws.getCell(address);
+      ws.getRow(+address[1]).getCell(address[0]).note = undefined;
+      ws.getCell(address).value = value;
+    });
+    const file = await write(wb);
+    expect(sheetText(file, 'Data')).to.include('<control ');
+    expect(byType(file, /controlproperties\+xml/)).to.have.length(1);
+  });
+
+  it('follow the name of the sheet in the links of a control', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').name = 'New name';
+    const file = await write(wb);
+    expect(only(file, /controlproperties\+xml/)).to.include('fmlaLink="&apos;New name&apos;!$C$2"');
+  });
+});
+
+describe('sheets, rows and columns that change', function() {
+  this.timeout(20000);
+
+  it('move what the sheet has', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').spliceRows(2, 0, [], []);
+    const file = await write(wb);
+    const text = sheetText(file, 'Data');
+    expect(text).to.include('<xm:f>Data!A4:C4</xm:f><xm:sqref>F4</xm:sqref>');
+    expect(text).to.include('<protectedRange sqref="A4:B6"');
+    expect(text).to.include('<cellWatch r="C4"/>');
+    expect(text).to.include('<ignoredError sqref="A4:A6"');
+    expect(text).to.include('<inputCells r="C4"');
+    expect(text).to.include('<sortState ref="J4:K6">');
+    expect(text).to.match(/<row r="4"[^>]* thickBot="1"/);
+    expect(only(file, CACHE)).to.include('ref="A1:D6"');
+    expect(only(file, CACHE)).to.include('refreshOnLoad="1"');
+    expect(text).to.include('<c r="M4" cm="1"');
+  });
+
+  it('take away what was in the rows that are gone', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').spliceRows(2, 1);
+    const text = sheetText(await write(wb), 'Data');
+    expect(text).not.to.include('F3</xm:sqref>');
+    expect(text).to.include('<xm:f>Data!A2:C2</xm:f><xm:sqref>F2</xm:sqref>');
+    expect(text).not.to.include('<cellWatch');
+    expect(text).to.include('<protectedRange sqref="A2:B3"');
+    expect(text).not.to.include(' vm=');
+  });
+
+  it('move the columns too', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').spliceColumns(1, 0, []);
+    const file = await write(wb);
+    const text = sheetText(file, 'Data');
+    expect(text).to.include('<xm:f>Data!B2:D2</xm:f><xm:sqref>G2</xm:sqref>');
+    expect(text).to.include('<brk id="4"');
+    expect(only(file, CACHE)).to.include('ref="B1:E4"');
+  });
+
+  it('move charts and what they show', async () => {
+    const wb = await load(
+      await build({
+        sheets: [{name: 'Data'}, {name: 'Report', drawing: '../drawings/drawing1.xml'}],
+        parts: {
+          'xl/drawings/drawing1.xml': [drawing(anchor([3, 5], chartFrame(2, 'rId1'))), types.drawing],
+          'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['chart', '../charts/chart1.xml']}),
+          'xl/charts/chart1.xml': [chart(), types.chart],
+        },
+      })
+    );
+    const [, row] = /\$[A-Z]+\$(\d+)/.exec(chart());
+    wb.getWorksheet('Data').spliceRows(1, 0, ['a title'], ['another']);
+    wb.getWorksheet('Report').spliceRows(1, 0, ['a title']);
+    wb.getWorksheet('Report').spliceColumns(1, 1);
+    const file = await write(wb, {});
+    expect(only(file, /drawingml\.chart\+xml/)).to.match(new RegExp(`\\$[A-Z]+\\$${+row + 2}\\b`));
+    const place = file.text(file.drawingOf('Report'));
+    expect(place).to.match(/<xdr:from><xdr:col>2<\/xdr:col><xdr:colOff>\d+<\/xdr:colOff><xdr:row>6</);
+  });
+
+  it('make one move of many rows that come one by one', async () => {
+    const wb = await loadAll();
+    const ws = wb.getWorksheet('Data');
+    for (let i = 0; i < 500; i++) ws.insertRow(2 + i, [i]);
+    expect(ws.model.preserved.moves).to.deep.equal([{axis: 'row', start: 2, removed: 0, inserted: 500}]);
+    expect(sheetText(await write(wb), 'Data')).to.include('<cellWatch r="C502"/>');
+  });
+
+  it('do not change the file that the model came from', async () => {
+    const wb = await loadAll();
+    const other = new ExcelJS.Workbook();
+    other.model = wb.model;
+    other.getWorksheet('Data').spliceRows(1, 0, []);
+    expect(wb.getWorksheet('Data').model.preserved).not.to.have.property('moves');
+  });
+});
+
+describe('dynamic arrays, pictures in cells and other marks of a cell', function() {
+  this.timeout(20000);
+
+  it('go away with the value', async () => {
+    const wb = await loadAll();
+    const ws = wb.getWorksheet('Data');
+    ws.getCell('M2').value = 5;
+    ws.getCell('N2').value = 'no picture';
+    const text = sheetText(await write(wb), 'Data');
+    expect(text).not.to.match(/ [cv]m="/);
+  });
+
+  it('stay when only the result is another', async () => {
+    const wb = await loadAll();
+    const cell = wb.getWorksheet('Data').getCell('M2');
+    cell.value = {...cell.value, result: 'West'};
+    expect(sheetText(await write(wb), 'Data')).to.match(/<c r="M2" cm="1" t="str"><f t="array" ref="M2:M3">[^<]*<\/f><v>West</);
+  });
+
+  it('mean nothing in another workbook', async () => {
+    const wb = await loadAll();
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('Data').model = {...wb.getWorksheet('Data').model, media: []};
+    const file = await write(other, {});
+    // a dynamic array and a picture are in the model, so they get numbers of the new workbook
+    expect(sheetText(file, 'Data').match(/ [cv]m="\d+"/g)).to.deep.equal([' cm="1"', ' vm="1"']);
+    expect(only(file, /rdrichvalue\+xml/).match(/<rv /g)).to.have.length(1);
+  });
+
+  it('go together with a dynamic array that is new', async () => {
+    const value = {formula: '_xlfn.UNIQUE(A2:A9)', result: 1, shareType: 'array', ref: 'P2:P3', isDynamic: true};
+    const cellOf = (file, address) => new RegExp(`<c r="${address}"[^>]*>`).exec(sheetText(file, 'Data'))[0];
+    const wb = await loadAll();
+    wb.getWorksheet('Data').getCell('P2').value = value;
+    const file = await write(wb);
+    expect(cellOf(file, 'P2')).to.include(' cm="1"');
+    expect(cellOf(file, 'N2')).to.include(' vm="1"');
+
+    // the list of the file has pictures only
+    const other = await loadAll(parts => {
+      parts['xl/metadata.xml'][0] = parts['xl/metadata.xml'][0]
+        .replace(/<metadataType name="XLDAPR".*?\/>/, '')
+        .replace('metadataTypes count="2"', 'metadataTypes count="1"')
+        .replace(/<futureMetadata name="XLDAPR".*?<\/futureMetadata>/, '')
+        .replace(/<cellMetadata.*?<\/cellMetadata>/, '')
+        .replace('<rc t="2"', '<rc t="1"');
+    });
+    expect(other.getWorksheet('Data').getCell('M2').value.isDynamic).to.equal(undefined);
+    other.getWorksheet('Data').getCell('M2').value = 1;
+    other.getWorksheet('Data').getCell('P2').value = value;
+    const written = await write(other);
+    expect(cellOf(written, 'P2')).to.include(' cm="1"');
+    expect(cellOf(written, 'N2')).to.include(' vm="1"');
+    const list = only(written, /sheetMetadata/);
+    expect(list).to.match(/<metadataTypes count="2">.*XLRICHVALUE.*XLDAPR.*<\/metadataTypes>/s);
+    expect(list).to.include('<cellMetadata count="1"><bk><rc t="2" v="0"/></bk></cellMetadata><valueMetadata');
+    const again = await load(await other.xlsx.writeBuffer());
+    expect(again.getWorksheet('Data').getCell('P2').value.isDynamic).to.equal(true);
+  });
+
+  it('takes no time to add one to a list that is broken or hostile', () => {
+    const {DynamicArrays} = verquire('xlsx/dynamic-arrays');
+    const {KeptMetadata} = verquire('xlsx/metadata');
+    const many = '<metadataTypes count="1">'.repeat(20000);
+    const lists = [
+      many,
+      `<metadata>${many}</metadata>`,
+      `<metadata><metadataTypes${' count="1"'.repeat(20000)}><metadataType/></metadataTypes></metadata>`,
+      `<metadata><metadataTypes x='${' count="1"'.repeat(20000)}'><metadataType/></metadataTypes></metadata>`,
+      `<metadata>${'<futureMetadata name="x"><bk/></futureMetadata>'.repeat(5000)}</metadata>`,
+      '',
+    ];
+    const start = Date.now();
+    const numbers = lists.map(xml => new DynamicArrays(new KeptMetadata(xml)).use());
+    expect(numbers).to.deep.equal([undefined, undefined, 1, 1, undefined, undefined]);
+    expect(Date.now() - start).to.be.below(5000);
+  });
+
+  it('keep the reading of a text', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').getCell('A9').value = '東京';
+    const file = await write(wb);
+    const text = file.text('xl/sharedStrings.xml');
+    // the first font is that of the workbook
+    expect(/<font>.*?<\/font>/.exec(file.text('xl/styles.xml'))[0]).not.to.include('<b/>');
+    expect(text.match(/<rPh /g)).to.have.length(1);
+    expect(text).to.include('<si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr ');
+    wb.getWorksheet('Data').getCell('A9').value = '大阪';
+    wb.getWorksheet('Data').getCell('L2').value = '大阪';
+    expect((await write(wb)).text('xl/sharedStrings.xml')).not.to.include('<rPh');
+  });
+});
+
+describe('formats that others find by their position', function() {
+  this.timeout(20000);
+
+  it('keep it, and new ones come after them', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Pivot').addConditionalFormatting({
+      ref: 'A1:A3',
+      rules: [{type: 'expression', priority: 1, formulae: ['A1=1'], style: {font: {italic: true}}}],
+    });
+    const before = await check(await all());
+    const file = await write(wb);
+    const dxfs = name => name.text('xl/styles.xml').split('<dxf>').length - 1;
+    expect(dxfs(file)).to.equal(dxfs(before) + 1);
+    expect(sheetText(file, 'Pivot')).to.include(`dxfId="${dxfs(before)}"`);
+  });
+});
+
+describe('a file that cannot have all', function() {
+  this.timeout(20000);
+
+  it('has no macros, nor what needs them, in an .xlsx', async () => {
+    const wb = await loadAll();
+    const file = await write(wb, {});
+    expect(byType(file, /vbaProject|macrosheet|dialogsheet/i)).to.deep.equal([]);
+    expect(file.names.filter(name => /customUI/.test(name))).to.deep.equal([]);
+    expect(file.sheets.map(({name}) => name)).to.deep.equal(['Data', 'Pivot']);
+    expect(features(wb)).to.deep.equal(['macros', 'ribbon', 'sheets', 'signatures']);
+    wb.warnings.forEach(({message, count}) => {
+      expect(message).to.be.a('string');
+      expect(count).to.be.above(0);
+    });
+  });
+
+  it('says what a missing part takes with it', async () => {
+    const wb = await loadAll(parts => {
+      delete parts['xl/ctrlProps/ctrlProp1.xml'];
+      delete parts['xl/connections.xml'];
+      delete parts['xl/printerSettings/printerSettings1.bin'];
+    });
+    expect(features(wb)).to.include.members(['parts', 'controls', 'signatures']);
+    await write(wb);
+  });
+
+  it('is read without the rest if it is a strict one', async () => {
+    const wb = await loadAll(parts => {
+      parts['xl/workbook.xml'][0] = parts['xl/workbook.xml'][0].split(MAIN).join('http://purl.oclc.org/ooxml/spreadsheetml/main');
+    });
+    expect(features(wb)).to.deep.equal(['strict']);
+  });
+});
+
+describe('a bad file with much to keep', function() {
+  this.timeout(20000);
+
+  const names = async (wb, options) => (await write(wb, options)).names;
+
+  it('cannot take the place of a part of oxcel, or leave the package', async () => {
+    const wb = await loadAll(parts => {
+      const move = (from, to, target) => {
+        parts[to] = parts[from];
+        delete parts[from];
+        replace(parts, 'xl/_rels/workbook.xml.rels', target, to.replace(/^xl\//, ''));
+      };
+      move('xl/connections.xml', 'xl/comments5.xml', 'connections.xml');
+      move('xl/persons/person.xml', 'xl/theme/_rels/x.rels', 'persons/person.xml');
+    });
+    wb.addWorksheet('More').getCell('A1').note = 'x';
+    const file = await names(wb);
+    expect(new Set(file.map(name => name.toLowerCase())).size).to.equal(file.length);
+    file.forEach(name => expect(name).not.to.match(/\.\.|^\/|\\/));
+  });
+
+  it('cannot bring macros into an .xlsx with another type or rel', async () => {
+    const wb = await loadAll(parts => {
+      parts['xl/connections.xml'][1] = types.vba;
+      parts['customXml/itemProps1.xml'][1] = 'application/vnd.ms-excel.macrosheet+xml';
+    });
+    const file = await write(wb, {});
+    expect(byType(file, /vba|macro/i)).to.deep.equal([]);
+  });
+
+  it('keeps links that go outside as they are, and opens none', async () => {
+    const link = `<Relationship Id="rId50" Type="${REL}/xmlMaps" Target="file:///etc/passwd" TargetMode="External"/></Relationships>`;
+    const wb = await loadAll(parts => replace(parts, 'xl/_rels/workbook.xml.rels', '</Relationships>', link));
+    const file = await write(wb);
+    const found = Object.values(file.rels['xl/workbook.xml']).find(({Type}) => /xmlMaps$/.test(Type));
+    expect(found).to.include({Target: 'file:///etc/passwd', TargetMode: 'External'});
+  });
+
+  it('respects the limit of the size', async () => {
+    const {OXCEL_MAX_UNPACKED_MB: old} = process.env;
+    process.env.OXCEL_MAX_UNPACKED_MB = '1';
+    try {
+      const buffer = await all(parts => (parts['xl/model/item.data'][0] = Buffer.alloc(3e6)));
+      const error = await load(buffer).then(() => null, e => e);
+      expect(error && error.message).to.include('OXCEL_MAX_UNPACKED_MB');
+    } finally {
+      if (old === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
+      else process.env.OXCEL_MAX_UNPACKED_MB = old;
+    }
+  });
+
+  describe('made to take minutes', () => {
+    const LONG = 100000;
+    const sheet = (from, to) => parts => replace(parts, 'xl/worksheets/sheet1.xml', from, to);
+    const cache = (from, to) => parts => replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', from, to);
+    const vml = to => parts => replace(parts, 'xl/drawings/vmlDrawing1.vml', '</xml>', `${to}</xml>`);
+    const columns = Array.from({length: 16000}, (_, i) => `<col min="${i + 1}" max="${i + 1}" width="${9 + (i % 7)}" customWidth="1" bestFit="1"/>`).join('');
+    const slow = {
+      'a sparkline with a long word': sheet('Data!A2:C2', 'a'.repeat(LONG)),
+      'a sparkline with many quotes': sheet('Data!A2:C2', "'".repeat(LONG)),
+      'a sparkline with many exclamation marks': sheet('Data!A2:C2', '!'.repeat(LONG)),
+      'a long list of ranges': sheet('<protectedRange sqref="A2:B4"', `<protectedRange sqref="${'A1 '.repeat(LONG)}"`),
+      'many small elements': sheet('<cellWatch r="C2"/>', '<cellWatch r="C2"/>'.repeat(LONG)),
+      'deep elements': sheet('<ext uri="{05C60535', `${'<ext>'.repeat(2000)}${'</ext>'.repeat(2000)}<ext uri="{05C60535`),
+      'many spaces in a tag': sheet('<cellWatch r="C2"/>', `<cellWatch${' '.repeat(LONG)}r="C2"/>`),
+      'many marks in a text': sheet('t="str"><v>South', `t="str"><v>${' cm="1"'.repeat(LONG)}`),
+      'many spaces in a pivot table': cache('refreshedBy="Ana"', `refreshedBy="Ana"${' '.repeat(LONG)}`),
+      'many starts of a source': cache('<cacheFields', `<!--${'<worksheetSource '.repeat(LONG)}--><cacheFields`),
+      'many tags that nobody closes in the VML': vml(`<v:shape id="x"><v:textbox>${'<br>'.repeat(LONG)}</v:textbox></v:shape>`),
+      'many starts of an anchor in the VML': vml(`<v:shape id="x"><x:a>${'x:Anchor '.repeat(LONG)}</x:a></v:shape>`),
+      'a long name of an author': parts => replace(parts, 'xl/comments1.xml', '<author>Ana', `<author>${'tc='.repeat(LONG)}`),
+      'many readings of a text': parts =>
+        replace(parts, 'xl/sharedStrings.xml', '<phoneticPr', `${'<rPh sb="0" eb="1"><t>a</t></rPh>'.repeat(LONG / 10)}<phoneticPr`),
+      'many columns': sheet('<col min="1" max="1" width="12.5" customWidth="1" phonetic="1"/>', columns),
+      'many people': parts => replace(parts, 'xl/persons/person.xml', '<person ', `${'<person displayName="a" id="b"/>'.repeat(LONG)}<person `),
+    };
+    Object.keys(slow).forEach(name =>
+      it(`takes no time for ${name}`, async () => {
+        const wb = await loadAll(slow[name]);
+        wb.getWorksheet('Data').name = 'Other';
+        wb.getWorksheet('Other').spliceRows(1, 0, []);
+        await wb.xlsx.writeBuffer(MACROS);
+      }).timeout(4000)
+    );
+  });
+});
+
+describe('a table of a file', function() {
+  this.timeout(20000);
+
+  it('keeps its number and those of its columns, for slicers use them', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Pivot').addTable({name: 'New', ref: 'H1', columns: [{name: 'x'}], rows: [[1]]});
+    const file = await write(wb);
+    const tables = byType(file, /\.table\+xml/).map(file.text);
+    const own = tables.find(text => text.includes('name="Sales"'));
+    expect(own).to.match(/<table [^>]*\bid="7"/);
+    expect(own.match(/<tableColumn id="\d+"/g)).to.deep.equal([3, 4, 5, 6].map(id => `<tableColumn id="${id}"`));
+    expect(new Set(tables.map(text => /<table [^>]*\bid="(\d+)"/.exec(text)[1])).size).to.equal(2);
+  });
+
+  it('takes its slicer with it', async () => {
+    const wb = await loadAll();
+    wb.getWorksheet('Data').removeTable('Sales');
+    const file = await write(wb);
+    expect(only(file, /slicerCache\+xml/)).to.include('Slicer_Region');
+    expect(byType(file, /queryTable/)).to.deep.equal([]);
+    expect(features(wb)).to.include('slicers');
+  });
+});
+
+describe('the zip of a file with everything', () => {
+  it('has each name once, and all in the list of types', async () => {
+    const wb = await loadAll();
+    const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer(MACROS));
+    expect(Object.keys(zip.files).filter(name => !/\.rels$|\/$/.test(name)).length).to.be.above(40);
+    expect(byType(await write(wb), new RegExp(SHEET.replace(/\./g, '\\.'))).length).to.be.above(10);
+  });
+});
+
+describe('sheets that are selected together', () => {
+  const selected = file => file.sheets.filter(({part}) => / tabSelected="1"/.test(file.text(part))).map(({name}) => name);
+
+  it('stay so if the one that opens first is one of them', async () => {
+    const wb = await loadAll();
+    expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+    wb.views = [{...wb.views[0], activeTab: 0}];
+    expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+    wb.addWorksheet('New');
+    wb.views = [{...wb.views[0], activeTab: 2}];
+    expect(selected(await write(wb, {}))).to.deep.equal([]);
+  });
+
+  it('do not if the program says which one is', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('New', {views: [{tabSelected: true}]});
+    expect(selected(await write(wb))).to.deep.equal(['New']);
+  });
+
+  it('do not take a copy with them', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('Copy').model = {...wb.getWorksheet('Data').model, name: 'Copy'};
+    expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+  });
+});
+
+describe('a picture in the header', () => {
+  it('stays in a sheet without notes', async () => {
+    const target = 'vmlDrawing1.vml';
+    const vml = '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape id="LH" style="width:20pt;height:20pt"/></xml>';
+    const buffer = await patch(await fileOf([[1]]), {
+      [SHEET1]: xml => xml.replace('</worksheet>', '<legacyDrawingHF r:id="rId1"/></worksheet>'),
+      'xl/worksheets/_rels/sheet1.xml.rels': rels({rId1: ['vmlDrawing', `../drawings/${target}`]}),
+      [`xl/drawings/${target}`]: vml,
+      '[Content_Types].xml': xml =>
+        xml.replace(/(<Types[^>]*>)/, '$1<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'),
+    });
+    const file = await write(await load(buffer), {});
+    const text = sheetText(file, 'S');
+    expect(text).to.include('<legacyDrawingHF r:id=');
+    expect(text).not.to.include('<legacyDrawing ');
+    expect(only(file, /vmlDrawing/)).to.include('id="LH"');
+  });
+});
