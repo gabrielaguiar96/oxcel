@@ -2,7 +2,7 @@
 //! really have. What it does not know it refuses, or it gives the text of the cell for ExcelJS.
 use crate::kinds::*;
 use memchr::memmem::Finder;
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2_iter, memmem};
 use rayon::prelude::*;
 use std::borrow::Cow;
 
@@ -663,8 +663,7 @@ fn parse_cell(
                     return refuse("cut string");
                 };
                 let content = &bytes[i + 4..i + at];
-                // _x000D_ is one character
-                match simple_text(content).filter(|text| memmem::find(text, b"_x").is_none()) {
+                match simple_text(content) {
                     Some(text) => inline = Some(decode(text)?),
                     None => known = false,
                 }
@@ -775,16 +774,16 @@ fn parse_cell(
     Ok(i)
 }
 
-/// the text of `<t>text</t>`, or None if there is anything else
+/// the text of `<t>text</t>`, or None if there is anything else, also a code as _x000D_
 fn simple_text(content: &[u8]) -> Option<&[u8]> {
     let content = content
         .strip_prefix(b"<t>")
         .or_else(|| content.strip_prefix(b"<t xml:space=\"preserve\">"))?
         .strip_suffix(b"</t>")?;
-    if memchr(b'<', content).is_some() {
-        return None;
-    }
-    Some(content)
+    // one look for both, this is for each text of the file
+    let is_simple =
+        memchr2_iter(b'<', b'_', content).all(|at| content[at] == b'_' && content.get(at + 1) != Some(&b'x'));
+    is_simple.then_some(content)
 }
 
 /// Cuts the bytes in pieces that start with `tag`
@@ -983,7 +982,7 @@ fn parse_strings(bytes: &[u8]) -> Result<Strings> {
     let xml = std::str::from_utf8(bytes).ok();
     let mut out = Strings::default();
     let mut i = 0;
-    let (open_tag, close_tag, code) = (Finder::new("<si"), Finder::new("</si>"), Finder::new("_x"));
+    let (open_tag, close_tag) = (Finder::new("<si"), Finder::new("</si>"));
     loop {
         if let Some(xml) = xml {
             i = quick_strings(xml, i, &mut out.strings);
@@ -1012,7 +1011,7 @@ fn parse_strings(bytes: &[u8]) -> Result<Strings> {
         };
         let close = open + at;
         // almost always <si><t>text</t></si>
-        match simple_text(&bytes[open + 1..close]).filter(|text| open == i + 3 && code.find(text).is_none()) {
+        match simple_text(&bytes[open + 1..close]).filter(|_| open == i + 3) {
             Some(text) => {
                 out.strings.push(&decode(text)?);
             }
