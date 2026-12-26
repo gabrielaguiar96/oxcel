@@ -176,6 +176,15 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(relsOf(saved, 'xl/worksheets/sheet6.xml').map(({type}) => type)).to.include('comments');
     });
 
+    it('follow a sheet with a new name, and know when it is gone', async () => {
+      const namesOf = texts => [...new Set(chartsOf(texts).flatMap(({xml}) => all(parse(xml), 'f')).map(({text}) => text.replace(/\$.*/, '')))];
+      const own_ = await load(fs.readFileSync(path.join(DATA, 'charts.xls')));
+      own_.getWorksheet('Data').name = 'New one';
+      expect(namesOf(await save(own_))).to.deep.equal(['\'New one\'!']);
+      own_.removeWorksheet('New one');
+      expect(namesOf(await save(own_))).to.deep.equal(['#REF!']);
+    });
+
     it('are there after the .xlsx is read and saved once more', async () => {
       const again = await save(await load(await workbook.xlsx.writeBuffer()));
       const [ours, first] = [again, saved].map(texts => chartsOf(texts).map(summaryOf));
@@ -247,6 +256,41 @@ const summaryOf = ({sheet, place, xml}) => {
       const bubbles = await of('bubbleChart');
       expect(attribute(bubbles, 'bubbleScale')).to.deep.equal(['80']);
       expect(all(all(bubbles, 'bubbleSize')[0], 'f')[0].text).to.equal('Sheet1!$D$2:$D$4');
+    });
+
+    it('columns with points or with a pie', async () => {
+      const list = [C.series(0), C.series(1, {group: 1})];
+      const points = await readChart({list, groups: [BAR, C.group(0x101b, u16(100, 1, 0))]});
+      expect([attribute(points.root, 'idx'), all(points.root, 'valAx').length, all(points.root, 'catAx').length]).to.deep.equal([['0', '1'], 1, 1]);
+      const pie = await readChart({list, groups: [BAR, C.group(0x1019, u16(0, 0, 0))]});
+      expect([all(pie.root, 'barChart'), all(pie.root, 'pieChart')].map(({length}) => length)).to.deep.equal([1, 1]);
+    });
+
+    it('a picture in the columns, another one in each chart', async () => {
+      const png = seed => cat(Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(60, seed));
+      const filled = data => {
+        const blip = X.art(0xf01e, 0x6e0, 0, Buffer.alloc(16), u8(255), data);
+        const store = X.art(0xf007, 6, 2, u8(6, 6), Buffer.alloc(16), u16(255), u32(blip.length, 1, 0), u8(0, 0, 0, 0), blip);
+        const picture = cat(u16(0x186 | 0x4000 | 0x8000), u32(store.length), store); // eslint-disable-line no-bitwise
+        return record(0x1066, X.art(0xf00b, 2, 3, u16(0x180), u32(3), picture.subarray(0, 6), store), X.art(0xf122, 0, 3));
+      };
+      const looks = data => [record(0x1007, u32(0), u16(0, 0, 1, 0)), record(0x100a, u32(0, 0), u16(1, 0, 8, 9)), filled(data)];
+      const shapes = [1, 2].map(seed => C.shape(C.chart({groups: [BAR], list: [C.series(0, {looks: looks(png(seed))})]}), {id: seed}));
+      const workbook = await load(fileOf([X.drawing(shapes)]));
+      const bytes = await workbook.xlsx.writeBuffer();
+      const texts = await textsOf(bytes);
+      const zip = await JSZip.loadAsync(bytes);
+      const found = [1, 2].map(i => {
+        const [{attributes}] = all(parse(texts[`xl/charts/chart${i}.xml`]), 'a:blip');
+        const {type, name} = relsOf(texts, `xl/charts/chart${i}.xml`).find(({id}) => id === attributes['r:embed']);
+        expect(type).to.equal('image');
+        return name;
+      });
+      expect(new Set(found).size).to.equal(2);
+      const pictures = await Promise.all(found.map(name => zip.file(name).async('nodebuffer')));
+      pictures.forEach((data, i) => expect(data.equals(png(i + 1))).to.equal(true));
+      expect(texts['[Content_Types].xml']).to.contain('image/png');
+      expect(warningsOf(workbook)).to.deep.equal([]);
     });
 
     it('prices with a line from the highest to the lowest', async () => {
@@ -364,7 +408,8 @@ const summaryOf = ({sheet, place, xml}) => {
         ],
         after: [C.added(2, [4, 0x03, 34])],
       });
-      expect(warningsOf(workbook)).to.deep.equal([]);
+      // the side wall has another one
+      expect(warningsOf(workbook)).to.deep.equal([['chartParts', 'Sheet1', 1]]);
       expect(value(root, 'style')).to.equal('34');
       const [chart] = all(root, 'chart');
       expect(['dispBlanksAs', 'showDLblsOverMax'].map(name => value(chart, name))).to.deep.equal(['span', '0']);
@@ -437,6 +482,11 @@ const summaryOf = ({sheet, place, xml}) => {
       const {workbook} = await readChart({groups: [lying], more: [label], after: [theme]});
       expect(warningsOf(workbook)).to.deep.equal([['chartParts', 'Sheet1', 2]]);
       expect(workbook.warnings[0].message).to.contain('theme');
+      const looks = await readChart({groups: [BAR], more: [C.added(5, [7, 0x1e, Buffer.from('look')], [2, 0x5b, 1], [0, 0x59], [4, 0x35, 9], [1, 0x59])]});
+      expect(warningsOf(looks.workbook)).to.deep.equal([['chartParts', 'Sheet1', 2]]);
+      const formula = C.box(0x1003, u16(1, 1, 3, 3, 1, 0), C.link(0), C.link(1, u8(0x7f, 0x7f)), C.link(2), C.link(3), record(0x1045, u16(0)));
+      const strange = await readChart({groups: [BAR], list: [C.series(0), formula]});
+      expect(warningsOf(strange.workbook)).to.deep.equal([['chartParts', 'Sheet1', 1]]);
       const drawn = await readChart({groups: [BAR], after: [X.object(2, 1)]});
       expect(warningsOf(drawn.workbook)).to.deep.equal([['shapes', 'Sheet1', 1]]);
     });

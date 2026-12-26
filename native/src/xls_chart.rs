@@ -30,6 +30,8 @@ pub struct Chart {
     kind: u16,
     /// a formula that uses another workbook
     pub external: usize,
+    /// or that is not known
+    unknown: usize,
 }
 
 impl Chart {
@@ -131,8 +133,10 @@ impl Chart {
         match text {
             Ok(text) => quote(&text, &mut self.tree),
             Err(why) => {
-                if why == Why::External {
-                    self.external += 1;
+                match why {
+                    Why::External => self.external += 1,
+                    _ if !tokens.is_empty() => self.unknown += 1,
+                    _ => {}
                 }
                 self.tree.push_str("null");
             }
@@ -181,6 +185,6 @@ impl Chart {
         for _ in 0..self.depth {
             self.tree.push_str("]]");
         }
-        format!("\"tree\":[{}],\"values\":[{}]", self.tree, self.values)
+        format!("\"unknown\":{},\"tree\":[{}],\"values\":[{}]", self.unknown, self.tree, self.values)
     }
 }

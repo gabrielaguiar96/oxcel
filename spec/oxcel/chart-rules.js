@@ -62,6 +62,10 @@ const problemsOf = xml => {
       used.add(id);
       check(id === '0' || ids.includes(id), `${group.name} uses the axis ${id}, that is not there`);
     });
+    if (!/^(scatter|bubble|pie|doughnut|ofPie)/.test(group.name)) {
+      const kinds = own_.slice(0, 2).map(id => (axes.find(axis => value(axis, 'axId') === id) || {}).name);
+      check(kinds.includes('valAx') && kinds.some(kind => /^(cat|date)Ax$/.test(kind)), `${group.name} on ${kinds}`);
+    }
     all(group, 'dLblPos').forEach(({attributes: {val}}) => check(placesOf(group).includes(val), `${val} in ${group.name}`));
     check(group.name !== 'stockChart' || [3, 4].includes(own(group, 'ser').length), 'a stock chart of other series');
   });
