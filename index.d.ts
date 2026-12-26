@@ -2358,6 +2358,8 @@ export class Workbook {
 	 *
 	 * A new name of a sheet goes to the formulas at once too. Without this only the file has it there.
 	 *
+	 * With this `row.splice` takes the data validations of its cells too
+	 *
 	 * oxcel does not calculate: a formula that has other cells now loses its `result`, and the file says
 	 * `fullCalcOnLoad` if `calcProperties` does not
 	 */
