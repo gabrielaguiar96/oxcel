@@ -40,3 +40,27 @@ jobs:
         run: npx --no-install tsc --noEmit --target es2019 --moduleResolution node --types node index.d.ts
       - run: npm run build:native
       - run: node scripts/test.js ${{ matrix.engines }} ${{ matrix.runtime }}
+
+  # the limits of readRows come from the system, and each one has its own
+  read-rows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: ubuntu-latest, node: 18}
+          - {on: ubuntu-latest, node: 20}
+          - {on: macos-latest, node: 24}
+          - {on: windows-latest, node: 24}
+    name: readRows (${{ matrix.on }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm install --no-audit --no-fund
+      - run: npm run build:native
+      - run: node node_modules/mocha/bin/_mocha --exit --timeout 30000 --require ./spec/config/setup spec/oxcel/isolated.spec.js
+        env:
+          OXCEL_ENGINE: rust
