@@ -164,4 +164,24 @@ describe('Dates and number formats', () => {
     });
   });
 
+  it('leaves an invalid date out of the properties of a file', async () => {
+    const file = await fileOf((ws, wb) => {
+      ws.addRow([1]);
+      wb.creator = 'Somebody';
+      wb.created = new Date('nothing');
+      wb.modified = new Date('2024-01-02T03:04:05Z');
+      wb.lastPrinted = new Date(NaN);
+    });
+    const core = (await texts(file))['docProps/core.xml'];
+    expect(core).to.not.match(/dcterms:created|lastPrinted/);
+    const wb = await load(file);
+    expect(wb.creator).to.equal('Somebody');
+    expect(wb.modified).to.deep.equal(new Date('2024-01-02T03:04:05Z'));
+
+    // one that came from a file
+    const bad = await patch(file, {
+      'docProps/core.xml': xml => xml.replace('<dcterms:modified', '<cp:lastPrinted>?</cp:lastPrinted><dcterms:modified'),
+    });
+    expect(await texts(await (await load(bad)).xlsx.writeBuffer())).to.have.property('docProps/core.xml');
+  });
 });
