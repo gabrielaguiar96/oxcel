@@ -108,7 +108,7 @@ const ODD_CELLS = {
 };
 
 // what the engines give back to the original code
-const REFUSED = ['inline phonetic text', 'single quotes and odd spaces', 'single quotes and spaces', 'comments', 'a cell without a reference', 'an address of another row', 'an unknown entity'];
+const REFUSED = ['inline phonetic text', 'single quotes and odd spaces', 'single quotes and spaces', 'comments', 'an address of another row', 'an unknown entity'];
 
 const STRINGS = {
   'plain': '<si><t>a</t></si><si><t xml:space="preserve"> b </t></si><si><t/></si><si/><si><t></t></si>',

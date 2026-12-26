@@ -1,6 +1,7 @@
 // The faults of the original ExcelJS that oxcel corrects, put right in the original too. So the tests
 // that compare both see all the other differences. Each one has its own test somewhere else.
 const {ValueType} = require('exceljs-original/lib/doc/enums');
+const colCache = require('exceljs-original/lib/utils/col-cache');
 
 const isNoNumber = value =>
   (typeof value === 'number' && !Number.isFinite(value)) || (value instanceof Date && Number.isNaN(+value));
@@ -31,6 +32,23 @@ const correct = load => {
   // _x0041_ in a text
   replace(load('xlsx/xform/strings/text-xform').prototype, 'render', render => function(xmlStream, model) {
     return render.call(this, xmlStream, `${model}`.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
+  });
+
+  // rows without a number and cells without an address
+  const {prototype: row} = load('xlsx/xform/sheet/row-xform');
+  replace(row, 'parseOpen', parseOpen => function(node) {
+    const {attributes} = node;
+    if (!this.parser && node.name === 'row') {
+      this.lastNumber = attributes.r ? parseInt(attributes.r, 10) : (this.lastNumber || 0) + 1;
+      this.lastCol = 0;
+      node = {...node, attributes: {...attributes, r: this.lastNumber}};
+    } else if (!this.parser && node.name === 'c') {
+      const r = attributes.r || colCache.encodeAddress(this.lastNumber, this.lastCol + 1);
+      const letters = /^[A-Z]+/.exec(r);
+      this.lastCol = letters ? colCache.l2n(letters[0]) : 0;
+      node = {...node, attributes: {...attributes, r}};
+    }
+    return parseOpen.call(this, node);
   });
 
   // properties that are not in the models

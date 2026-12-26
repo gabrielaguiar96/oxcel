@@ -1,6 +1,8 @@
 // Files that other programs write, and that ExcelJS does not open or reads in part
 const {expect} = require('chai');
-const {SHEET, STRINGS, STYLES, BOOK, load, texts, patch, fileOf, stream} = require('./files');
+const {SHEET, STRINGS, STYLES, BOOK, load, texts, patch, fileOf, fileWith, stream} = require('./files');
+
+const engines = verquire('engine');
 
 const APP = 'docProps/app.xml';
 const CORE = 'docProps/core.xml';
@@ -119,5 +121,79 @@ describe('Files of other programs', () => {
     expect(wb.creator).to.equal('Somebody');
     expect(wb.company).to.equal(undefined);
     expect(wb.getWorksheet('S').getRow(1).values.slice(1)).to.deep.equal([1, 'one']);
+  });
+
+  describe('without the numbers of rows and cells', () => {
+    // the values of each row that has some
+    const valuesOf = async file => {
+      const sheet = (await load(file)).worksheets[0];
+      const values = {};
+      sheet.eachRow((row, number) => {
+        values[number] = {};
+        row.eachCell((cell, col) => {
+          values[number][col] = cell.value;
+        });
+      });
+      const [rows] = await stream(file);
+      const streamed = {};
+      rows.forEach(row => {
+        if (row.hasValues) streamed[row.number] = {};
+        row.eachCell((cell, col) => {
+          streamed[row.number][col] = cell.value;
+        });
+      });
+      expect(streamed).to.deep.equal(values);
+      return values;
+    };
+
+    it('puts them after the ones before', async () => {
+      const rows = [
+        '<row><c><v>1</v></c><c t="str"><v>b</v></c></row>',
+        '<row/>',
+        '<row><c/><c t="inlineStr"><is><t>c</t></is></c><c r="F3"><v>2</v></c><c><f>F3*2</f><v>4</v></c></row>',
+        '<row r="10" ht="30"><c><v>5</v></c><c><v> 6 </v></c><c><v>7</v></c></row>',
+        '<row s="1"><c r="C11"><v>8</v></c><c t="b"><v>1</v></c></row>',
+      ];
+      expect(await valuesOf(await fileWith(rows.join('')))).to.deep.equal({
+        1: {1: 1, 2: 'b'},
+        3: {2: 'c', 6: 2, 7: {formula: 'F3*2', result: 4}},
+        10: {1: 5, 2: 6, 3: 7},
+        11: {3: 8, 4: true},
+      });
+    });
+
+    it('finds the link and the note of such a cell', async () => {
+      const file = await fileWith('<row><c><v>1</v></c><c t="str"><v>text</v></c></row>', {}, ws => {
+        ws.getCell('B1').value = {text: 'text', hyperlink: 'https://example.com/'};
+        ws.getCell('A1').value = 1;
+        ws.getCell('A1').note = 'a note';
+      });
+      const ws = (await load(file)).worksheets[0];
+      expect(ws.getCell('B1').value).to.deep.equal({text: 'text', hyperlink: 'https://example.com/'});
+      expect(ws.getCell('A1').note).to.equal('a note');
+    });
+
+    it('counts the rows of a long sheet, with and without XML that the engines do not know', async () => {
+      for (const odd of ['', '<!-- -->']) {
+        const rows = Array.from({length: 30000}, (_, i) =>
+          i % 1000 === 500 ? `<row r="${2 * i}"><c><v>${2 * i}</v></c></row>` : `<row><c><v>0</v></c><c><v>${i}</v></c></row>`
+        );
+        const {strict} = engines;
+        engines.strict = strict && !odd;
+        try {
+          const file = await fileWith(odd + rows.join(''));
+          const expected = [];
+          rows.forEach((row, i) => expected.push(i % 1000 === 500 ? 2 * i : (expected[i - 1] || 0) + 1));
+          const [streamed] = await stream(file);
+          expect(streamed.map(({number}) => number)).to.deep.equal(expected);
+          const ws = (await load(file)).worksheets[0];
+          expect(ws.getCell('B500').value).to.equal(499);
+          expect(ws.getCell('A1000').value).to.equal(1000);
+          expect(ws.lastRow.number).to.equal(Math.max(...expected));
+        } finally {
+          engines.strict = strict;
+        }
+      }
+    });
   });
 });

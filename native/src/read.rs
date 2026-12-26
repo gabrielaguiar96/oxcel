@@ -96,6 +96,8 @@ pub struct Limits {
     /// for WorksheetReader. It has rules of its own for formulas, and for texts without characters
     /// or with white space around them. The cells where it matters it gets as text
     pub is_stream: bool,
+    /// the number of the row before the first one
+    pub after: u32,
 }
 
 fn lossy(bytes: &[u8]) -> String {
@@ -411,7 +413,10 @@ fn skip_cell(bytes: &[u8], i: usize) -> Result<usize> {
     }
 }
 
-fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
+const NO_NUMBER: &str = "row without a number";
+
+/// `last` is the number of the row before, if somebody knows it
+fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<Sheet> {
     let mut s = Sheet::default();
     let guess = bytes.len() / 32;
     s.cols.reserve(guess);
@@ -436,7 +441,8 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
         if rest.starts_with(b"<row") && rest.len() > 4 && ends_name(rest[4]) && row == 0 {
             let close = tag_end(bytes, i)?;
             let tag = &bytes[i + 4..close];
-            let mut number = None;
+            let mut number = last.map(|n| n + 1);
+            digits = b"?";
             let mut keep = false;
             attributes(tag, |name, value| {
                 match name {
@@ -451,8 +457,9 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
             })?;
             row = match number {
                 Some(n) if n > 0 => n,
-                _ => return refuse("row without a number"),
+                _ => return refuse(NO_NUMBER),
             };
+            last = number;
             cells_in_row = 0;
             if keep {
                 s.attributes.push((s.rows.len() as u32, lossy(tag)));
@@ -472,7 +479,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
                 s.styles.push(cell.style);
                 i = cell.end;
             } else {
-                i = parse_cell(bytes, i, row, limits.is_stream, &mut s)?;
+                i = parse_cell(bytes, i, row, cells_in_row > 0, limits.is_stream, &mut s)?;
             }
             cells_in_row += 1;
             if limits.max_cols > 0 && cells_in_row > limits.max_cols {
@@ -503,10 +510,22 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
 }
 
 /// Parses the <c> that starts at `start`. Gives where it ends
-fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut Sheet) -> Result<usize> {
+fn parse_cell(
+    bytes: &[u8],
+    start: usize,
+    row: u32,
+    has_left: bool,
+    is_stream: bool,
+    s: &mut Sheet,
+) -> Result<usize> {
     let close = tag_end(bytes, start)?;
     let tag = &bytes[start + 2..close];
-    let (mut col, mut style, mut t) = (0u32, 0, T::Number);
+    // a cell without an address comes after the last one
+    let next = match s.cols.last() {
+        Some(col) if has_left => col + 1,
+        _ => 1,
+    };
+    let (mut col, mut style, mut t) = (next, 0, T::Number);
     attributes(tag, |name, value| {
         match name {
             b"r" => {
@@ -830,11 +849,19 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
     } else {
         pieces()
     };
-    let mut parts = split(body, b"<row", count)
+    let parts = split(body, b"<row", count)
         .into_par_iter()
-        .map(|piece| parse_rows(piece, limits))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter();
+        .enumerate()
+        .map(|(i, piece)| parse_rows(piece, limits, (i == 0).then_some(limits.after)))
+        .collect::<Result<Vec<_>>>();
+    let mut parts = match parts {
+        // it needs the number of the row before, that is in another piece
+        Err(Fail::Refused(why)) if why == NO_NUMBER && count > 1 => {
+            vec![parse_rows(body, limits, Some(limits.after))?]
+        }
+        parts => parts?,
+    }
+    .into_iter();
     let mut all = parts.next().expect("split gives one piece or more");
     for part in parts {
         let cells = all.cols.len() as u32;

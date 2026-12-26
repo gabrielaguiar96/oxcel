@@ -133,6 +133,15 @@ exports.originalReader = () => {
   });
   // eslint-disable-next-line import/no-dynamic-require
   correctAll(name => require(path.join(root, 'lib', name)));
+  // rows without a number and cells without an address
+  correct('worksheet-reader.js', [
+    [
+      'const r = parseInt(node.attributes.r, 10);',
+      'const r = node.attributes.r ? parseInt(node.attributes.r, 10) : (this._lastRow || 0) + 1; this._lastRow = r; this._lastCol = 0;',
+    ],
+    ['ref: node.attributes.r,', 'ref: node.attributes.r || colCache.encodeAddress(row.number, this._lastCol + 1),'],
+    ['const address = colCache.decodeAddress(c.ref);', 'const address = colCache.decodeAddress(c.ref); this._lastCol = address.col;'],
+  ]);
   correct('workbook-reader.js', [
     // _x000D_ in a text
     [

@@ -42,6 +42,7 @@ pub struct Reader {
     xml: Vec<u8>,
     /// there is no end of an item before this place in `xml`
     seen: usize,
+    last_row: u32,
 }
 
 const LIMITS: Limits = Limits {
@@ -50,6 +51,7 @@ const LIMITS: Limits = Limits {
     max_total: 0,
     max_file: 0,
     is_stream: true,
+    after: 0,
 };
 
 impl Reader {
@@ -60,6 +62,7 @@ impl Reader {
             place: Place::Head,
             xml: vec![],
             seen: 0,
+            last_row: 0,
         }
     }
 
@@ -197,7 +200,11 @@ impl Reader {
         };
         let mut parse = || {
             if self.is_sheet {
-                return read_rows(&self.xml[..to], LIMITS).map(|sheet| block.sheet = Some(sheet));
+                let limits = Limits {
+                    after: self.last_row,
+                    ..LIMITS
+                };
+                return read_rows(&self.xml[..to], limits).map(|sheet| block.sheet = Some(sheet));
             }
             // what is around the strings of this block must be white space
             read_strings(&self.xml[..to])
@@ -214,6 +221,9 @@ impl Reader {
         if !matches!(catch_unwind(AssertUnwindSafe(&mut parse)), Ok(Ok(()))) {
             self.place = Place::Text;
             return;
+        }
+        if let Some(row) = block.sheet.as_ref().and_then(|sheet| sheet.rows.last()) {
+            self.last_row = *row;
         }
         self.xml.drain(..to);
         self.seen = self.xml.len();
