@@ -1879,7 +1879,8 @@ export interface WorkbookModel {
  */
 export interface WorkbookWarning {
 	/**
-	 * What it is, like `charts`, `comments`, `signatures` or `macros`
+	 * What it is, like `charts`, `comments`, `signatures` or `macros`. It is `parts` for a part of the
+	 * file that is missing or damaged
 	 */
 	feature: string;
 	/**
@@ -2250,6 +2251,10 @@ export namespace stream {
 		class WorkbookReader extends Workbook {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
+			/**
+			 * The parts of the file that are missing or damaged. All of them are there after the last row
+			 */
+			readonly warnings: WorkbookWarning[];
 			// These need `es2018` in the `lib` of the project. Without it the rest works
 			// @ts-ignore
 			[Symbol.asyncIterator](): AsyncGenerator<WorksheetReader>;

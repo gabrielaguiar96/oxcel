@@ -277,7 +277,7 @@ describe('the same as ExcelJS', function() {
         console.log(JSON.stringify({message, grown: peak() - before}));
       });`;
     const {message, grown} = JSON.parse(run(code, {}, bomb));
-    expect(message).to.equal('Bug : uncompressed data size mismatch');
+    expect(message).to.contain('Bug : uncompressed data size mismatch');
     // about 200 with only the original code
     if (engines.engine) expect(grown).to.be.below(40);
   });

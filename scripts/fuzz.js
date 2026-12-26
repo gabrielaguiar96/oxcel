@@ -115,7 +115,7 @@ const known = ({definedNames = [], ...model}) => ({
   definedNames: definedNames.filter(({formula}) => !formula).map(({name, ranges}) => ({name, ranges})),
 });
 
-const see = async (lib, bytes) => {
+const see = async (lib, bytes, warnings = []) => {
   let timer;
   const late = new Promise(resolve => {
     timer = setTimeout(() => resolve('never ends'), 5000);
@@ -124,6 +124,7 @@ const see = async (lib, bytes) => {
     const wb = new lib.Workbook();
     try {
       await wb.xlsx.load(bytes);
+      warnings.push(...(wb.warnings || []));
       return JSON.stringify([known(wb.model), wb.worksheets.map(ws => [ws.getSheetValues(), ws.dimensions.model])], sorted);
     } catch (error) {
       return `error: ${error.message}`;
@@ -156,14 +157,21 @@ const fuzz = async (first, count) => {
     const expected = await see(Original, broken);
     times.push(Date.now());
     if (process.env.FUZZ_TRACE) fs.writeSync(2, ` ${times[1] - times[0]}`);
-    const actual = await see(ExcelJS, broken);
+    const warnings = [];
+    const actual = await see(ExcelJS, broken, warnings);
     if (process.env.FUZZ_TRACE) fs.writeSync(2, ` ${Date.now() - times[1]} ${expected.length}\n`);
     if (expected.startsWith('error')) result.errors++;
     // a zip that lies about a size: both refuse it, but oxcel does so before it unpacks it
     const lies = expected.startsWith('error') && actual === 'error: The file has a part that is too big for a string';
     // a sheet without the rel of its picture, note or table: ExcelJS does not open the file
     const opens = /^error: (Cannot read prop|undefined is not an object).*(Target|comments)/.test(expected) && !actual.startsWith('error');
-    if (expected === actual || lies || opens) result.same++;
+    // a part that is damaged. `damaged.spec.js` is about them: a file opens without it, or the error has its name
+    const isError = expected.startsWith('error: ');
+    const named = isError && actual.startsWith('error: The file is damaged: ');
+    // no cell gets a text or a style that the file does not have
+    const texts = /^error: The file is damaged: xl\/(sharedStrings|styles)\.xml/.test(actual);
+    const isLess = isError && !actual.startsWith('error') && warnings.some(({feature}) => feature === 'parts');
+    if (expected === actual || lies || opens || named || texts || isLess) result.same++;
     else {
       let i = 0;
       while (expected[i] === actual[i]) i++;
