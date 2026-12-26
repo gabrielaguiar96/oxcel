@@ -1633,6 +1633,7 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
  So does a change inside a part (`cell.font.bold = true`, `cell.border.top.style = 'thick'`). For a column it also changes the cells of the column that had the same font, fill...
  A change in the style object itself (`cell.style.font.bold = true`, `cell.style.fill = {...}`) changes all the cells that share it. With `workbook.ownStyles = true` before the file is read, each cell gets a style object of its own when you ask for it.
+ `cell.font` of a file is a copy for that cell. To only read the fonts of very many cells, `cell.style.font` gives the shared one and makes no copy.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
