@@ -61,7 +61,7 @@ const ALLOWED = [
   [/^vmlDrawing .*\/shape@id=/, 'the same'],
 
   [/^drawing wsDr\/(twoCellAnchor|oneCellAnchor)\/pic\b/, 'pictures are in the model'],
-  [/^extended-properties Properties\/(HeadingPairs|TitlesOfParts|HLinks|Application|AppVersion|DocSecurity)/, 'written for the new file'],
+  [/^extended-properties Properties\/(HeadingPairs|TitlesOfParts|HLinks|Application|DocSecurity)/, 'written for the new file'],
 ];
 
 const kindOf = type => type.replace(/\+(xml|data)$/, '').replace(/^.*[./](?=[\w-]+$)/, '').replace(/^main$/, 'workbook');
