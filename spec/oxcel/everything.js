@@ -319,7 +319,7 @@ const pack = parts => {
   Object.keys(parts).forEach(name => {
     const [content, type] = Array.isArray(parts[name]) ? parts[name] : [parts[name]];
     zip.file(name, content);
-    if (type) overrides.push(`<Override PartName="/${name}" ContentType="${type}"/>`);
+    if (type) overrides.push(`<Override PartName="/${name.replace(/&/g, '&amp;')}" ContentType="${type}"/>`);
   });
   zip.file(
     '[Content_Types].xml',

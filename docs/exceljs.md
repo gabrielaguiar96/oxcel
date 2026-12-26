@@ -82,6 +82,7 @@ To be clear, all contributions added to this library will be included in the lib
       <li><a href="#workbook-views">Workbook Views</a></li>
       <li><a href="#add-a-worksheet">Add a Worksheet</a></li>
       <li><a href="#remove-a-worksheet">Remove a Worksheet</a></li>
+      <li><a href="#rename-a-worksheet">Rename a Worksheet</a></li>
       <li><a href="#access-worksheets">Access Worksheets</a></li>
       <li><a href="#worksheet-state">Worksheet State</a></li>
       <li><a href="#worksheet-properties">Worksheet Properties</a></li>
@@ -339,6 +340,30 @@ const sheet = workbook.addWorksheet('My Sheet');
 // Remove the worksheet using worksheet id
 workbook.removeWorksheet(sheet.id)
 ```
+
+What was about the sheet says `#REF!` in the file, as in Excel: that part of a formula, of a rule, or of a defined name.
+ Your workbook does not change, so you can remove a sheet and add another one with the same name, and the formulas are
+ about the new one. A link to the sheet stays as it is.
+
+## Rename a Worksheet[⬆](#contents)<!-- Link generated with jump2header -->
+
+```javascript
+workbook.getWorksheet('Old').name = 'New';
+```
+
+In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, conditional formats, data validations, the
+ formulas of tables, links like `#Old!A1`, charts, and what is kept from a file.
+
+* Without `workbook.moveFormulas` only the file changes. `cell.formula` still says `Old!A1`, also if you write again.
+* A name changes only if no sheet has it when you write the file. So formulas that you write yourself stay, and if you
+  add another sheet `Old`, the formulas are about that one.
+* So a name that goes from one sheet to another is about the new one. After `Feb` is `Mar` and `Jan` is `Feb`, a formula
+  with `Feb!A1` stays as it is, because `Feb` is there. The same goes for two sheets that change their names with each
+  other. Use `workbook.moveFormulas` for this. The charts go with their sheets.
+* With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
+  name can go from one sheet to another too. The links change only in the file, by the rule above.
+* In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
+  rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
 
 ## Access Worksheets[⬆](#contents)<!-- Link generated with jump2header -->
 ```javascript
@@ -1059,6 +1084,7 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
 * The copies of `duplicateRow` are about their own row, as if they were copied in Excel.
 * A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`.
 * A formula that looked at a cell that is gone has no `result` until Excel calculates it.
+* A new name of a sheet goes to all these formulas at once. See [Rename a Worksheet](#rename-a-worksheet).
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
 
 `row.splice` moves the cells of one row only: rules, names of ranges and formulas do not follow them.
