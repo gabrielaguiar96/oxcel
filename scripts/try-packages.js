@@ -64,10 +64,13 @@ const server = http.createServer((request, response) => {
       tarball: `http://localhost:${server.address().port}/${name}/-/${name}-${json.version}.tgz`,
       integrity: `sha512-${crypto.createHash('sha512').update(found.tarball).digest('base64')}`,
     };
-    const body = {name, 'dist-tags': {latest: json.version}, versions: {[json.version]: {...json, dist}}};
+    const body = {name, 'dist-tags': {latest: json.version, beta: json.version}, versions: {[json.version]: {...json, dist}}};
     response.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify(body));
   }
 });
+
+// Bun takes a beta only if it is asked for
+const wanted = packages.get('oxcel').json.version.includes('-') ? 'oxcel@beta' : 'oxcel';
 
 server.listen(0, () => {
   const registry = `http://localhost:${server.address().port}/`;
@@ -76,7 +79,7 @@ server.listen(0, () => {
     const {execFileSync} = require('child_process');
     const run = (file, args) => execFileSync(file, args, {stdio: 'inherit', shell: process.platform === 'win32'});
     const isBun = ${client === 'bun'};
-    run('${client}', isBun ? ['add', 'oxcel', 'exceljs@npm:oxcel'] : ['install', '--no-audit', '--no-fund', 'oxcel', 'exceljs@npm:oxcel']);
+    run('${client}', isBun ? ['add', '${wanted}', 'exceljs@npm:${wanted}'] : ['install', '--no-audit', '--no-fund', '${wanted}', 'exceljs@npm:${wanted}']);
     for (const name of ['oxcel', 'exceljs']) run(isBun ? 'bun' : 'node', [name + '.js']);
   `;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-try-'));
