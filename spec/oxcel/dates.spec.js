@@ -90,4 +90,28 @@ describe('Dates and number formats', () => {
     expect(Date.now() - start).to.be.below(500);
   });
 
+  it('reads the number formats that Excel has for some languages', async () => {
+    const ids = [14, 27, 30, 31, 32, 34, 50, 55, 58, 59, 62, 70, 81];
+    const file = await withFormats(ids.map(numFmtId => ({numFmtId})));
+    const date = utils.excelToDate(45000);
+    const expected = [
+      ['mm-dd-yy', date],
+      ['yyyy"年"m"月"', date],
+      ['m-d-yy', date],
+      ['yyyy"年"m"月"d"日"', date],
+      ['h"时"mm"分"', date],
+      ['AM/PM h"时"mm"分"', date],
+      ['yyyy"年"m"月"', date],
+      ['AM/PM h"时"mm"分"', date],
+      ['m"月"d"日"', date],
+      ['0', 45000],
+      ['#,##0.00', 45000],
+      ['# ??/??', 45000],
+      ['d/m/bb', date],
+    ];
+    expect(await cellsOf(file, ids.length)).to.deep.equal(expected);
+    const written = await (await load(file)).xlsx.writeBuffer();
+    expect(await cellsOf(written, ids.length)).to.deep.equal(expected);
+  });
+
 });
