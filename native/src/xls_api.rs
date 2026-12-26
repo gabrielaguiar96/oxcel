@@ -46,6 +46,7 @@ pub struct XlsWorkbook {
     pub theme: Buffer,
     pub macros: Buffer,
     pub signature: Buffer,
+    pub attached: Vec<Buffer>,
 }
 
 pub struct XlsTask {
@@ -86,6 +87,7 @@ impl Task for XlsTask {
             theme: output.theme.into(),
             macros: output.macros.into(),
             signature: output.signature.into(),
+            attached: output.attached.into_iter().map(Buffer::from).collect(),
             media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }

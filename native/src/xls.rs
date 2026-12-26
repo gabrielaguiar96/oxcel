@@ -52,6 +52,8 @@ pub struct Workbook {
     /// what an .xlsm has as `vbaProject.bin`, or nothing
     pub macros: Vec<u8>,
     pub signature: Vec<u8>,
+    /// XML that a program put in the file: each one, and what is said about it
+    pub attached: Vec<Vec<u8>>,
 }
 
 pub struct Sheet {
@@ -310,6 +312,7 @@ fn workbook(
     let mut globals = globals(stream, container.is_none(), false, budget)?;
     let mut macros = None;
     let mut signature = None;
+    let mut attached = Vec::new();
     if let Some(container) = container {
         if ["User Names", "Revision Log"].iter().any(|name| container.find(name).is_some()) {
             globals.not_read.add("sharedWorkbook", 1);
@@ -322,6 +325,7 @@ fn workbook(
         } else if MACROS.iter().any(|name| is_folder(container, name)) {
             globals.not_read.add("macros", 1);
         }
+        attached = xls_props::attached(container, budget)?;
     }
     let mut sheets = Vec::new();
     // each sheet has a part of the stream for itself. If they say something else, the same bytes
@@ -374,6 +378,7 @@ fn workbook(
         theme: globals.theme,
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
+        attached,
     })
 }
 

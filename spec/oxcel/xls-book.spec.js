@@ -271,4 +271,59 @@ const CELL = X.number(0, 0, 1);
       }
     });
   });
+
+  describe('XML that a program put in the file', () => {
+    const NS = 'http://schemas.openxmlformats.org/officeDocument/2006/customXml';
+    const about = n =>
+      Buffer.from(`<?xml version="1.0"?><ds:datastoreItem ds:itemID="{5D4102A4-F742-4968-8007-6BAD40A7FBC${n}}" xmlns:ds="${NS}"/>`);
+    const save = async (store, times = 1) => {
+      let workbook = await load(X.container({Workbook: X.stream({sheets: [{name: 'a', records: [CELL]}]}), MsoDataStore: store}));
+      const {warnings} = workbook;
+      for (let i = 1; i < times; i++) workbook = await load(await workbook.xlsx.writeBuffer());
+      const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+      const text = async name => (zip.file(name) ? zip.file(name).async('string') : '');
+      const items = [];
+      const targets = (rels, type) =>
+        (rels.match(/<Relationship [^>]*>/g) || []).filter(rel => rel.includes(`/${type}"`)).map(rel => /Target="(?:\.\.\/)?([^"]*)"/.exec(rel)[1]);
+      for (const target of targets(await text('xl/_rels/workbook.xml.rels'), 'customXml')) {
+        const [props] = targets(await text(target.replace('/', '/_rels/').concat('.rels')), 'customXmlProps');
+        items.push([await zip.file(target).async('nodebuffer'), props && (await zip.file(`customXml/${props}`).async('nodebuffer'))]);
+      }
+      return {lost: warningsOf({warnings}), items, types: await text('[Content_Types].xml')};
+    };
+
+    it('is in the new file with what is said about it, byte by byte', async () => {
+      const texts = [
+        Buffer.from('<?xml version="1.0" encoding="utf-8"?><a xmlns="urn:a">\u00e9</a>'),
+        cat(u16(0xfeff), Buffer.from('<?xml version="1.0" encoding="utf-16"?><b/>', 'utf16le')),
+        Buffer.from(`<?mso-contentType?><c>${'x'.repeat(9000)}</c>`),
+      ];
+      const store = {};
+      texts.forEach((Item, i) => (store[`\u00c9A${i}`] = {Item, Properties: about(i)}));
+      for (const times of [1, 2]) {
+        const {lost, items, types} = await save(store, times);
+        expect(lost).to.deep.equal([]);
+        expect(items).to.deep.equal(texts.map((text, i) => [text, about(i)]));
+        expect(types.match(/customXmlProperties\+xml/g)).to.have.property('length', 3);
+      }
+      expect((await save({})).items).to.deep.equal([]);
+    });
+
+    it('is not, with a warning, if it is damaged', async () => {
+      const Item = Buffer.from('<a/>');
+      const bad = ['', '<a>', '<x:a/>', '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>', 'text'].map(text => Buffer.from(text));
+      for (const text of bad) {
+        const {lost, items} = await save({one: {Item: text, Properties: about(1)}, two: {Item, Properties: about(2)}});
+        expect(lost).to.deep.equal([['attachedXml', 1]]);
+        expect(items).to.deep.equal([[Item, about(2)]]);
+      }
+      // the text is good, and what is said about it is not
+      for (const text of [...bad, Item, Buffer.from(`<ds:datastoreItem ds:itemID="1" xmlns:ds="${NS}"/>`)]) {
+        const {lost, items} = await save({one: {Item, Properties: text}});
+        expect(lost).to.deep.equal([['attachedXml', 1]]);
+        expect(items).to.deep.equal([[Item, undefined]]);
+      }
+      expect((await save({one: {}, two: {Item: null}})).lost).to.deep.equal([['attachedXml', 2]]);
+    });
+  });
 });
