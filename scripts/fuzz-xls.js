@@ -1,10 +1,12 @@
 // Breaks .xls files at random and reads them:
 //   OXCEL_ENGINE=rust node scripts/fuzz-xls.js [first seed] [how many] [more .xls files]
-// Each one must give a workbook that can be saved, or an error. Never a panic, never a process that
+// Each one must give a workbook that can be saved and opened again, or an error. Never a panic, never a process that
 // ends, and never more than a few seconds. It tells the most memory of the whole process.
 const fs = require('fs');
 const zlib = require('zlib');
 const path = require('path');
+const JSZip = require('jszip');
+const {SaxesParser} = require('saxes');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const {isXls} = require('../lib/xls');
 const X = require('../spec/oxcel/xls-file');
@@ -150,6 +152,18 @@ const charts = () => {
   ];
 };
 
+// All the parts must be XML that a strict program reads, those that oxcel only keeps too
+const check = async bytes => {
+  const {files} = await JSZip.loadAsync(bytes);
+  for (const name of Object.keys(files).filter(part => /\.(xml|rels|vml)$/.test(part))) {
+    const parser = new SaxesParser({xmlns: true});
+    parser.on('error', error => {
+      throw new Error(`${name}: ${error.message}`);
+    });
+    parser.write(await files[name].async('string')).close();
+  }
+};
+
 // where the records are, if the stream is in one piece as in these files
 const recordsOf = bytes => {
   const list = [];
@@ -226,7 +240,11 @@ const fuzz = async (first, count, files = [], more = false) => {
       step = 'look';
       workbook.worksheets.forEach(sheet => sheet.eachRow(row => row.eachCell({includeEmpty: true}, cell => [cell.value, cell.formula, cell.style, cell.note])));
       step = 'save';
-      await workbook.xlsx.writeBuffer({macros: true});
+      const saved = await workbook.xlsx.writeBuffer({macros: true});
+      step = 'check';
+      await check(saved);
+      step = 'open';
+      await new ExcelJS.Workbook().xlsx.load(saved);
       result.workbooks++;
     } catch (error) {
       // only the first step may refuse the file, in words for a person
