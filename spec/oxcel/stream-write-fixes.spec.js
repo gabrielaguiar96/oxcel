@@ -111,4 +111,29 @@ describe('streaming writer, corrections', () => {
     });
     expect(files['xl/workbook.xml']).to.match(/<calcPr [^>]*fullCalcOnLoad="1"/);
   });
+
+  describe('rich text', () => {
+    const rich = (a, b) => ({richText: [{font: {bold: true}, text: a}, {text: b}]});
+    [true, false].forEach(useSharedStrings => {
+      it(`is not the same in all the cells, ${useSharedStrings ? 'with' : 'without'} shared strings`, async () => {
+        const again = rich('one', 'more');
+        const {book, files} = await write(
+          wb => {
+            const ws = wb.addWorksheet('a');
+            const values = [rich('Bold', ' regular'), rich('Just', ' another'), rich('Bold', ' regular'), '[object Object]'];
+            values.forEach(value => ws.addRow([value]).commit());
+            // the same object with another text
+            ws.addRow([again]).commit();
+            again.richText[0].text = 'changed';
+            ws.addRow([again]).commit();
+          },
+          {useSharedStrings, useStyles: true}
+        );
+        const texts = [1, 2, 3, 4, 5, 6].map(i => book.getWorksheet('a').getCell(i, 1).text);
+        expect(texts).to.deep.equal(['Bold regular', 'Just another', 'Bold regular', '[object Object]', 'onemore', 'changedmore']);
+        expect(book.getWorksheet('a').getCell('A2').value).to.deep.equal(rich('Just', ' another'));
+        if (useSharedStrings) expect(files['xl/sharedStrings.xml'].match(/<si>/g).length).to.equal(5);
+      });
+    });
+  });
 });
