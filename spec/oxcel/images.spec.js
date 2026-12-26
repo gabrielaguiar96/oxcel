@@ -282,3 +282,51 @@ it('each picture has its own creationId', async () => {
   expect(ids).to.have.length(301);
   expect(new Set(ids).size).to.equal(301);
 });
+
+describe('a sheet of another workbook', () => {
+  it('brings its pictures', async () => {
+    const source = create();
+    const [one, two] = [source.add(PNG), source.add(PNG2)];
+    source.ws.addImage(two, 'A1:B2');
+    source.ws.addImage(two, 'C1:D2');
+    source.ws.addBackgroundImage(one);
+    const target = create();
+    target.ws.addImage(target.add(PNG3), 'A1:A1');
+    const from = await load(await source.wb.xlsx.writeBuffer());
+    for (const name of ['b', 'c']) {
+      const sheet = target.wb.addWorksheet(name);
+      sheet.model = Object.assign({}, from.worksheets[0].model, {name});
+      // with a list of the merges, as people do
+      sheet.model = {...sheet.model};
+    }
+    // each picture once
+    expect(target.wb.media).to.have.length(3);
+    const file = await write(target.wb);
+    expect(shown(file)).to.deep.equal([PNG3]);
+    expect(shown(file, 'xl/drawings/drawing2.xml')).to.deep.equal([PNG2, PNG2]);
+    expect(shown(file, 'xl/drawings/drawing3.xml')).to.deep.equal([PNG2, PNG2]);
+    const again = (await load(await target.wb.xlsx.writeBuffer())).getWorksheet('c');
+    expect(again.workbook.getImage(again.getBackgroundImageId()).buffer).to.deep.equal(PNG);
+    // the first workbook is as it was
+    expect(from.media).to.have.length(2);
+    expect(shown(await write(from))).to.deep.equal([PNG2, PNG2]);
+  });
+
+  it('gives the same pictures when the model of a workbook is a copy', async () => {
+    const {wb, ws, add} = create();
+    ws.addImage(add(PNG), 'A1:B2');
+    const copy = new ExcelJS.Workbook();
+    const {model} = wb;
+    copy.model = Object.assign(model, {media: model.media.map(medium => Object.assign({}, medium))});
+    expect(copy.media).to.have.length(1);
+    expect(shown(await write(copy))).to.deep.equal([PNG]);
+  });
+
+  it('says it when a picture is not there', async () => {
+    const {wb, ws} = create();
+    ws.addImage(4, 'A1:B2');
+    let message;
+    await wb.xlsx.writeBuffer().catch(error => ({message} = error));
+    expect(message).to.equal('The sheet "a" has an image with the id 4, and the workbook has no such image');
+  });
+});
