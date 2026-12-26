@@ -12,6 +12,7 @@
 use crate::kinds::*;
 use crate::read::{self, Limits, Share, Texts};
 use crate::xls_cfb::{u16_at, Container, MAGIC};
+use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
@@ -52,6 +53,8 @@ pub struct Workbook {
 }
 
 pub struct Sheet {
+    /// all of it is one chart
+    pub is_chart: bool,
     pub meta: String,
     /// what can be long: the shapes and the comments
     pub more: String,
@@ -187,7 +190,7 @@ const NO_TABLE: &str = "The .xls file is from a Chinese, Japanese or Korean Exce
 
 impl Context {
     /// A text with its length before it: two bytes in most places, or one
-    fn string(&self, reader: &mut Reader, is_short: bool) -> Result<String> {
+    pub fn string(&self, reader: &mut Reader, is_short: bool) -> Result<String> {
         let mut text = String::new();
         let count = if is_short {
             reader.u8().map(usize::from)
@@ -261,11 +264,7 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
     let bounds = std::mem::take(&mut globals.bounds);
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
-            0 => {}
-            2 => {
-                globals.not_read.add("chartSheets", 1);
-                continue;
-            }
+            0 | 2 => {}
             _ => {
                 globals.not_read.add("macroSheets", 1);
                 continue;
@@ -278,7 +277,7 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
         sheets.push(sheet);
     }
-    if sheets.is_empty() {
+    if !sheets.iter().any(|sheet| !sheet.is_chart) {
         return error("The .xls file has no worksheet");
     }
 
@@ -883,15 +882,34 @@ fn sheet<'a>(
     let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
+    let mut chart = Chart::default();
+    let mut charts = String::new();
+    let is_chart = bound.kind == 2;
     loop {
         let r = need(records.next(), "the end of a sheet is not there")?;
+        if is_chart && depth == 0 && chart.add(&g.context, &r, budget)? {
+            continue;
+        }
         if depth > 0 {
+            if depth == 1 {
+                chart.add(&g.context, &r, budget)?;
+                // what the user drew in the chart
+                if r.kind == 0x005d {
+                    not_read.add("shapes", 1);
+                }
+            }
             match r.kind {
                 BOF => depth += 1,
                 EOF => {
                     depth -= 1;
                     if depth == 0 {
                         drawing.go_on(r.more(), budget)?;
+                        let chart = std::mem::take(&mut chart);
+                        if chart.external > 0 {
+                            not_read.add("externalFormulas", chart.external);
+                        }
+                        separate(&mut charts);
+                        let _ = write!(charts, "{{\"object\":{},{}}}", drawing.last_object(), chart.json());
                     }
                 }
                 _ => {}
@@ -913,7 +931,6 @@ fn sheet<'a>(
             EOF => break,
             BOF => {
                 depth = 1;
-                not_read.add("charts", 1);
             }
 
             // cells
@@ -1211,8 +1228,9 @@ fn sheet<'a>(
             0x00ec => drawing.add(&r, budget)?,
             0x005d if g.context.is_biff8 => drawing.object(&r, budget)?,
             0x005d => match r.u16(4) {
-                // a chart is here once more, and so are a comment and the arrow of a list
-                Some(5 | 0x19 | 0x14) => {}
+                Some(5) => drawing.old_chart(&r, budget)?,
+                // a comment is here once more, and so is the arrow of a list
+                Some(0x19 | 0x14) => {}
                 Some(8) => not_read.add("images", 1),
                 _ => not_read.add("shapes", 1),
             },
@@ -1267,13 +1285,19 @@ fn sheet<'a>(
         }
     }
     meta.push(']');
+    if is_chart {
+        if chart.external > 0 {
+            not_read.add("externalFormulas", chart.external);
+        }
+        let _ = write!(charts, "{{{}}}", chart.json());
+    }
     if rules.missing > 0 {
         not_read.add("conditionalFormattings", rules.missing);
     }
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}]}}",
+        "{{\"shapes\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
         drawing.json(budget)?,
         notes.json,
         rules.validations,
@@ -1283,9 +1307,11 @@ fn sheet<'a>(
         filters.scenarios,
         extras.features,
         extras.watches,
-        extras.sorts
+        extras.sorts,
+        charts
     );
     Ok(Sheet {
+        is_chart,
         meta,
         more,
         background,
