@@ -122,6 +122,24 @@ describe('tables', () => {
     expect(await tableOf(workbook)).not.to.contain('autoFilter');
   });
 
+  it('without rows have an empty one, as in Excel', async () => {
+    const {workbook, sheet, table} = book({rows: [], totalsRow: true});
+    let xml = await tableOf(workbook);
+    expect(attribute(xml, 'ref')).to.equal('B2:C4');
+    expect(xml).to.contain('<autoFilter ref="B2:C3">');
+    expect(sheet.getCell('B4').value).to.equal('Total');
+    table.addRow(['z', 3]);
+    table.commit();
+    xml = await tableOf(workbook);
+    expect(attribute(xml, 'ref')).to.equal('B2:C4');
+    expect([sheet.getCell('B3').value, sheet.getCell('B4').value, sheet.getCell('B5').value]).to.deep.equal(['z', 'Total', null]);
+    table.removeRows(0);
+    table.totalsRow = false;
+    table.commit();
+    expect(attribute(await tableOf(workbook), 'ref')).to.equal('B2:C3');
+    expect([sheet.getCell('B3').value, sheet.getCell('B4').value]).to.deep.equal([null, null]);
+  });
+
   it('can have a line break in a header', async () => {
     const {workbook} = book({columns: [{name: 'one\r\ntwo'}, {name: 'b\nc'}]});
     const xml = await tableOf(workbook);
