@@ -311,6 +311,20 @@ describe('what an .xls has around its cells', () => {
       ]);
     });
 
+    it('a conditional format with a number format of the program', async () => {
+      // their numbers are not those that a cell has
+      const records = [21, 30, 14, 0, 4].flatMap((id, i) => [
+        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(0x0237ffff), u16(0), u8(0, id), u8(0x1d, 1)),
+      ]);
+      const {workbook} = await save(records);
+      const formatsOf = book => book.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style.numFmt);
+      const formats = ['d-mmm', '@', '0.00%', 'General', '#,##0.00'];
+      expect(formatsOf(workbook)).to.deep.equal(formats);
+      const saved = formatsOf(await load(await workbook.xlsx.writeBuffer()));
+      expect(saved.map(({formatCode}) => formatCode)).to.deep.equal(formats);
+    });
+
     it('a conditional format that takes something away from a cell', async () => {
       // bold, italic, struck and underlined: what the format says about each one, and what it leaves as it is
       const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0]}) =>
