@@ -1654,6 +1654,15 @@ export interface CellMatrix {
 export interface DefinedNamesRanges {
 	name: string;
 	ranges: string[];
+	/**
+	 * What the name means if it is not a list of ranges, like `0.21` or `OFFSET(...)`. `ranges` is empty then
+	 */
+	formula?: string;
+	/**
+	 * The place in the workbook of the only sheet that knows the name
+	 */
+	localSheetId?: number;
+	attributes?: { [name: string]: string };
 }
 
 export type DefinedNamesModel = DefinedNamesRanges[];

@@ -68,7 +68,10 @@ const same = async (buffer, options) => {
   });
   const rest = ({value}) => {
     Object.defineProperty(value, 'worksheets', {value: []});
-    return plain(value.model);
+    const model = plain(value.model);
+    // ExcelJS drops the names that are not a list of ranges
+    model.definedNames = model.definedNames.filter(({formula}) => !formula);
+    return model;
   };
   expect(rest(actual)).to.deep.equal(rest(expected));
 };

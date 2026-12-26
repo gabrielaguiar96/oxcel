@@ -111,6 +111,8 @@ All are environment variables, and all are optional.
 - An image with invalid base64 text may give other bytes.
 - Text like `__proto__` in a file or in a note cannot change the objects of your program. In ExcelJS, a file with it as the id of a conditional format breaks other libraries in the same process.
 - A merge of more than 131,072 cells, like one of a whole sheet, does not make all these cells, so a small file with one cannot fill the memory. The same goes for merges that have more than a million cells together. The cells of such a merge are made when you ask for them. `rowCount` and `eachCell` know only the ones that are there.
+- Defined names are kept as they are in the file: constants, formulas like `OFFSET(...)`, whole columns, `hidden`, and names that only one sheet knows. ExcelJS drops the first ones and makes the last ones global, so of two with the same name only one is left. A name that needs another workbook or a macro is dropped, because oxcel does not keep those. A splice moves the names that are lists of ranges, not the formulas.
+- A name with more than 10,000 cells, or more than 100,000 cells for all the names of a file, is kept as a range, so a small file with one cannot fill the memory.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
