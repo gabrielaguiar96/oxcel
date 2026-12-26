@@ -129,6 +129,26 @@ describe('values', () => {
     });
   });
 
+  describe('with characters that XML does not allow', () => {
+    it('lose U+FFFE and U+FFFF, and nothing else', async () => {
+      const text = 'a\uFFFEb\uFFFFc \uFFFD \uFEFF é \uF8FF < &';
+      const good = 'abc \uFFFD \uFEFF é \uF8FF < &';
+      const fill = ws => {
+        ws.getCell('A1').value = text;
+        ws.getCell('B1').value = {formula: 'A1', result: text};
+        ws.getCell('C1').value = {richText: [{text}]};
+        ws.getCell('D1').note = text;
+      };
+      for (const buffer of [await fileOf(fill), await streamOut(fill)]) {
+        Object.entries(await texts(buffer)).forEach(([name, xml]) => expect(xml, name).not.to.match(/[\uFFFE\uFFFF]/));
+        const ws = (await load(buffer)).worksheets[0];
+        expect(ws.getCell('A1').value).to.equal(good);
+        expect(ws.getCell('B1').result).to.equal(good);
+        expect(ws.getCell('C1').value.richText[0].text).to.equal(good);
+      }
+    });
+  });
+
   it('a file with all of them is whole', async () => {
     await check(await fileOf(ws => ws.addRow([NaN, '_x0041_', '\uFFFF', new Date('x')])));
   });

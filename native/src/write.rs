@@ -39,7 +39,7 @@ pub enum Data<'a> {
 
 /// may be more than a copy
 fn is_special(byte: u8) -> bool {
-    byte < 32 || matches!(byte, b'"' | b'&' | b'\'' | b'<' | b'>' | 127)
+    byte < 32 || matches!(byte, b'"' | b'&' | b'\'' | b'<' | b'>' | 127 | 0xef)
 }
 
 fn escape(out: &mut Vec<u8>, text: &str) {
@@ -57,6 +57,12 @@ fn escape(out: &mut Vec<u8>, text: &str) {
             b'<' => b"&lt;",
             b'>' => b"&gt;",
             0..=8 | 11 | 12 | 14..=31 | 127 => b"",
+            // U+FFFE and U+FFFF
+            0xef if bytes[i + 1] == 0xbf && bytes[i + 2] >= 0xbe => {
+                out.extend_from_slice(&bytes[last..i]);
+                last = i + 3;
+                continue;
+            }
             _ => continue,
         };
         out.extend_from_slice(&bytes[last..i]);
