@@ -1,6 +1,7 @@
 # Publishes to npm the packages of one run of Packages, the same files that were tried there.
 # npm knows this file by its name (scripts/trust.sh), so there is no token and no password.
 #   gh workflow run publish.yml -f run=<id of the run>
+# It refuses a run where a Mac did not try the packages. -f without_mac=true allows it.
 name: Publish
 on:
   workflow_dispatch:
@@ -8,6 +9,10 @@ on:
       run:
         description: The run of Packages to publish
         required: true
+      without_mac:
+        description: Publish also if a Mac did not try the packages. Try them on one by hand before
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,24 +31,30 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN: ${{ inputs.run }}
+      WITHOUT_MAC: ${{ inputs.without_mac }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      # GitHub can leave the Macs in the queue for hours and then give up. Such a job did no step:
-      # try the packages on a Mac by hand before this
+      # GitHub can leave a Mac in the queue and then give up. Such a job did no step, and
+      # `gh run rerun <run> --failed` does it again with the same packages
       - name: Look at the run
         run: |
           gh run view "$RUN" --json workflowName,headSha,jobs > run.json
           node -e "
             const {workflowName, headSha, jobs} = require('./run.json');
             console.log(headSha);
-            const noMac = job => job.name.startsWith('try (macos-') && job.steps.length === 0;
-            const good = job => job.conclusion === 'success' || noMac(job);
-            jobs.forEach(job => console.log(job.name, job.conclusion !== 'success' && noMac(job) ? 'DID NOT RUN' : job.conclusion || job.status));
-            if (workflowName !== 'Packages' || jobs.length < 5 || !jobs.every(good)) process.exit(1);
+            const isMac = job => job.name.startsWith('try (macos-');
+            const noMac = job => isMac(job) && job.conclusion !== 'success' && job.steps.length === 0;
+            const mayMiss = process.env.WITHOUT_MAC === 'true';
+            const good = job => job.conclusion === 'success' || (mayMiss && noMac(job));
+            jobs.forEach(job => console.log(job.name, noMac(job) ? 'DID NOT RUN' : job.conclusion || job.status));
+            if (!mayMiss && jobs.some(noMac)) {
+              console.log('::error::A Mac did not try the packages. Do that job again: gh run rerun ' + process.env.RUN + ' --failed. Or try them by hand, and publish with without_mac=true');
+            }
+            if (workflowName !== 'Packages' || jobs.length < 5 || !jobs.some(isMac) || !jobs.every(good)) process.exit(1);
           "
       - run: gh run download "$RUN" -n packages -D build/npm
       - run: sh scripts/publish.sh
