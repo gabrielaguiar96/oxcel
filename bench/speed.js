@@ -12,9 +12,9 @@ const cases = Object.keys(require('./cases'));
 const many = Object.keys(require('./many'));
 
 const root = path.join(__dirname, '..');
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
 const prefix = (process.env.BENCH_PREFIX || '').split(' ').filter(Boolean);
 
+let work;
 const git = (...args) => execFileSync('git', args, {cwd: root, maxBuffer: 1e9});
 const binaries = {};
 
@@ -52,7 +52,6 @@ const median = list => {
 };
 
 const file = name => path.join(work, `${name}.xlsx`);
-
 const sum = list => list.reduce((a, b) => a + b, 0);
 
 // The steps of one process, in milliseconds
@@ -88,6 +87,7 @@ const slowSteps = (samples, print = () => {}) =>
 const main = () => {
   const [base, head, runtime = 'node', output] = process.argv.slice(2);
   const {SPEED_CASES, SPEED_PAIRS = 10} = process.env;
+  work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
   const names = SPEED_CASES ? SPEED_CASES.split(',') : [...cases, ...many, 'small'];
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, name, laps, env) => {
