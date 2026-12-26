@@ -125,6 +125,23 @@ describe('streaming reader, corrections', () => {
       expect(columns.slice(0, 3).map(column => [column.hidden, column.width])).to.deep.equal([[false, 10], [true, 20], [false, 30]]);
     });
 
+    it(`results of formulas, ${way}`, async () => {
+      const values = [
+        {formula: 'C9/D9', result: {error: '#REF!'}},
+        {formula: '1=1', result: true},
+        {formula: '1=2', result: false},
+        {formula: 'A9', result: 0},
+        {formula: 'A9&"x"', result: 'x'},
+        {formula: 'B9'},
+      ];
+      const buffer = await book(wb => {
+        wb.addWorksheet('a').addRow(values);
+      });
+      const {rows} = await sheetOf(buffer);
+      // not `value`: it leaves out 0 and false
+      const cells = values.map((_, i) => rows[0].getCell(i + 1));
+      expect(cells.map(cell => [cell.formula, cell.result])).to.deep.equal(values.map(({formula, result}) => [formula, result]));
+    });
   });
 
   it('hidden="true", and hidden="0"', async () => {
