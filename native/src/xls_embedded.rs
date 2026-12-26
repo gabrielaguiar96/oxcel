@@ -105,7 +105,8 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
     const IS_HERE: u8 = 0x02;
     let size = usize::from(record.u16(at).unwrap_or(0));
     if flags & IS_CAMERA != 0 {
-        return Ok(Some(Embedded::Camera(formula(context, record, at + 2, budget)?.filter(|cells| !cells.is_empty()))));
+        let cells = if is_place(record, at + 2) { formula(context, record, at + 2, budget)? } else { None };
+        return Ok(Some(Embedded::Camera(cells)));
     }
     if record.u16(at + 2) != Some(5) || record.u8(at + 8) != Some(IS_HERE) {
         return Ok(None);
@@ -162,6 +163,18 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
         range,
         license,
     })))
+}
+
+/// If a formula is one cell, one range or one name, and nothing else
+fn is_place(record: &Record, at: usize) -> bool {
+    let size = match record.u8(at + 6).map(|token| token & 0x9f | 0x20) {
+        Some(0x23 | 0x24) => 5,
+        Some(0x25) => 9,
+        Some(0x39 | 0x3a) => 7,
+        Some(0x3b) => 11,
+        _ => return false,
+    };
+    record.u16(at) == Some(size)
 }
 
 /// The key that the control asks for before somebody may change it. The size is always even, because

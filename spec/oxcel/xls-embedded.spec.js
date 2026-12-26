@@ -41,8 +41,9 @@ const follow = (parts, name, id) => {
 };
 const SHEET = 'xl/worksheets/sheet1.xml';
 
-const save = async bytes => {
+const save = async (bytes, change = () => {}) => {
   const workbook = await load(bytes);
+  change(workbook);
   const saved = await workbook.xlsx.writeBuffer();
   const parts = await partsOf(saved);
   const again = await load(saved);
@@ -147,6 +148,26 @@ const expectSame = (bytes, expected) => {
     }
     // the number of the program
     expect(parts['xl/embeddings/oleObject1.bin'].includes(Buffer.from(WORKBOOK, 'hex'))).to.equal(true);
+  });
+
+  it('its picture has the same light and colors', async () => {
+    const imageOf = async more => {
+      const {parts} = await save(fileOf([{props: [...props, ...more], anchor, object: object(1, 1, placeOf('A.B', u32(1)))}], {MBD00000001: DOCUMENT}));
+      const {'o:relid': _id, 'o:title': _title, ...looks} = attributesOf(find(parts[Object.keys(parts).find(name => /\.vml$/.test(name))], 'v:imagedata'));
+      return looks;
+    };
+    expect(await imageOf([])).to.deep.equal({});
+    expect(await imageOf([[264, 65536], [265, 0], [263, 0xffffffff]])).to.deep.equal({});
+    expect(await imageOf([[256, 1], [257, 2], [259, 3], [264, 19661], [265, 22938], [263, 0x0000ff]])).to.deep.equal({
+      croptop: '1f',
+      cropbottom: '2f',
+      cropright: '3f',
+      gain: '19661f',
+      blacklevel: '22938f',
+      chromakey: '#ff0000',
+    });
+    expect(await imageOf([[319, 0x40004]])).to.deep.equal({grayscale: 't'});
+    expect(await imageOf([[319, 0x20002]])).to.deep.equal({bilevel: 't'});
   });
 
   it('the name of a program may be in the document only', async () => {
@@ -304,29 +325,48 @@ const expectSame = (bytes, expected) => {
     const area = [u8(0x3b), u16(0, 0, 9, 0, 2)];
     const linksOf = all => Object.entries(all).filter(([name]) => /drawings\/drawing\d\.xml$/.test(name))
       .flatMap(([, text]) => Array.from(text.matchAll(/<a14:cameraTool [^>]*cellRange="([^"]*)"/g), ([, cells]) => cells));
-    // one in the same sheet, one in another, and one with a name
-    const read = async (shapes, name) => {
+    const read = async (shapes, change) => {
       const globals = [X.font('Arial'), X.xf(), pictures];
       const book = X.record(0x1ae, u16(2, 0x401));
       const places = X.record(0x17, u16(1, 0, 1, 1));
       const sheets = [{name: 'Sheet1', records: [X.number(0, 0, 1), X.drawing(shapes)]}, {name: 'My data', records: [X.number(0, 0, 1)]}];
-      return save(X.container({Workbook: X.stream({sheets, globals, after: [book, places, ...(name || [])]})}));
+      const place = cat(u8(0x3b), u16(0, 1, 4, 1, 3));
+      const name = X.record(0x18, u16(0), u8(0, 4), u16(place.length, 0, 0), u8(0, 0, 0, 0, 0), Buffer.from('View'), place);
+      return save(X.container({Workbook: X.stream({sheets, globals, after: [book, places, name]})}), change);
     };
 
     it('shows the same cells, and is an image as before', async () => {
       const shapes = [
         {props: [...props, [258, 6554]], anchor, object: cameraOf(1, u8(0x25), u16(1, 3, 1, 2))},
         {props, anchor, object: cameraOf(2, ...area)},
+        {props, anchor, object: cameraOf(3, u8(0x23), u16(1, 0))},
       ];
       const {workbook, parts, again, partsAgain} = await read(shapes);
       expect(warningsOf(workbook)).to.deep.equal([]);
       expect(warningsOf(again)).to.deep.equal([]);
-      const cells = ['$B$2:$C$4', "'My data'!$A$1:$C$10"].map(text => text.replace(/'/g, '&apos;'));
+      const cells = ['$B$2:$C$4', "'My data'!$A$1:$C$10", 'View'].map(text => text.replace(/'/g, '&apos;'));
       expect(linksOf(parts)).to.deep.equal(cells);
       expect(linksOf(partsAgain)).to.deep.equal(cells);
-      expect(workbook.worksheets[0].getImages()).to.have.length(2);
-      expect(again.worksheets[0].getImages()).to.have.length(2);
+      expect(workbook.worksheets[0].getImages()).to.have.length(3);
+      expect(again.worksheets[0].getImages()).to.have.length(3);
       expect(parts['xl/drawings/drawing1.xml']).to.contain('<a:srcRect l="10001"/>');
+    });
+
+    it('follows its cells and the name of their sheet', async () => {
+      const shapes = [{props, anchor, object: cameraOf(1, u8(0x25), u16(1, 3, 1, 2))}, {props, anchor, object: cameraOf(2, ...area)}];
+      const cellsOf = async change => {
+        const {parts, partsAgain} = await read(shapes, change);
+        expect(linksOf(partsAgain)).to.deep.equal(linksOf(parts));
+        return linksOf(parts).map(text => text.replace(/&apos;/g, "'"));
+      };
+      const moved = await cellsOf(({worksheets: [sheet]}) => sheet.spliceRows(1, 0, [], []));
+      expect(moved).to.deep.equal(['$B$4:$C$6', "'My data'!$A$1:$C$10"]);
+      const renamed = await cellsOf(({worksheets: [, sheet]}) => {
+        sheet.name = 'Other';
+      });
+      expect(renamed).to.deep.equal(['$B$2:$C$4', "'Other'!$A$1:$C$10"]);
+      const removed = await cellsOf(workbook => workbook.removeWorksheet(2));
+      expect(removed).to.deep.equal(['$B$2:$C$4', '#REF!']);
     });
 
     it('stays in its group', async () => {
@@ -347,12 +387,12 @@ const expectSame = (bytes, expected) => {
     });
 
     it('is only a picture if the cells are not known, with a warning', async () => {
-      const shapes = [[u8(0x3a), u16(9, 4, 0)], [], [u8(0x24, 1)]].map((tokens, i) => ({props, anchor, object: cameraOf(i + 1, ...tokens)}));
+      const shapes = [[u8(0x3a), u16(9, 4, 0)], [], [u8(0x24, 1)], [u8(0x24), u16(4, 0), u8(0x12)]].map((tokens, i) => ({props, anchor, object: cameraOf(i + 1, ...tokens)}));
       const {workbook, parts, again} = await read(shapes);
-      expect(warningsOf(workbook)).to.deep.equal([['embeddedObjects', 3]]);
+      expect(warningsOf(workbook)).to.deep.equal([['embeddedObjects', 4]]);
       expect(warningsOf(again)).to.deep.equal([]);
       expect(linksOf(parts)).to.deep.equal([]);
-      expect(workbook.worksheets[0].getImages()).to.have.length(3);
+      expect(workbook.worksheets[0].getImages()).to.have.length(4);
     });
   });
 
@@ -425,6 +465,17 @@ const expectSame = (bytes, expected) => {
     const without = new ExcelJS.Workbook();
     await without.xlsx.load(bytes, {ignoreNodes: ['drawing']});
     expect(await embeddings(without)).to.deep.equal([]);
+  });
+
+  it('the cells of a control move with the rows, and their sheet may have a new name', async () => {
+    const data = cat(Buffer.from(CHECK_BOX, 'hex'), u8(1));
+    const A5 = formula(cat(u8(0x24), u16(4, 0)));
+    const list = formula(cat(u8(0x25), u16(1, 3, 1, 1)));
+    const shape = {props, anchor, object: object(1, 0x31, placeOf('A.B', u32(0, 17), u32(0), A5, list))};
+    const {sheet, partsAgain} = await save(fileOf([shape], {Ctls: data}), ({worksheets: [first]}) => first.spliceRows(1, 0, [], []));
+    for (const text of [sheet, partsAgain[SHEET]]) {
+      expect(attributesOf(find(text, 'controlPr'))).to.include({linkedCell: '$A$7', listFillRange: '$B$4:$B$6'});
+    }
   });
 
   it('are in an .xlsm with the macros', async () => {
