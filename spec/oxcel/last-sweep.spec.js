@@ -462,12 +462,12 @@ describe('the last things that a file lost', () => {
             `${HEAD}<comments xmlns="${MAIN}"><authors><author> </author></authors><commentList><comment ref="A1" authorId="0"><text><r><t>the note</t></r></text></comment></commentList></comments>`,
             `${OFFICE}comments+xml`,
           ],
-          'xl/drawings/vmlDrawing1.vml': '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600l21600,21600l21600,xe"/><v:shape id="shape_0" fillcolor="#abcdef" type="#_x0000_t202" style="position:absolute;margin-left:81pt;margin-top:0pt;width:82pt;height:50pt;visibility:hidden"><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>1, 23, 0, 0, 2, 47, 3, 17</x:Anchor><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>',
+          'xl/drawings/vmlDrawing1.vml': '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600l21600,21600l21600,xe"/><v:shape id="shape_0" fillcolor="#abcdef" type="#_x0000_t202" style="position:absolute;margin-left:81pt;margin-top:0pt;width:82pt;height:50pt;visibility:hidden"><v:fill o:detectmouseclick="t" color2="#00003f"/><v:stroke color="#3465a4" joinstyle="round" endcap="flat"/><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>1, 23, 0, 0, 2, 47, 3, 17</x:Anchor><x:AutoFill>False</x:AutoFill><x:TextVAlign>Top</x:TextVAlign><x:TextHAlign>Left</x:TextHAlign><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>',
         },
       });
       const result = await write(await load(buffer));
       const [name] = result.names.filter(part => part.endsWith('.vml'));
-      expect(result.text(name)).to.include('#abcdef');
+      expect(result.text(name)).to.include('<v:stroke color="#3465a4" joinstyle="round" endcap="flat"/>');
     });
   });
 });
