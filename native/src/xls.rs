@@ -756,6 +756,8 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         match text {
             // one of VBA needs no name: all of it is in the project
             _ if name.flags & 4 != 0 => meta.push('0'),
+            // a word that a formula has and that is the name of nothing
+            _ if name.tokens.is_empty() && name.flags & 14 == 0 => meta.push_str("\"\""),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
         }
@@ -808,6 +810,11 @@ struct Group<'a> {
 impl Group<'_> {
     fn has(&self, row: u16, col: u16) -> bool {
         (self.first.0..=self.last.0).contains(&row) && (self.first.1..=self.last.1).contains(&col)
+    }
+
+    /// an array of only one cell
+    fn is_one(&self) -> bool {
+        self.is_array && self.first == self.last
     }
 }
 
@@ -1525,6 +1532,7 @@ fn formulas(
 ) -> Result<()> {
     /// if the place is wrong, the group is one of the last ones
     const NEAR: usize = 16;
+    let mut copies = HashMap::new();
     for (cell, own) in std::mem::take(&mut cells.formulas) {
         let i = cell as usize;
         let at = (cells.rows[i], cells.cols[i]);
@@ -1542,8 +1550,15 @@ fn formulas(
                         text = formula::decode(context, group.formula.tokens, group.formula.extra, at);
                     }
                     if group.is_array {
-                        share = Some(group);
+                        share = Some((group.first, group.last));
                     }
+                } else if let Some(index) = copies.get(&target).or_else(|| group_at.get(&target)).copied().filter(|at| groups[*at].is_one()) {
+                    // LibreOffice writes so an array of one cell that is a copy of the one next to it, or of its copy
+                    let group = &groups[index];
+                    copies.insert(at, index);
+                    budget.spend(group.formula.tokens.len())?;
+                    text = formula::decode_copy(context, group.formula.tokens, group.formula.extra, group.first, at);
+                    share = Some((at, at));
                 }
             } else if own.tokens.first() == Some(&0x02) {
                 // the result of a data table
@@ -1555,13 +1570,13 @@ fn formulas(
         match text {
             Ok(text) => {
                 let index = budget.push(&mut out.formulas, &text)?;
-                if let Some(group) = share {
+                if let Some((first, last)) = share {
                     out.shares.push(Share {
                         at: index as u32,
                         cell,
                         kind: Some("array".to_string()),
                         si: None,
-                        reference: Some(format!("{}:{}", address(group.first), address(group.last))),
+                        reference: Some(format!("{}:{}", address(first), address(last))),
                     });
                 }
             }

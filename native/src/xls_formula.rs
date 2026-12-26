@@ -242,21 +242,47 @@ pub struct Decoder<'c> {
     work: usize,
     /// the sheets of another workbook, if the formula is there
     outside: Option<&'c [String]>,
+    /// how many rows and columns away the formula is from the cell that it was written for
+    moved: (u16, u16),
+    /// the operands that are a whole row or column of a label, until something says which cell it is
+    labels: Vec<Label>,
+}
+
+/// In a formula of Excel 97 to 2003 the words over a column, or next to a row, may be its name
+struct Label {
+    /// where it is in the text
+    start: usize,
+    is_col: bool,
+    cell: Cell,
 }
 
 /// `extra` is what comes after the tokens: the values of the array constants
 pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
-    decode_in(context, None, tokens, extra, anchor)
+    decode_in(context, None, tokens, extra, anchor, (0, 0))
+}
+
+/// The formula of the cell `from`, as it would be in the cell `to`
+pub fn decode_copy(context: &Context, tokens: &[u8], extra: &[u8], from: (u16, u16), to: (u16, u16)) -> Result<String> {
+    decode_in(context, None, tokens, extra, to, (to.0.wrapping_sub(from.0), to.1.wrapping_sub(from.1)))
 }
 
 /// The formula of a name of another workbook, that has these sheets
 pub fn decode_outside(context: &Context, sheets: &[String], tokens: &[u8]) -> Result<String> {
-    decode_in(context, Some(sheets), tokens, &[], (0, 0))
+    decode_in(context, Some(sheets), tokens, &[], (0, 0), (0, 0))
 }
 
-fn decode_in(context: &Context, outside: Option<&[String]>, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
+fn decode_in(
+    context: &Context,
+    outside: Option<&[String]>,
+    tokens: &[u8],
+    extra: &[u8],
+    anchor: (u16, u16),
+    moved: (u16, u16),
+) -> Result<String> {
     let mut decoder = Decoder {
         outside,
+        moved,
+        labels: Vec::new(),
         context,
         anchor,
         out: String::with_capacity(tokens.len() * 2),
@@ -271,7 +297,7 @@ fn decode_in(context: &Context, outside: Option<&[String]>, tokens: &[u8], extra
             return Err(Why::Unknown);
         }
     }
-    if decoder.stack.len() != 1 || decoder.out.is_empty() {
+    if decoder.stack.len() != 1 || decoder.out.is_empty() || !decoder.labels.is_empty() {
         return Err(Why::Unknown);
     }
     Ok(decoder.out)
@@ -333,7 +359,10 @@ impl Decoder<'_> {
                 const OPERATORS: [&str; 15] =
                     ["+", "-", "*", "/", "^", "&", "<", "<=", "=", ">=", ">", "<>", " ", ",", ":"];
                 let at = self.stack.pop().ok_or(Why::Unknown)?;
-                self.last()?;
+                let first = self.last()?;
+                if id == 0x0f && self.cross(first, at) {
+                    return Ok(());
+                }
                 let mut text = std::mem::take(&mut self.spaces.token);
                 text.push_str(OPERATORS[usize::from(id - 3)]);
                 self.insert(at, &text);
@@ -364,6 +393,7 @@ impl Decoder<'_> {
                 let text = self.text(tokens, count)?;
                 push_text(&text, &mut self.out);
             }
+            0x18 if is_biff8 => self.label(tokens, extra)?,
             0x19 => self.attribute(tokens)?,
             0x1c => {
                 self.operand();
@@ -483,6 +513,60 @@ impl Decoder<'_> {
         self.out.push(')');
     }
 
+    /// Words in place of a reference. Excel 2007 puts the reference there when it opens the file
+    fn label(&mut self, tokens: &mut Tokens, extra: &mut Tokens) -> Result<()> {
+        let kind = tokens.u8()?;
+        let mut cell = self.cell(tokens, false)?;
+        if matches!(kind, 0x0b | 0x0d | 0x0f) {
+            // more than one cell has the words, and the last one is next to the data
+            let count = extra.u32()? & 0x3fff_ffff;
+            let bytes = extra.take((count as usize).checked_mul(4).ok_or(Why::Unknown)?)?;
+            let last = bytes.len().checked_sub(4).ok_or(Why::Unknown)?;
+            cell = self.cell(&mut Tokens(&bytes[last..]), false)?;
+        }
+        // one of the flags is that the words have quotes, and the other is for the row and the column
+        cell.flags = if cell.flags & ROW_RELATIVE != 0 { ROW_RELATIVE | COL_RELATIVE } else { 0 };
+        match kind {
+            // the reference comes next
+            0x0a | 0x0b => {}
+            // the words are gone
+            0x01 | 0x10 => {
+                self.operand();
+                self.out.push_str("#REF!");
+            }
+            // the cell in the row or in the column of the formula
+            0x06 | 0x07 | 0x0f => {
+                self.operand();
+                if kind == 0x06 {
+                    self.push_cell(Cell { col: self.anchor.1, flags: cell.flags | COL_RELATIVE, ..cell });
+                } else {
+                    self.push_cell(Cell { row: self.anchor.0, flags: cell.flags | ROW_RELATIVE, ..cell });
+                }
+            }
+            0x02 | 0x03 | 0x0d => {
+                self.operand();
+                self.labels.push(Label { start: self.last()?, is_col: kind != 0x02, cell });
+            }
+            _ => return Err(Why::Unknown),
+        }
+        Ok(())
+    }
+
+    /// The cell where the row and the column of two labels are both, if these operands are labels
+    fn cross(&mut self, first: usize, second: usize) -> bool {
+        let [.., one, two] = &self.labels[..] else {
+            return false;
+        };
+        if one.start != first || two.start != second || one.is_col == two.is_col {
+            return false;
+        }
+        let (row, col) = if one.is_col { (two.cell, one.cell) } else { (one.cell, two.cell) };
+        self.labels.truncate(self.labels.len() - 2);
+        self.spaces.token.clear();
+        self.push_cell(Cell { row: row.row, col: col.col, flags: (row.flags & ROW_RELATIVE) | (col.flags & COL_RELATIVE) });
+        true
+    }
+
     fn text(&self, tokens: &mut Tokens, count: usize) -> Result<String> {
         if !self.context.is_biff8 {
             return self.context.page.decode(tokens.take(count)?).ok_or(Why::Unknown);
@@ -540,7 +624,12 @@ impl Decoder<'_> {
             .zip(ends)
             .map(|(from, to)| arguments.get(from - start..to - start).unwrap_or(""));
         if name.is_empty() {
-            self.out.push_str(plain_name(list.next().ok_or(Why::Unknown)?.trim_start()));
+            let name = plain_name(list.next().ok_or(Why::Unknown)?.trim_start());
+            // Excel does not open a file with this
+            if name.starts_with('#') {
+                return Err(Why::Unknown);
+            }
+            self.out.push_str(name);
         } else {
             self.out.push_str(name);
         }
@@ -576,6 +665,12 @@ impl Decoder<'_> {
         }
         if is_offset && flags & COL_RELATIVE != 0 {
             col = self.anchor.1.wrapping_add(col) & 0xff;
+        }
+        if !is_offset && flags & ROW_RELATIVE != 0 {
+            row = row.wrapping_add(self.moved.0) & if is_biff8 { 0xffff } else { 0x3fff };
+        }
+        if !is_offset && flags & COL_RELATIVE != 0 {
+            col = col.wrapping_add(self.moved.1) & 0xff;
         }
         Cell { row, col, flags }
     }

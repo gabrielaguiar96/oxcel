@@ -483,6 +483,80 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(workbook.warnings).to.deep.equal([]);
     });
 
+    // LibreOffice gives a copy of an array of one cell the place of the one it is a copy of
+    it('gives a copy of an array of one cell its formula, with its own places', async () => {
+      const link = cat(u8(1), u16(1, 1));
+      // B2 is SUM(($A$1:$A$3=$A2)*(B$1:B$3)), and it is one cell
+      const area = (left, flags) => cat(u8(0x65), u16(0, 2, left | flags, left | flags));
+      const tokens = cat(area(0, 0), u8(0x64), u16(1, 0x8000), u8(0x0b, 0x15), area(1, 0x4000), u8(0x15, 5, 0x19, 0x10), u16(0));
+      const array = range => record(0x221, u16(range[0], range[1]), u8(range[2], range[3]), u16(0), u32(0), u16(tokens.length), tokens);
+      const read = range => load(X.file([X.formula(1, 1, link, {result: 1}), array(range), X.formula(2, 2, link, {result: 5}), X.formula(3, 3, cat(u8(1), u16(2, 2)), {result: 9})]));
+      const workbook = await read([1, 1, 1, 1]);
+      const [sheet] = workbook.worksheets;
+      expect(sheet.getCell('B2').value).to.deep.equal({formula: 'SUM(($A$1:$A$3=$A2)*(B$1:B$3))', result: 1, shareType: 'array', ref: 'B2:B2'});
+      expect(sheet.getCell('C3').value).to.deep.equal({formula: 'SUM(($A$1:$A$3=$A3)*(C$1:C$3))', result: 5, shareType: 'array', ref: 'C3:C3'});
+      expect(sheet.getCell('D4').value).to.deep.equal({formula: 'SUM(($A$1:$A$3=$A4)*(D$1:D$3))', result: 9, shareType: 'array', ref: 'D4:D4'});
+      expect(workbook.warnings).to.deep.equal([]);
+      // nobody knows what it is if the array has more cells
+      const other = await read([1, 1, 1, 2]);
+      expect(other.worksheets[0].getCell('C3').value).to.equal(5);
+      expect(other.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['formulas', 2]]);
+    });
+
+    // Excel 97 to 2003 takes the words over a column for its name, and Excel 2007 writes the cells
+    it('has the cells in place of the words that are their name', async () => {
+      const word = (kind, row, col, flags = 0x8000) => cat(u8(0x18, kind), u16(row, col | flags));
+      const cells = cat(u8(0x25), u16(1, 4, 0xc001, 0xc001));
+      const sum = cat(u8(0x19, 0x10), u16(0));
+      // two cells have the words, and the last one is over the data
+      const two = cat(u32(0x80000002), u16(0, 0xc000, 1, 0xc003));
+      const formulas = {
+        'SUM(B2:B5)': [cat(word(0x0a, 0, 1), cells, sum)],
+        'SUM(B2:B5) ': [cat(word(0x0b, 9, 9), cells, sum), two],
+        'B8*$C8': [cat(word(0x07, 0, 1), word(0x07, 0, 2, 0), u8(5))],
+        'A3+A$4': [cat(word(0x06, 2, 1, 0xc000), word(0x06, 3, 1, 0), u8(3))],
+        'D8': [word(0x0f, 9, 9), two],
+        'B3': [cat(word(0x03, 0, 1), word(0x02, 2, 0), u8(0x0f))],
+        'SUM($B$3)': [cat(word(0x02, 2, 0, 0), word(0x03, 0, 1, 0), u8(0x0f), sum)],
+        'D3': [cat(word(0x0d, 9, 9), word(0x02, 2, 0), u8(0x0f)), two],
+        'SUM(#REF!)': [cat(word(0x10, 0, 0), sum)],
+        '#REF!': [word(0x01, 0, 0)],
+      };
+      for (const [text, [tokens, extra]] of Object.entries(formulas)) {
+        const sheet = await sheetOf([X.formula(7, 0, tokens, {result: 1, extra})]); // eslint-disable-line no-await-in-loop
+        expect(sheet.getCell('A8').formula, text).to.equal(text.trim());
+        expect(sheet.workbook.warnings).to.deep.equal([]);
+      }
+      const unknown = {
+        'a column that ends where nobody knows': [cat(word(0x03, 0, 1), sum)],
+        'two columns': [cat(word(0x03, 0, 1), word(0x03, 0, 2), u8(0x0f))],
+        'words that are not there': [word(0x0f, 0, 0)],
+        'words that are cut': [word(0x0f, 0, 0), u32(0x3fffffff)],
+        'no words': [word(0x0f, 0, 0), u32(0)],
+        'another kind': [word(0x05, 0, 0)],
+        // Excel does not open a file with =#REF!(1)
+        'a function that is gone': [cat(word(0x10, 0, 0), u8(0x1e), u16(1), u8(0x22, 2), u16(255))],
+      };
+      for (const [what, [tokens, extra]] of Object.entries(unknown)) {
+        const sheet = await sheetOf([X.formula(7, 0, tokens, {result: 1, extra})]); // eslint-disable-line no-await-in-loop
+        expect(sheet.getCell('A8').value, what).to.equal(1);
+        expect(sheet.workbook.warnings.map(({feature}) => feature)).to.deep.equal(['formulas']);
+      }
+    });
+
+    it('knows that a word of a formula is not a name', async () => {
+      const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0, 0), Buffer.from(text), tokens);
+      const seven = cat(u8(0x1e), u16(7));
+      const read = (...names) => load(X.file([X.formula(0, 0, cat(u8(0x43), u16(1, 0)))], {globals: [X.font('Arial'), X.xf(), ...names]}));
+      const {worksheets, warnings, definedNames} = await read(name('age', u8()), name('Seven', seven), name('SEVEN', seven));
+      expect(worksheets[0].getCell('A1').formula).to.equal('age');
+      expect(definedNames.model.map(one => one.name)).to.deep.equal(['Seven']);
+      expect(warnings).to.deep.equal([]);
+      // two names that are not the same
+      const other = await read(name('Seven', seven), name('SEVEN', cat(u8(0x1e), u16(8))));
+      expect(other.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['definedNames', 1]]);
+    });
+
     // calamine issue 847: a formula that is cut, or that says something wrong, ended the process
     const BROKEN = {
       'nothing at all': u8(),
