@@ -1,18 +1,12 @@
 // Pictures of a sheet: which one is where, how big it is, and what of it is there after load and write.
-const JSZip = require('jszip');
 const {check, relsNameOf, PNG} = require('./package');
+const {load, patchFile} = require('./patch-file');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
 
 const PNG2 = Buffer.concat([PNG, Buffer.from('2')]);
 const PNG3 = Buffer.concat([PNG, Buffer.from('3')]);
-
-const load = async buffer => {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
-  return wb;
-};
 
 const create = (options = {}) => {
   const wb = new ExcelJS.Workbook();
@@ -21,16 +15,6 @@ const create = (options = {}) => {
 };
 
 const write = async wb => check(await wb.xlsx.writeBuffer());
-
-// the parts of a file after `changes`: {name: text => text, or a new content, or null to remove it}
-const patch = async (buffer, changes) => {
-  const zip = await JSZip.loadAsync(buffer);
-  for (const [name, change] of Object.entries(changes)) {
-    if (change === null) zip.remove(name);
-    else zip.file(name, typeof change === 'function' ? change(await zip.file(name).async('string')) : change);
-  }
-  return zip.generateAsync({type: 'nodebuffer'});
-};
 
 const DRAWING1 = 'xl/drawings/drawing1.xml';
 
@@ -74,7 +58,7 @@ describe('the picture of each place', () => {
       for (const target of [name, encodeURIComponent(name)]) {
         const inXml = target.replace(/&/g, '&amp;');
         const loaded = await load(
-          await patch(buffer, {
+          await patchFile(buffer, {
             'xl/media/image1.png': null,
             'xl/media/image2.png': null,
             [`xl/media/${name}`]: PNG,

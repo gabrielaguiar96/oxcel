@@ -1,0 +1,89 @@
+// What a sheet says about how to print it: areas, titles, headers, page breaks.
+const {check} = require('./package');
+const {load, patchFile, streamed} = require('./patch-file');
+
+const ExcelJS = verquire('exceljs');
+
+const create = (options, name = 'S') => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(name, options);
+  ws.addRow([1]);
+  return {wb, ws};
+};
+
+const write = async wb => check(await wb.xlsx.writeBuffer());
+
+const namesOf = file =>
+  [...file.text('xl/workbook.xml').matchAll(/<definedName name="([^"]*)" localSheetId="(\d+)"[^>]*>([^<]*)</g)]
+    .map(([, name, sheet, text]) => [name, +sheet, text.replace(/&apos;/g, "'")]);
+
+describe('the print area', () => {
+  // [what the user says, what the file has, what is read]
+  const AREAS = [
+    ['A1:C9', '$A$1:$C$9', 'A1:C9'],
+    ['A1:B2&&D1:E2&&G1:G9', '$A$1:$B$2,$D$1:$E$2,$G$1:$G$9', 'A1:B2&&D1:E2&&G1:G9'],
+    ['A1:B2, D1:E2', '$A$1:$B$2,$D$1:$E$2', 'A1:B2&&D1:E2'],
+    ['A:B', '$A:$B', 'A:B'],
+    ['1:5', '$1:$5', '1:5'],
+    ['B2', '$B$2', 'B2'],
+    ['$A$1:$xfd$1048576', '$A$1:$XFD$1048576', 'A1:XFD1048576'],
+    ['A1:undefined', undefined, undefined],
+  ];
+
+  ['S', "It's & 100%"].forEach(name => {
+    it(`is one name for each sheet, called ${name}`, async () => {
+      for (const [area, inFile, read] of AREAS) {
+        const {wb, ws} = create({}, name);
+        ws.pageSetup.printArea = area;
+        const fromStream = await streamed(stream => stream.addWorksheet(name, {pageSetup: {printArea: area}}).addRow([1]).commit());
+        for (const file of [await write(wb), await check(fromStream)]) {
+          const quoted = `'${name.replace(/'/g, "''").replace('&', '&amp;')}'!`;
+          const text = inFile && inFile.split(',').map(range => quoted + range).join(',');
+          expect(namesOf(file), area).to.deep.equal(text ? [['_xlnm.Print_Area', 0, text]] : []);
+        }
+        const again = await load(await wb.xlsx.writeBuffer());
+        expect(again.worksheets[0].pageSetup.printArea, area).to.equal(read);
+        expect((await write(again)).text('xl/workbook.xml')).to.equal((await write(wb)).text('xl/workbook.xml'));
+      }
+    });
+  });
+
+  it('of a file can be anything', async () => {
+    const {wb} = create();
+    const buffer = await wb.xlsx.writeBuffer();
+    const read = async (...texts) => {
+      const names = texts.map(text => `<definedName name="_xlnm.Print_Area" localSheetId="0">${text}</definedName>`);
+      const loaded = await load(
+        await patchFile(buffer, {'xl/workbook.xml': xml => xml.replace('</sheets>', `</sheets><definedNames>${names.join('')}</definedNames>`)})
+      );
+      expect(loaded.definedNames.model.filter(({formula}) => !formula)).to.deep.equal([]);
+      await write(loaded);
+      return loaded.worksheets[0].pageSetup.printArea;
+    };
+    expect(await read('')).to.equal(undefined);
+    expect(await read(',')).to.equal(undefined);
+    expect(await read('S!#REF!')).to.equal(undefined);
+    expect(await read('Area1')).to.equal(undefined);
+    expect(await read('OFFSET(S!$A$1,0,0,5,5)')).to.equal(undefined);
+    expect(await read('S!$A$1:$B$2,S!#REF!')).to.equal('A1:B2');
+    expect(await read("'S'!$A:$B,'S'!$1:$1")).to.equal('A:B&&1:1');
+    // ExcelJS writes one for each area
+    expect(await read('S!$A1:$B2', 'S!$D1:$E2')).to.equal('A1:B2&&D1:E2');
+    expect(await read(`S!${'$A'.repeat(1e5)}`)).to.equal(undefined);
+  });
+
+  it('is there with the titles', async () => {
+    const {wb, ws} = create({}, "It's");
+    ws.pageSetup.printTitlesRow = '1:2';
+    ws.pageSetup.printTitlesColumn = 'A';
+    ws.pageSetup.printArea = 'A1:C9';
+    const file = await write(wb);
+    expect(namesOf(file)).to.deep.equal([
+      ['_xlnm.Print_Area', 0, "'It''s'!$A$1:$C$9"],
+      ['_xlnm.Print_Titles', 0, "'It''s'!$A:$A,'It''s'!$1:$2"],
+    ]);
+    const {pageSetup} = (await load(await wb.xlsx.writeBuffer())).worksheets[0];
+    expect(pageSetup.printTitlesRow).to.equal('1:2');
+    expect(pageSetup.printTitlesColumn).to.equal('A:A');
+  });
+});

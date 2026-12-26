@@ -3,7 +3,11 @@
 // ExcelJS shows another picture at times, and has a rel for each place of a picture
 const drawing = xml => xml.replace(/ r:(embed|id)="[^"]*"/g, '');
 
+// `'S'!$A1:$C9` in ExcelJS, and one name for each area
+const areas = xml => xml.replace(/<definedName name="_xlnm.Print_Area"[^>]*>[^<]*<\/definedName>/g, all => all.replace(/\$(?=\d)/g, ''));
+
 const CHANGES = [
+  [/^xl\/workbook\.xml$/, areas],
   [/^\[Content_Types\]/, xml => xml.replace(/image\/x-(emf|wmf)/g, 'image/$1')],
   [/^xl\/drawings\/drawing\d+\.xml$/, drawing],
   [/^xl\/drawings\/_rels\//, () => ''],
