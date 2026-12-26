@@ -2,6 +2,8 @@
 // that compare both see all the other differences. Each one has its own test somewhere else.
 const {ValueType} = require('exceljs-original/lib/doc/enums');
 const colCache = require('exceljs-original/lib/utils/col-cache');
+const utils = require('../../lib/utils/utils');
+const NumFmtXform = require('../../lib/xlsx/xform/style/numfmt-xform');
 
 const isNoNumber = value =>
   (typeof value === 'number' && !Number.isFinite(value)) || (value instanceof Date && Number.isNaN(+value));
@@ -92,6 +94,28 @@ const correct = load => {
     return reconcile.call(this, model, options);
   });
 
+  // number formats: what is a text, what is a date, and the ones of some languages
+  Object.assign(load('utils/utils'), {isDateFmt: utils.isDateFmt, parseIsoDate: utils.parseIsoDate});
+  const Format = load('xlsx/xform/style/numfmt-xform');
+  Format.getDefaultFmtCode = NumFmtXform.getDefaultFmtCode;
+  Format.prototype.parseOpen = NumFmtXform.prototype.parseOpen;
+
+  // t="d"
+  replace(cell, 'parseClose', parseClose => function(name) {
+    const {model, t} = this;
+    const value = model && model.value;
+    if (name !== 'c' || t !== 'd' || !value) return parseClose.call(this, name);
+    parseClose.call(this, name);
+    const date = utils.parseIsoDate(value);
+    if (model.type === ValueType.Formula) {
+      model.result = date;
+    } else {
+      model.value = date;
+      model.type = {number: ValueType.Number, string: ValueType.String}[typeof date] || ValueType.Date;
+    }
+    return false;
+  });
+
   // properties that are not in the models
   const {prototype: core} = load('xlsx/xform/core/core-xform');
   replace(core, 'parseOpen', parseOpen => function(node) {
@@ -100,6 +124,10 @@ const correct = load => {
       this.parser = {parseOpen: () => depth++, parseText() {}, parseClose: () => --depth > 0};
     }
     return parseOpen.call(this, node);
+  });
+  replace(core, 'render', render => function(xmlStream, model) {
+    const dates = ['created', 'modified', 'lastPrinted'].filter(name => isNoNumber(model[name]));
+    render.call(this, xmlStream, dates.reduce((all, name) => ({...all, [name]: undefined}), model));
   });
 
   // a file without a theme

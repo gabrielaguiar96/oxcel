@@ -141,6 +141,7 @@ All are environment variables, and all are optional.
 - A sheet of a file keeps its name, also `History` or one with more than 31 characters, so the formulas that use it still work. ExcelJS does not open the file. The names that you give have the same rules as before.
 - A string in a file that has a text and then parts with a format is read as rich text, and the phonetic text of a string in a cell is not a part of the string. `WorkbookReader` gives all the parts of a rich text in a cell, not only the last one.
 - A button with `<br>` in its text does not stop the reading of the file.
+- A `\` before a letter, a digit or another character that means something stays in `numFmt`, so `0.00\m` is a number and not a date, and it is the same format when it is written. ExcelJS removes it. Before a space, `/`, `-` and the like it is still removed.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
