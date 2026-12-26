@@ -198,6 +198,31 @@ describe('styles', () => {
       expect((await load(await wb.xlsx.writeBuffer())).defaultFont).to.deep.equal({size: 20, name: 'Calibri', family: 2, scheme: 'minor', color: {theme: 1}});
     });
 
+    it('tell the font that Excel shows', async () => {
+      const calibri = {size: 11, color: {theme: 1}, name: 'Calibri', family: 2, scheme: 'minor'};
+      const wb = new ExcelJS.Workbook();
+      const cell = wb.addWorksheet('S').getCell('A1');
+      expect(cell.effectiveFont).to.deep.equal(calibri);
+      wb.defaultFont = {name: 'Arial', size: 9};
+      expect(cell.effectiveFont).to.deep.equal({size: 9, name: 'Arial', color: {theme: 1}});
+      expect(cell.font).to.equal(undefined);
+      expect(cell.style).to.deep.equal({});
+
+      const buffer = await withArial();
+      const [[row]] = await stream(buffer);
+      for (const cells of [row, (await load(buffer)).worksheets[0].getRow(1)]) {
+        const [a, b] = [cells.getCell('A'), cells.getCell('B')];
+        expect(a.font).to.equal(undefined);
+        expect(a.effectiveFont).to.deep.equal(ARIAL);
+        expect(b.effectiveFont).to.deep.equal(b.font).and.to.deep.equal({bold: true});
+        b.effectiveFont.bold = false;
+        expect(b.font).to.deep.equal({bold: true});
+      }
+      // the styles are not read, so nobody knows
+      const [[plain]] = await stream(buffer, {styles: 'ignore'});
+      expect(plain.getCell('A').effectiveFont).to.deep.equal({});
+    });
+
     it('have the default font of a stream', async () => {
       const font = {name: 'Arial', size: 9};
       const edit = ws => {

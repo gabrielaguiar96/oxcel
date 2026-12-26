@@ -1686,6 +1686,14 @@ font.size = 20; // Cell A3 now has font size 20!
 
 // Cells that share similar fonts may reference the same font object after
 // the workbook is read from file or stream
+
+// A cell without a font of its own has no `font`. `effectiveFont` is the font that Excel shows
+// there: the one of the cell, or else `workbook.defaultFont`, or else Calibri 11
+ws.getCell('A4').font; // undefined
+ws.getCell('A4').effectiveFont; // { name: 'Calibri', size: 11, ... }
+
+// It is a copy. Use it to change one thing and keep the name and the size
+ws.getCell('A4').font = { ...ws.getCell('A4').effectiveFont, bold: true };
 ```
 
 | Font Property | Description       | Example Value(s) |

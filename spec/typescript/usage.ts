@@ -173,6 +173,8 @@ export function charts(): Array<Chart | FileChart> {
   const options: ChartOptions = {type: 'pie', data: 'Sales', labels: {percent: true}, legend: 'right'};
   // the font and the color of a cell are good for a chart
   options.font = worksheet.getCell('A1').font;
+  const {name = 'Calibri'} = worksheet.getCell('A1').effectiveFont;
+  worksheet.getCell('A1').font = {...worksheet.getCell('A1').effectiveFont, name, bold: true};
   const chart: Chart = worksheet.addChart(options, {tl: {col: 1, row: 1}, ext: {width: 480, height: 288}});
   chart.options = {...chart.options, title: 'New'};
   const row: number = chart.range.tl.row;

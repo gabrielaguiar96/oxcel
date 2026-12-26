@@ -512,6 +512,12 @@ export interface Cell extends Style, Address {
 	readonly workbook: Workbook;
 
 	readonly effectiveType: ValueType;
+	/**
+	 * The font that Excel shows: `font`, or else the default font of the workbook. `font` is
+	 * undefined in a cell without a font of its own. This is a copy: to change the font of the
+	 * cell, set `font`. It is empty when a stream is read without its styles
+	 */
+	readonly effectiveFont: Readonly<Partial<Font>>;
 	readonly isMerged: boolean;
 	/**
 	 * The cell of a merge that has the value: the first one
