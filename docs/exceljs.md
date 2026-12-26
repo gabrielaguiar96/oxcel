@@ -1689,7 +1689,7 @@ font.size = 20; // Cell A3 now has font size 20!
 | scheme        | Font scheme. | 'minor', 'major', 'none' |
 | charset       | Font charset. An integer value. | 1, 2, etc. |
 | size          | Font size. An integer value. | 9, 10, 12, 16, etc. |
-| color         | Colour description, an object containing an ARGB value. | { argb: 'FFFF0000'} |
+| color         | Colour description, an object containing an ARGB value, the number of a colour of the theme (`theme`) or of the palette (`indexed`), or `auto: true` for the automatic colour. `tint` makes it lighter (up to 1) or darker (down to -1). | { argb: 'FFFF0000'} |
 | bold          | Font **weight** | true, false |
 | italic        | Font *slope* | true, false |
 | underline     | Font <u>underline</u> style | true, false, 'none', 'single', 'double', 'singleAccounting', 'doubleAccounting' |
