@@ -348,6 +348,10 @@ export interface CellRichTextValue {
 }
 
 export interface CellHyperlinkValue {
+	/**
+	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
+	 * has more than one font. `cell.text` is a string always
+	 */
 	text: string;
 	hyperlink: string;
 	tooltip?: string;
@@ -357,6 +361,32 @@ export interface CellFormulaValue {
 	formula: string;
 	result?: number | string | boolean | Date | CellErrorValue;
 	date1904?: boolean;
+	/**
+	 * `array` if the formula is for all the cells of `ref`
+	 */
+	shareType?: 'array' | 'shared';
+	ref?: string;
+	/**
+	 * With `shareType: 'array'`: the formula fills as many cells as it needs, like `FILTER` and `SORT`,
+	 * and Excel shows it without {}. `ref` is where it was the last time. `WorkbookWriter` does not write it
+	 */
+	isDynamic?: boolean;
+}
+
+/**
+ * The first cell of a what-if data table. The other cells of `ref` have only their last results
+ */
+export interface CellDataTableValue {
+	shareType: 'dataTable';
+	ref: string;
+	result?: number | string | boolean | Date | CellErrorValue;
+	/**
+	 * As in the file: `r1` and `r2` are the input cells, `dt2D` is '1' if there are two, and `dtr` is
+	 * '1' if the only one is for a row
+	 */
+	dataTable: {
+		r1?: string; r2?: string; dt2D?: string; dtr?: string; del1?: string; del2?: string; ca?: string;
+	};
 }
 
 export interface CellSharedFormulaValue {
@@ -390,7 +420,7 @@ export type CellValue =
 	| null | number | string | boolean | Date | undefined
 	| CellErrorValue
 	| CellRichTextValue | CellHyperlinkValue
-	| CellFormulaValue | CellSharedFormulaValue;
+	| CellFormulaValue | CellSharedFormulaValue | CellDataTableValue;
 
 
 	export interface CommentMargins {
@@ -432,6 +462,14 @@ export interface Cell extends Style, Address {
 
 	readonly effectiveType: ValueType;
 	readonly isMerged: boolean;
+	/**
+	 * The cell of a merge that has the value: the first one
+	 */
+	readonly isMergeMaster: boolean;
+	/**
+	 * Any other cell of a merge
+	 */
+	readonly isMergeChild: boolean;
 	readonly master: Cell;
 	readonly isHyperlink: boolean;
 	readonly hyperlink: string;	// todo
@@ -1698,6 +1736,15 @@ export interface CellMatrix {
 export interface DefinedNamesRanges {
 	name: string;
 	ranges: string[];
+	/**
+	 * What the name means if it is not a list of ranges, like `0.21` or `OFFSET(...)`. `ranges` is empty then
+	 */
+	formula?: string;
+	/**
+	 * The place in the workbook of the only sheet that knows the name
+	 */
+	localSheetId?: number;
+	attributes?: { [name: string]: string };
 }
 
 export type DefinedNamesModel = DefinedNamesRanges[];
