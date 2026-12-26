@@ -36,7 +36,7 @@ const CHANGES = [
 
 describe('a part of a style that cells share', () => {
   CHANGES.forEach(([key, change, expected]) => {
-    it(`changes in one cell: ${key}, ${/{ (.*) }/.exec(change)[1]}`, async () => {
+    it(`changes in one cell: ${key}, ${String(change).replace(/\s+/g, ' ')}`, async () => {
       const wb = await load(await file());
       const [ws] = wb.worksheets;
       change(ws.getCell('B2')[key]);
