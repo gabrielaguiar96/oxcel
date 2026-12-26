@@ -8,8 +8,8 @@ const drawing = xml =>
     .replace(/<a:off [^>]*><a:ext c[^>]*>/g, '')
     .replace(/(<a16:creationId [^>]*id=")[^"]*/g, '$1');
 
-// `'S'!$A1:$C9` in ExcelJS, and one name for each area
-const areas = xml => xml.replace(/<definedName name="_xlnm.Print_Area"[^>]*>[^<]*<\/definedName>/g, all => all.replace(/\$(?=\d)/g, ''));
+// `'S'!$A1:$C9` in ExcelJS, and one name for each area. It has no name for a filter
+const areas = xml => xml.replace(/<definedName name="_xlnm._FilterDatabase"[^>]*>[^<]*<\/definedName>/g, '').replace('<definedNames></definedNames>', '').replace(/<definedName name="_xlnm.Print_Area"[^>]*>[^<]*<\/definedName>/g, all => all.replace(/\$(?=\d)/g, ''));
 
 const CHANGES = [
   [/^xl\/workbook\.xml$/, areas],
@@ -24,7 +24,7 @@ const CHANGES = [
 ];
 
 // The same for the models, as the second argument of JSON.stringify: what ExcelJS loses when it reads a file
-const LOST = ['preserved', 'rowBreaks', 'colBreaks', 'alignWithMargins', 'scaleWithDoc', 'author'];
+const LOST = ['preserved', 'rowBreaks', 'colBreaks', 'alignWithMargins', 'scaleWithDoc', 'author', 'workbookProtection'];
 const known = (key, value) => {
   if (LOST.includes(key)) return undefined;
   const isObject = value && typeof value === 'object' && !Array.isArray(value);
