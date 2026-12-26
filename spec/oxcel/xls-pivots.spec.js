@@ -213,6 +213,34 @@ const view = ({
     ...more
   );
 
+// The look of a part of a pivot table. `filters` are [field, items, not selected, totals], and `area` is
+// how the rule says it: 1 for the lines, 2 for the values, 3 for all, 5 for the button of a field
+const DATA_ONLY = 0x200;
+const LABEL_ONLY = 0x400;
+const rule = ({at = 0, field: number_ = 0xff, axis = 0, area = 1, flags = 0, filters = [], part}) =>
+  cat(
+    record(0xf0, u8(at, number_), u16(axis | (area << 4) | flags | (part ? 0x100 : 0), 0, filters.length), part ? u8(...part) : Buffer.alloc(0)),
+    ...filters.map(([one_, items, isOut, totals = 1, side = 1]) =>
+      cat(
+        record(0xf2, u32((side | ((one_ & 0x3ff) << 16) | (isOut ? 0 : 0x4000000)) >>> 0), u16(totals, items.length)),
+        items.length ? record(0xf5, u16(...items)) : Buffer.alloc(0)
+      )
+    )
+  );
+// letters that are bold
+const BOLD = (() => {
+  const font = Buffer.alloc(118);
+  font.writeInt32LE(-1, 64);
+  font.writeUInt16LE(700, 72);
+  font.writeInt32LE(-1, 80);
+  font.writeUInt32LE(0x82, 88);
+  font.writeInt32LE(1, 92);
+  font.writeInt32LE(1, 96);
+  return cat(u32(0x043fffff), u16(0), font);
+})();
+const lookOf = (options, look = BOLD) =>
+  cat(record(0xfb, u16(look ? 0xfff1 : 0, look ? look.length : 0)), rule(options), look ? record(0xf4, look) : Buffer.alloc(0));
+
 // Region, Amount and Paid, with a pivot table of the first two
 const DATA = [
   ['Region', 'Amount', 'Paid'],
@@ -772,6 +800,74 @@ const one = async (book, change) => {
       expect([sum.subtotal, mean.subtotal, count.subtotal]).to.deep.equal([undefined, 'average', 'count']);
       expect(childrenOf(table, 'colFields')[0].attributes.x).to.equal('-2');
       expect(parts['xl/pivotTables/pivotTable1.xml']).to.contain('<colItems count="3"><i><x/></i><i i="1"><x v="1"/></i><i i="2"><x v="2"/></i></colItems>');
+    });
+
+    it('the looks that a user gave to its parts', async () => {
+      const cases = [
+        [{area: 3}, 'type="all" dataOnly="0" outline="0" fieldPosition="0"/>'],
+        [{flags: DATA_ONLY}, 'outline="0" fieldPosition="0"/>'],
+        [{area: 2, flags: DATA_ONLY}, 'type="data" outline="0" fieldPosition="0"/>'],
+        [{area: 4}, 'type="origin" dataOnly="0" outline="0" fieldPosition="0"/>'],
+        [{area: 6, flags: LABEL_ONLY}, 'type="topRight" dataOnly="0" labelOnly="1" outline="0" fieldPosition="0"/>'],
+        [{area: 5, field: 0, axis: 1, flags: LABEL_ONLY}, 'field="0" type="button" dataOnly="0" labelOnly="1" outline="0" axis="axisRow" fieldPosition="0"/>'],
+        [{area: 5, field: 2, at: 0xff, flags: LABEL_ONLY}, 'field="2" type="button" dataOnly="0" labelOnly="1" outline="0"/>'],
+        [{area: 5, field: 0xfe, at: 1, axis: 2, flags: LABEL_ONLY}, 'field="-2" type="button" dataOnly="0" labelOnly="1" outline="0" axis="axisCol" fieldPosition="1"/>'],
+        [{flags: LABEL_ONLY | 0x800}, 'dataOnly="0" labelOnly="1" grandRow="1" outline="0" fieldPosition="0"/>'],
+        [{flags: DATA_ONLY | 0x1000}, 'grandCol="1" outline="0" fieldPosition="0"/>'],
+        [{flags: LABEL_ONLY | 0x800, part: [0, 0, 255, 255]}, 'dataOnly="0" labelOnly="1" grandRow="1" outline="0" offset="IV1" fieldPosition="0"/>'],
+        [{flags: LABEL_ONLY, part: [1, 2, 255, 255]}, 'dataOnly="0" labelOnly="1" outline="0" offset="IV2:IV3" fieldPosition="0"/>'],
+        [
+          {flags: DATA_ONLY, filters: [[-2, [0], true, 1, 2], [0, [0, 1]]]},
+          'outline="0" fieldPosition="0"><references count="2"><reference field="4294967294" count="1" selected="0"><x v="0"/></reference>' +
+            '<reference field="0" count="2"><x v="0"/><x v="1"/></reference></references></pivotArea>',
+        ],
+        [
+          {flags: LABEL_ONLY, filters: [[0, [], false, 2]]},
+          'dataOnly="0" labelOnly="1" outline="0" fieldPosition="0"><references count="1"><reference field="0" count="0" defaultSubtotal="1"/></references></pivotArea>',
+        ],
+        [
+          {flags: DATA_ONLY, filters: [[0, [1], true, 0x1004]]},
+          'outline="0" fieldPosition="0"><references count="1"><reference field="0" count="1" selected="0" sumSubtotal="1" varPSubtotal="1"><x v="1"/></reference></references></pivotArea>',
+        ],
+        [
+          {flags: DATA_ONLY | 0x4000, filters: [[0, [1, 0x7fff]]]},
+          'cacheIndex="1" outline="0" fieldPosition="0"><references count="1"><reference field="0" count="2"><x v="1"/><x v="1048832"/></reference></references></pivotArea>',
+        ],
+      ];
+      const looks = cases.map(([options]) => lookOf(options));
+      // a selection is not a look
+      const selection = cat(record(0xf7, Buffer.alloc(26)), rule({area: 3}));
+      const {parts} = await one(bookOf({views: [view({...VIEW, inside: [selection, ...looks, selection, lookOf({area: 3}, null)]})]}));
+      const table = parts['xl/pivotTables/pivotTable1.xml'];
+      const [, count, formats] = /<\/dataFields><formats count="(\d+)">(.*)<\/formats><pivotTableStyleInfo/.exec(table);
+      expect(count).to.equal(String(cases.length + 1));
+      const found = formats.match(/<format.*?<\/format>/g);
+      cases.forEach(([, wanted], i) => expect(found[i]).to.equal(`<format dxfId="0"><pivotArea ${wanted}</format>`));
+      expect(found[cases.length]).to.equal('<format action="blank"><pivotArea type="all" dataOnly="0" outline="0" fieldPosition="0"/></format>');
+      expect(/<dxfs.*<.dxfs>/.exec(parts['xl/styles.xml'])[0]).to.equal('<dxfs count="1"><dxf><font><b/></font></dxf></dxfs>');
+    });
+
+    it('a look that is damaged is lost, and not its table', async () => {
+      const bad = [
+        cat(record(0xfb, u16(1, 0))),
+        lookOf({area: 7}),
+        lookOf({area: 5, field: 3}),
+        lookOf({area: 5, field: 3, flags: 0x4000}),
+        lookOf({part: [2, 1, 0, 0]}),
+        lookOf({filters: [[3, []]]}),
+        lookOf({filters: [[0, [3]]]}),
+        lookOf({filters: [[-2, [1]]]}),
+        lookOf({filters: [[0, [2]]], flags: 0x4000}),
+        lookOf({filters: [[3, []]], flags: 0x4000}),
+        cat(record(0xfb, u16(1, 0)), record(0xf0, u8(0, 0xff), u16(0x10, 0, 1))),
+        cat(record(0xfb, u16(1, 0)), record(0xf0, u8(0, 0xff), u16(0x10, 0, 1)), record(0xf2, u32(1), u16(1, 2)), record(0xf5, u16(0))),
+        cat(record(0xfb, u16(1, 0)), record(0xf0, u8(0, 0xff), u16(0x10, 0, 1)), record(0xf2, u32(1), u16(1, 2))),
+        cat(record(0xfb, u16(1, 0)), record(0xf0, u8(0, 0xff))),
+      ];
+      const inside = [...bad, lookOf({area: 3})];
+      const {parts, warnings} = await open(bookOf({views: [view({...VIEW, inside})]}));
+      expect(warnings).to.deep.equal([['pivotParts', bad.length]]);
+      expect(parts['xl/pivotTables/pivotTable1.xml']).to.contain('<formats count="1"><format dxfId="0"><pivotArea type="all"');
     });
 
     it('how a value is shown', async () => {

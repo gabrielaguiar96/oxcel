@@ -9,7 +9,7 @@ use crate::xls_cfb::{u16_at, Container};
 use crate::xls_formula::{self as formula, error_text, Context};
 use crate::xls_queries::Query;
 use crate::xls_records::{Bytes, Record, Records};
-use crate::xls_text::quote;
+use crate::xls_text::{hex, quote};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -915,7 +915,97 @@ struct View {
     is_more: bool,
     /// more about a source that is a database
     query: Query,
+    formats: String,
+    /// the last one, if the records are of one
+    format: Option<Format>,
     parts: usize,
+}
+
+/// The look that a user gave to a part of a pivot table
+#[derive(Default)]
+struct Format {
+    /// 0 if it takes the looks away
+    how: u16,
+    /// `position,field,flags,[top,bottom,left,right]`, where the last one is only of a part of the area
+    area: String,
+    is_of_data: bool,
+    filters_left: usize,
+    /// `[field,selected,subtotals,[item...]]`
+    filters: String,
+    /// what the items of the last filter must be less than, and how many of them come
+    items: Option<(usize, usize)>,
+    look: String,
+    is_bad: bool,
+}
+
+/// The names of the values as a field of a rule, and the first number that is not a field
+const FIELD_VALUES: u16 = 0xfe;
+
+impl Format {
+    fn json(self) -> Option<String> {
+        let is_good = !self.is_bad && !self.area.is_empty() && self.filters_left == 0 && self.items.is_none();
+        is_good.then(|| format!("[{},[{}],[{}],\"{}\"]", self.how, self.area, self.filters, self.look))
+    }
+
+    fn add(&mut self, r: &Record, fields: &[Shown], values: usize) -> Option<()> {
+        let mut bytes = Bytes(r.data);
+        match r.kind {
+            0x00f0 if self.area.is_empty() => {
+                let (at, field, flags) = (bytes.u8()?, u16::from(bytes.u8()?), bytes.u16()?);
+                bytes.take(2)?;
+                self.filters_left = usize::from(bytes.u16()?);
+                self.is_of_data = flags >> 14 & 1 != 0;
+                let limit = if self.is_of_data { usize::from(FIELD_VALUES) } else { fields.len() };
+                if field < FIELD_VALUES && usize::from(field) >= limit {
+                    return None;
+                }
+                self.area = format!("{at},{field},{flags}");
+                if flags >> 8 & 1 != 0 {
+                    let (top, bottom, left, right) = (bytes.u8()?, bytes.u8()?, bytes.u8()?, bytes.u8()?);
+                    if top > bottom || left > right {
+                        return None;
+                    }
+                    let _ = write!(self.area, ",[{top},{bottom},{left},{right}]");
+                }
+            }
+            0x00f2 if self.items.is_none() => {
+                self.filters_left = self.filters_left.checked_sub(1)?;
+                let (what, totals, count) = (bytes.u32()?, bytes.u16()?, usize::from(bytes.u16()?));
+                // ten bits with a sign
+                let field = i32::from(((what >> 16 & 0x3ff) << 6) as u16 as i16 >> 6);
+                let limit = match field {
+                    -2 => values,
+                    // JavaScript knows the items of the data
+                    _ if self.is_of_data => usize::MAX,
+                    _ => fields.get(usize::try_from(field).ok()?)?.count,
+                };
+                let filter = format!("[{field},{},{totals},[", what >> 26 & 1);
+                join(&mut self.filters, &filter);
+                if count > 0 {
+                    self.items = Some((limit, count));
+                } else {
+                    self.filters.push_str("]]");
+                }
+            }
+            0x00f5 => {
+                let (limit, count) = self.items.take()?;
+                let data = r.whole(0);
+                if data.len() != count * 2 {
+                    return None;
+                }
+                for (i, item) in data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).enumerate() {
+                    if item != NOTHING as u16 && usize::from(item) >= limit {
+                        return None;
+                    }
+                    let _ = write!(self.filters, "{}{item}", if i > 0 { "," } else { "" });
+                }
+                self.filters.push_str("]]");
+            }
+            0x00f4 if self.look.is_empty() => hex(&r.whole(0), &mut self.look),
+            _ => return None,
+        }
+        Some(())
+    }
 }
 
 /// A field, as a pivot table shows it
@@ -988,6 +1078,9 @@ impl Views {
         let Some(mut view) = self.open.take() else {
             return Ok(());
         };
+        view.end_format();
+        let formats = std::mem::take(&mut view.formats);
+        view.key("formats", &format!("[{formats}]"));
         let query = std::mem::take(&mut view.query);
         let parts = view.parts + query.lost();
         view.key("query", &query.finish());
@@ -1130,10 +1223,29 @@ impl View {
             0x0864 if r.data.get(4..6) == Some(&[0, 2]) => {
                 self.key("how", &format!("[{},{}]", r.u8(6)?, r.u16(7)?));
             }
-            0x00fb => self.parts += 1,
+            // which cells somebody selected has a rule too
+            0x00f7 => self.end_format(),
+            0x00fb => {
+                self.end_format();
+                self.format = Some(Format { how: bytes.u16()? & 15, ..Format::default() });
+            }
+            0x00f0 | 0x00f2 | 0x00f4 | 0x00f5 => {
+                if let Some(format) = &mut self.format {
+                    format.is_bad |= format.add(r, &self.fields, self.counts[4]).is_none();
+                }
+            }
             _ => {}
         }
         Some(())
+    }
+
+    /// A look that is damaged is worth less than the pivot table
+    fn end_format(&mut self) {
+        let Some(format) = self.format.take() else { return };
+        match format.json() {
+            Some(text) => join(&mut self.formats, &text),
+            None => self.parts += 1,
+        }
     }
 
     /// The lines of the rows or of the columns, as XML
