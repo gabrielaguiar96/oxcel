@@ -542,6 +542,114 @@ describe('a bad file with much to keep', function() {
   });
 });
 
+describe('a sheet with macros of Excel 4.0', function() {
+  this.timeout(20000);
+  const RICH = '<r><t xml:space="preserve">one </t></r><r><rPr><b/></rPr><t>two</t></r>';
+  const cells = [
+    '<cols><col min="1" max="1" width="30" style="2" customWidth="1"/></cols>',
+    '<sheetData><row r="1" s="2" customFormat="1"><c r="A1" s="2" t="s"><v>3</v></c><c r="B1" t="s"><v>2</v></c><c r="C1" t="s"><v>3</v></c></row>',
+    '<row r="2"><c r="A2" s="1"><f>ALERT(Data!A2,2)</f><v>3</v></c><c r="B2" s="99"><v>3</v></c><c r="C2" t="str"><v>3</v></c></row></sheetData>',
+  ].join('');
+  const read = () =>
+    loadAll(parts => {
+      replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', cells);
+      replace(parts, 'xl/sharedStrings.xml', '</sst>', `<si>${RICH}</si><si><t>Macro &amp; co</t></si></sst>`);
+    });
+  // what each cell says in the new file, and its look
+  const seen = file => {
+    const text = only(file, /macrosheet/);
+    const strings = allOf(file.text('xl/sharedStrings.xml'), /<si>(.*?)<\/si>/g);
+    const styles = file.text('xl/styles.xml');
+    const fonts = allOf(styles, /<font>(.*?)<\/font>/g);
+    const formats = allOf(/<cellXfs.*<\/cellXfs>/.exec(styles)[0], /<xf ([^>]*)>/g);
+    const lookOf = id => ({isBold: /<b\/>/.test(fonts[/fontId="(\d+)"/.exec(formats[id])[1]]), numFmtId: /numFmtId="(\d+)"/.exec(formats[id])[1]});
+    const found = {row: lookOf(/<row r="1" s="(\d+)"/.exec(text)[1]), col: lookOf(/<col [^>]*style="(\d+)"/.exec(text)[1])};
+    text.replace(/<c r="(\w+)"(?: s="(\d+)")?(?: t="(\w+)")?>(?:<f>(.*?)<\/f>)?<v>(\d+)<\/v>/g, (_all, address, style, type, formula, value) => {
+      found[address] = {...(style && lookOf(style)), formula, value: type === 's' ? strings[value] : +value};
+    });
+    return found;
+  };
+  const allOf = (text, pattern) => Array.from(text.matchAll(pattern), ([, found]) => found);
+  const HEADING = {isBold: true, numFmtId: '0'};
+  const PLAIN = {isBold: false, numFmtId: '0'};
+  const expected = {
+    row: HEADING,
+    col: HEADING,
+    A1: {...HEADING, formula: undefined, value: '<t>Macro &amp; co</t>'},
+    C1: {formula: undefined, value: '<t>Macro &amp; co</t>'},
+    A2: {isBold: false, numFmtId: '14', formula: 'ALERT(Data!A2,2)', value: 3},
+    // this one is not in the file
+    B2: {...PLAIN, formula: undefined, value: 3},
+    C2: {formula: undefined, value: 3},
+  };
+
+  it('has the same texts and looks when the other sheets have others', async () => {
+    const changes = [
+      () => {},
+      // the same texts in many rows go together at the end
+      ({worksheets: [sheet]}) => {
+        for (let i = 0; i < 3000; i++) sheet.getCell(i + 10, 20).value = i % 3 ? `text ${i % 1500}` : 'Macro & co';
+        for (let i = 0; i < 50; i++) sheet.getCell(i + 10, 21).font = {size: i + 5, italic: true};
+      },
+    ];
+    for (const change of changes) {
+      const wb = await read();
+      change(wb);
+      const [first, second] = [await write(wb), await write(wb)].map(seen);
+      const {B1, ...others} = first;
+      expect(others).to.deep.equal(expected);
+      expect(B1.value).to.match(/^<r>.*one .*<b\/>.*two<\/t><\/r>$/);
+      expect(second).to.deep.equal(first);
+      const again = seen(await write(await load(await wb.xlsx.writeBuffer(MACROS))));
+      expect(again).to.deep.equal(first);
+    }
+  });
+
+  it('follows a sheet with a new name, and knows its texts without a list of them', async () => {
+    const wb = await read();
+    wb.getWorksheet('Data').name = 'New';
+    expect(seen(await write(wb)).A2.formula).to.equal('ALERT(New!A2,2)'.replace('New!', '&apos;New&apos;!'));
+    const {A1} = seen(await write(await read(), {...MACROS, useSharedStrings: false}));
+    expect(A1).to.deep.equal(expected.A1);
+    const plain = seen(await write(await read(), {...MACROS, useStyles: false}));
+    expect([plain.row, plain.col, plain.A2.numFmtId]).to.deep.equal([PLAIN, PLAIN, '0']);
+    expect(plain.A1.value).to.equal(expected.A1.value);
+  });
+
+  it('finds its conditional formats', async () => {
+    const wb = await load(await build({
+      sheets: [{name: 'Data'}],
+      parts: {
+        'xl/macrosheets/sheet1.xml': [
+          '<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData/><conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="1" priority="1"><formula>1</formula></cfRule></conditionalFormatting></xm:macrosheet>',
+          'application/vnd.ms-excel.macrosheet+xml',
+        ],
+        'xl/styles.xml': [
+          '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="1"><xf/></cellXfs><dxfs count="2"><dxf><font><b/></font></dxf><dxf><font><i/></font></dxf></dxfs></styleSheet>',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml',
+        ],
+      },
+      workbookRels: {
+        rId8: ['http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet', 'macrosheets/sheet1.xml'],
+        rId9: ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles', 'styles.xml'],
+      },
+      others: '<sheet name="Macro1" sheetId="8" r:id="rId8"/>',
+    }));
+    const file = await write(wb);
+    expect(only(file, /macrosheet/)).to.include('dxfId="1"');
+    expect(file.text('xl/styles.xml')).to.match(/<dxf><font><b\/><\/font><\/dxf><dxf><font><i\/>/);
+  });
+
+  it('with a lot of broken cells does not take minutes', async () => {
+    const wb = await loadAll(parts => {
+      replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', `<sheetData>${'<c t="s" s="2"><v>3 <v>'.repeat(200000)}</sheetData>`);
+    });
+    const start = Date.now();
+    await wb.xlsx.writeBuffer(MACROS);
+    expect(Date.now() - start).to.be.below(5000);
+  });
+});
+
 describe('a table of a file', function() {
   this.timeout(20000);
 
