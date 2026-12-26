@@ -3,6 +3,7 @@ const {check} = require('./package');
 const {load, patchFile, streamed} = require('./patch-file');
 
 const ExcelJS = verquire('exceljs');
+const {noteOf} = verquire('xls/drawing');
 
 const SHEET_RELS = 'xl/worksheets/_rels/sheet1.xml.rels';
 const COMMENTS = 'xl/comments1.xml';
@@ -192,6 +193,18 @@ describe('the size of a note', () => {
       row.commit();
     });
     expect(sizes(await check(buffer))).to.deep.equal([['1, 6, 18, 14, 3, 6, 19, 94', 96, 75]]);
+  });
+
+  it('of an .xls is only there when it can be written', async () => {
+    const sizeOf = size => {
+      const grid = {rangeOf: () => ({editAs: 'twoCell'}), sizeOf: () => size};
+      return noteOf([0, 0, 0, 1], {text: 'x', anchor: Array(9).fill(0)}, grid, {}).size;
+    };
+    expect(sizeOf({width: 100, height: 50})).to.deep.equal({width: 100, height: 50});
+    // over hidden rows, or in a file that is broken
+    [{width: 100, height: 0}, {width: 0, height: 50}, {width: 1e6, height: 50}, {width: NaN, height: 50}].forEach(size =>
+      expect(sizeOf(size)).to.equal(undefined)
+    );
   });
 
   it('has to be a number', async () => {
