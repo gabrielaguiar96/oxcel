@@ -447,6 +447,8 @@ fn workbook(
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
             0 | 2 => {}
+            // it is not read, so nobody knows where it ends
+            _ if !is_careful => return Ok(None),
             _ => {
                 globals.not_read.add("macroSheets", 1);
                 continue;
@@ -670,8 +672,9 @@ fn globals<'a>(
     let mut formats_in_doubt = Doubts::default();
     let mut previous = (0, 0);
     let (mut has_page, mut has_dates) = (false, false);
-    // Excel does not write these without the code page and the first year
-    let (mut has_user, mut has_precision) = (false, false);
+    // Excel does not write the user without the code page. And the first year is before the precision,
+    // so there may be a record of two bytes that nobody writes there
+    let (mut has_user, mut has_other_dates) = (false, false);
     if is_bare {
         // there is only a sheet
         g.context.sheets.push("Sheet1".to_string());
@@ -838,7 +841,8 @@ fn globals<'a>(
             }
             0x005c => has_user = true,
             0x000e | 0x0040 | 0x008d | 0x01af | 0x01bc => {
-                has_precision |= r.kind == 0x000e;
+                let is_usual = matches!(before, 0x000c..=0x0013 | 0x0019 | 0x0040 | 0x0042 | 0x008d | 0x009c | 0x00c1 | 0x00da..=0x00e2 | 0x0160 | 0x01af..=0x01bc);
+                has_other_dates |= r.kind == 0x000e && size == 2 && !is_usual;
                 let name = match r.kind {
                     0x000e => "fullPrecision",
                     0x0040 => "backup",
@@ -946,7 +950,7 @@ fn globals<'a>(
         budget.spend(r.data.len() * 3)?;
     }
     g.end = records.at;
-    if has_precision && !has_dates {
+    if has_other_dates && !has_dates {
         return damaged("the first year of its dates is not there");
     }
     if has_user && !has_page && !is_biff8 {
@@ -1586,9 +1590,12 @@ fn sheet<'a>(
         } else {
             gap = None;
             // merged cells, links, comments and what a program for data writes have a place too
-            if is_of_cells(before) && !matches!(r.kind, 0x00e5 | 0x01b8 | 0x0800 | 0x001c | 0x1065) {
+            let has_place = matches!(r.kind, 0x00e5 | 0x01b8 | 0x0800 | 0x001c | 0x1065);
+            // and so does an object, that starts with the number and the size of its first part
+            let is_object = r.kind == BOF || r.kind == 0x005d && r.u32(0) == Some(0x0012_0015);
+            if is_of_cells(before) && !has_place && !is_object {
                 let as_cell = place(&r).ok().filter(|(_, style)| g.is_bare || u32::from(*style) < g.styles);
-                gap = as_cell.map(|(cell, _)| cell).filter(|cell| cells.last().is_none_or(|last| last < *cell));
+                gap = as_cell.map(|(cell, _)| cell).filter(|cell| cell.1 < 256 && cells.last().is_none_or(|last| last < *cell));
                 if gap.is_some() && is_impossible(&r) {
                     return damaged(NOT_CELL);
                 }

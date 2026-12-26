@@ -149,6 +149,14 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
     expect(cellsOf(workbook).Sheet1).to.deep.equal({A1: '1', B1: 0, A2: '2'});
   });
 
+  it('knows an object and a chart that are between the cells', async () => {
+    const box = [X.art(0xf002, 0, 15, X.art(0xf004, 0, 15, X.art(0xf00a, 1, 2, u32(1025, 0xa00)), X.art(0xf011, 0, 0)))];
+    for (const between of [[record(0x5d, u16(0x15, 18, 8, 1, 0x6011), Buffer.alloc(12), u32(0))], [record(0xec, ...box)], [X.BOF(0x20), X.EOF]]) {
+      const workbook = await load(X.file([X.number(0, 0, 1), ...between, X.number(4000, 0, 2)], {globals: [...GLOBALS, ...Array.from({length: 40}, () => X.xf())]}));
+      expect(cellsOf(workbook)).to.deep.equal({Sheet1: {A1: '1', A4001: '2'}});
+    }
+  });
+
   it('reads a formula with the number that its record had before Excel 5.0', async () => {
     for (const kind of [0x206, 0x406]) {
       const old = X.formula(0, 0, u8(0x1e, 3, 0), {result: 3});
@@ -334,6 +342,13 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
       strange.writeUInt16LE(0x4085, at);
       expect(await failure(X.container({Workbook: strange}))).to.equal(`${CLEAR}a sheet is not in the list of sheets`);
       expect(await listSheets(X.container({Workbook: strange})).catch(({code}) => code)).to.equal('OXCEL_INVALID_FILE');
+      // also after a sheet with macros, that is not read
+      const macros = X.stream({globals: GLOBALS, sheets: [{name: 'm', kind: 1, bof: 0x40, records: []}, ...sheets]});
+      const first = macros.indexOf(cat(u16(0x85, 9))) + 13;
+      for (const kind of [0x95, 0x4085]) {
+        macros.writeUInt16LE(kind, first);
+        expect(await failure(X.container({Workbook: macros}))).to.equal(`${CLEAR}a sheet is not in the list of sheets`);
+      }
       // the first one has the second one inside
       const long = Buffer.from(stream);
       long.writeUInt16LE(9 + 13, at - 11);
