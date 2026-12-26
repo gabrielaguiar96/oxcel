@@ -172,8 +172,6 @@ pub struct Decoder<'c> {
     context: &'c Context,
     /// the cell of the formula: the references of a shared formula start from it
     anchor: (u16, u16),
-    /// a defined name says `$A$1:$A$65536`, because ExcelJS does not know `$A:$A` there
-    is_name: bool,
     out: String,
     /// where each operand starts in `out`
     stack: Vec<usize>,
@@ -182,11 +180,10 @@ pub struct Decoder<'c> {
 }
 
 /// `extra` is what comes after the tokens: the values of the array constants
-pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16), is_name: bool) -> Result<String> {
+pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
     let mut decoder = Decoder {
         context,
         anchor,
-        is_name,
         out: String::with_capacity(tokens.len() * 2),
         stack: Vec::new(),
         spaces: Spaces::default(),
@@ -529,11 +526,11 @@ impl Decoder<'_> {
         let to = self.place(last_row, last_col, is_offset);
         // a whole column is A:A in an .xlsx, where it has more rows, and a whole row is 1:1
         let max_row = if is_biff8 { 0xffff } else { 0x3fff };
-        if from.row == 0 && to.row == max_row && !self.is_name {
+        if from.row == 0 && to.row == max_row {
             self.push_col(from);
             self.out.push(':');
             self.push_col(to);
-        } else if from.col == 0 && to.col == 0xff && !self.is_name {
+        } else if from.col == 0 && to.col == 0xff {
             self.push_row(from);
             self.out.push(':');
             self.push_row(to);
