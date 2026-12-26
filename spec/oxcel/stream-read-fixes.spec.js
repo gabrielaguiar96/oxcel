@@ -52,6 +52,11 @@ const book = work => {
 };
 
 const SHEET = 'xl/worksheets/sheet1.xml';
+// Both ways to read: the engine takes the rows, or a comment sends the sheet to the XML parser
+const ways = {
+  'rows of the engine': xml => xml,
+  'rows of the XML parser': xml => xml.replace('<sheetData>', '<!-- --><sheetData>'),
+};
 
 describe('streaming reader, corrections', () => {
   Object.keys(inputs).forEach(kind => {
@@ -97,6 +102,50 @@ describe('streaming reader, corrections', () => {
         expect(rows[0].getCell(2).value).to.deep.equal(date);
       }
     });
+  });
+
+  Object.keys(ways).forEach(way => {
+    const sheetOf = async (buffer, options) => {
+      const [sheet] = await read(inputs['a stream'](await change(buffer, {[SHEET]: ways[way]}, [SHEET])), options);
+      return sheet;
+    };
+
+    it(`hidden rows and columns, ${way}`, async () => {
+      const buffer = await book(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.columns = [{width: 10}, {width: 20, hidden: true}, {width: 30}];
+        for (let i = 1; i <= 4; i++) ws.addRow([i, i, i]);
+        ws.getRow(2).hidden = true;
+        ws.getRow(3).height = 40;
+        ws.getRow(4).hidden = true;
+        ws.getRow(4).height = 50;
+      });
+      const {rows, columns} = await sheetOf(buffer);
+      expect(rows.map(row => [row.hidden, row.height])).to.deep.equal([[false, undefined], [true, undefined], [false, 40], [true, 50]]);
+      expect(columns.slice(0, 3).map(column => [column.hidden, column.width])).to.deep.equal([[false, 10], [true, 20], [false, 30]]);
+    });
+
+  });
+
+  it('hidden="true", and hidden="0"', async () => {
+    const buffer = await book(wb => {
+      const ws = wb.addWorksheet('a');
+      ws.addRows([[1], [2]]);
+      ws.getRow(1).hidden = true;
+      ws.getRow(2).hidden = true;
+    });
+    const {rows} = (await read(inputs['a stream'](await change(buffer, {[SHEET]: xml => xml.replace('hidden="1"', 'hidden="true"').replace('hidden="1"', 'hidden="0"')}))))[0];
+    expect(rows.map(row => row.hidden)).to.deep.equal([true, false]);
+  });
+
+  it('a column with an impossible number', async () => {
+    const buffer = await book(wb => {
+      const ws = wb.addWorksheet('a');
+      ws.columns = [{width: 10}];
+      ws.addRow([1]);
+    });
+    const {columns} = (await read(inputs['a stream'](await change(buffer, {[SHEET]: xml => xml.replace(/max="1"/, 'max="4000000000"')}))))[0];
+    expect(columns.length).to.equal(16384);
   });
 
   it('the order of the files does not matter', async () => {
