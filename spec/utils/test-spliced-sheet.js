@@ -472,11 +472,8 @@ module.exports = {
 
         ['A', 'B', 'C', 'D'].forEach(col => {
           [1, 2, 3, 4, 5].forEach(row => {
-            if (row === 3) {
-              expect(wsSquare.getCell(col + row).name).to.be.undefined();
-            } else {
-              expect(wsSquare.getCell(col + row).name).to.equal('square');
-            }
+            // new cells in the middle of a name are in it, as in Excel
+            expect(wsSquare.getCell(col + row).name).to.equal('square');
           });
         });
 
@@ -564,11 +561,8 @@ module.exports = {
 
         ['A', 'B', 'C', 'D'].forEach(col => {
           [1, 2, 3, 4].forEach(row => {
-            if (row === 2) {
-              expect(wsSquare.getCell(col + row).name).to.be.undefined();
-            } else {
-              expect(wsSquare.getCell(col + row).name).to.equal('square');
-            }
+            // new cells in the middle of a name are in it, as in Excel
+            expect(wsSquare.getCell(col + row).name).to.equal('square');
           });
         });
 
@@ -1152,11 +1146,8 @@ module.exports = {
 
         ['A', 'B', 'C', 'D', 'E'].forEach(col => {
           [1, 2, 3, 4].forEach(row => {
-            if (col === 'C') {
-              expect(wsSquare.getCell(col + row).name).to.be.undefined();
-            } else {
-              expect(wsSquare.getCell(col + row).name).to.equal('square');
-            }
+            // new cells in the middle of a name are in it, as in Excel
+            expect(wsSquare.getCell(col + row).name).to.equal('square');
           });
         });
 
@@ -1252,11 +1243,8 @@ module.exports = {
 
         ['A', 'B', 'C', 'D'].forEach(col => {
           [1, 2, 3, 4].forEach(row => {
-            if (col === 'B') {
-              expect(wsSquare.getCell(col + row).name).to.be.undefined();
-            } else {
-              expect(wsSquare.getCell(col + row).name).to.equal('square');
-            }
+            // new cells in the middle of a name are in it, as in Excel
+            expect(wsSquare.getCell(col + row).name).to.equal('square');
           });
         });
 
