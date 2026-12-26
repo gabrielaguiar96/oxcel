@@ -2892,6 +2892,7 @@ The constructor takes an optional options object with the following fields:
 | controlCharacters | Whether the characters that XML has no place for (`\r`, `\u0001`...) are written with their numbers, as Excel does it. If not, they are left out, and `\r\n` is `\n` for who reads the file. It needs `useSharedStrings`. Default is `false`. `workbook.xlsx.write`, `writeFile` and `writeBuffer` take it too, and there it is `true` for a file that had such texts. |
 | useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. The styles of conditional formats are always written. |
 | defaultFont      | The font of the cells that have no font of their own. It can also be set later as `workbook.defaultFont`, before the first row is committed. Default is Calibri 11. |
+| date1904         | Whether the first day of the workbook is in 1904, as with `workbook.properties.date1904` of an ordinary workbook. It cannot change later, because the rows are written already. Default is `false`. |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 
 If neither stream nor filename is specified in the options, the workbook writer will create a StreamBuf object

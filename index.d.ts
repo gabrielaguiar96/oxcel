@@ -1967,7 +1967,7 @@ export interface XlsxReadOptions {
 	checkParts?: boolean;
 }
 
-export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
+export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions, 'date1904'> {
 	/**
 	 * The option passed to JsZip#generateAsync(options)
 	 */
@@ -2653,6 +2653,12 @@ export namespace stream {
 			 * the font of the cells without one. Default is Calibri 11
 			 */
 			defaultFont?: Partial<Font>;
+
+			/**
+			 * Whether the first day of the workbook is in 1904, as with `workbook.properties.date1904`. Only for
+			 * the streaming writer, and only here: the rows that are written cannot change. The default is `false`
+			 */
+			date1904?: boolean;
 		}
 
 		interface ArchiverZipOptions {
