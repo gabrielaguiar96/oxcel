@@ -1,0 +1,49 @@
+# Publishes to npm the packages of one run of Packages, the same files that were tried there.
+# npm knows this file by its name (scripts/trust.sh), so there is no token and no password.
+#   gh workflow run publish.yml -f run=<id of the run>
+name: Publish
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The run of Packages to publish
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: publish
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ inputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # GitHub can leave the Macs in the queue for hours and then give up. Such a job did no step:
+      # try the packages on a Mac by hand before this
+      - name: Look at the run
+        run: |
+          gh run view "$RUN" --json workflowName,headSha,jobs > run.json
+          node -e "
+            const {workflowName, headSha, jobs} = require('./run.json');
+            console.log(headSha);
+            const noMac = job => job.name.startsWith('try (macos-') && job.steps.length === 0;
+            const good = job => job.conclusion === 'success' || noMac(job);
+            jobs.forEach(job => console.log(job.name, job.conclusion !== 'success' && noMac(job) ? 'DID NOT RUN' : job.conclusion || job.status));
+            if (workflowName !== 'Packages' || jobs.length < 5 || !jobs.every(good)) process.exit(1);
+          "
+      - run: gh run download "$RUN" -n packages -D build/npm
+      - run: sh scripts/publish.sh

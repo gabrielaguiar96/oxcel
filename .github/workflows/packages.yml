@@ -1,10 +1,8 @@
 # Builds the packages for npm and tries them on each system. It publishes nothing: the packages are
-# an artifact of the run. It runs only when somebody asks for it, or for a tag.
+# an artifact of the run, and publish.yml sends them. It runs only when somebody asks for it.
 name: Packages
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
 
 permissions:
   contents: read

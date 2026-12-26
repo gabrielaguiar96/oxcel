@@ -1,5 +1,6 @@
 #!/bin/sh
-# Publishes the packages of build/npm. npm asks for a confirmation in the browser.
+# Publishes the packages of build/npm. It is for .github/workflows/publish.yml. By hand it works too,
+# but npm asks for a confirmation in the browser for each package.
 # The main package goes last, because it needs the others. It is safe to run it again: what is on npm is skipped, if it is the same file.
 set -e
 cd "$(dirname "$0")/../build/npm"
@@ -8,7 +9,7 @@ systems=$(ls -d oxcel-*-*/ | tr -d /)
 count=$(echo "$systems" | wc -l | tr -d ' ')
 [ "$count" = 7 ] || { echo "only $count of the 7 systems are here"; exit 1; }
 case $version in *-*) tag=beta ;; *) tag=latest ;; esac
-echo "npm user: $(npm whoami). Version $version, tag $tag."
+echo "Version $version, tag $tag."
 for folder in $systems oxcel-exceljs; do
   file="$folder-$version.tgz"
   name=$(node -p "require('./$folder/package.json').name")
