@@ -15,16 +15,17 @@ const TOO_MUCH_MEMORY: i32 = 86;
 const NO_PARENT: i32 = 87;
 
 /// `memory`: the bytes that the process may use, more than now. `reserve`: how many more it may ask
-/// the system for. The result says if the system keeps the limit
+/// the system for. `parent`: the number of the server, that may have ended by now. The result says if
+/// the system keeps the limit
 #[napi]
-pub fn confine(memory: f64, reserve: f64) -> Result<bool> {
+pub fn confine(memory: f64, reserve: f64, parent: u32) -> Result<bool> {
     system::prepare();
     let Some(now) = system::used() else {
         return Err(Error::from_reason("the memory of the process is not known"));
     };
     let is_kept = system::limit((memory + reserve) as u64);
     let max = now + memory as u64;
-    let parent = system::Parent::find();
+    let parent = system::Parent::of(parent);
     std::thread::Builder::new()
         .name("oxcel-limits".into())
         .stack_size(128 * 1024)
@@ -51,8 +52,8 @@ mod system {
     pub struct Parent(libc::pid_t);
 
     impl Parent {
-        pub fn find() -> Self {
-            Parent(unsafe { libc::getppid() })
+        pub fn of(id: u32) -> Self {
+            Parent(id as libc::pid_t)
         }
 
         /// another process adopts the ones that lose their parent
@@ -219,13 +220,10 @@ mod system {
     }
 
     #[repr(C)]
-    struct ProcessBasicInformation {
-        ExitStatus: usize,
-        PebBaseAddress: *mut c_void,
-        AffinityMask: usize,
-        BasePriority: usize,
-        UniqueProcessId: usize,
-        InheritedFromUniqueProcessId: usize,
+    #[derive(Clone, Copy)]
+    struct FileTime {
+        Low: u32,
+        High: u32,
     }
 
     #[link(name = "kernel32")]
@@ -238,22 +236,20 @@ mod system {
         fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
         fn OpenProcess(access: u32, inherit: i32, id: u32) -> HANDLE;
         fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
-    }
-
-    #[link(name = "ntdll")]
-    extern "system" {
-        fn NtQueryInformationProcess(
+        fn GetProcessTimes(
             process: HANDLE,
-            class: i32,
-            info: *mut c_void,
-            size: u32,
-            length: *mut u32,
+            start: *mut FileTime,
+            end: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
         ) -> i32;
     }
 
     const PROCESS_MEMORY: u32 = 0x100;
     const EXTENDED_LIMITS: i32 = 9;
     const SYNCHRONIZE: u32 = 0x0010_0000;
+    const QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_PARAMETER: i32 = 87;
 
     pub fn prepare() {}
 
@@ -292,24 +288,46 @@ mod system {
         }
     }
 
+    /// when the process started
+    fn start_of(process: HANDLE) -> Option<u64> {
+        let mut times = [FileTime { Low: 0, High: 0 }; 4];
+        let to = times.as_mut_ptr();
+        let is_known = unsafe { GetProcessTimes(process, to, to.add(1), to.add(2), to.add(3)) != 0 };
+        is_known.then(|| (times[0].High as u64) << 32 | times[0].Low as u64)
+    }
+
     /// The number of a process that ended can go to another one, so this keeps the process itself
-    pub struct Parent(usize);
+    pub enum Parent {
+        Known(usize),
+        Gone,
+        /// the system does not let this process look
+        Unknown,
+    }
 
     impl Parent {
-        pub fn find() -> Self {
-            unsafe {
-                let mut info: ProcessBasicInformation = mem::zeroed();
-                let size = mem::size_of::<ProcessBasicInformation>() as u32;
-                let to = &mut info as *mut _ as *mut c_void;
-                if NtQueryInformationProcess(GetCurrentProcess(), 0, to, size, ptr::null_mut()) != 0 {
-                    return Parent(0);
-                }
-                Parent(OpenProcess(SYNCHRONIZE, 0, info.InheritedFromUniqueProcessId as u32) as usize)
+        pub fn of(id: u32) -> Self {
+            let process = unsafe { OpenProcess(SYNCHRONIZE | QUERY_LIMITED_INFORMATION, 0, id) };
+            if process.is_null() {
+                let error = std::io::Error::last_os_error().raw_os_error();
+                return if error == Some(INVALID_PARAMETER) {
+                    Parent::Gone
+                } else {
+                    Parent::Unknown
+                };
+            }
+            // a parent is older than its child. A younger one only has the number of the parent
+            match (start_of(process), start_of(unsafe { GetCurrentProcess() })) {
+                (Some(parent), Some(own)) if parent > own => Parent::Gone,
+                _ => Parent::Known(process as usize),
             }
         }
 
         pub fn is_gone(&self) -> bool {
-            self.0 != 0 && unsafe { WaitForSingleObject(self.0 as HANDLE, 0) } == 0
+            match self {
+                Parent::Known(process) => unsafe { WaitForSingleObject(*process as HANDLE, 0) == 0 },
+                Parent::Gone => true,
+                Parent::Unknown => false,
+            }
         }
     }
 }

@@ -283,7 +283,12 @@ describe('the names of the parts of a file', function() {
         const list = wb.worksheets.map(({id, name, state}) => ({id, name, state}));
         expect(list).to.have.length(2);
         const before = await rowsOf(await pack(usual));
-        expect((await listSheets(buffer, options)).sheets).to.deep.equal(list);
+        const {sheets} = await listSheets(buffer, options);
+        expect(sheets).to.deep.equal([
+          ...list.map(sheet => ({...sheet, type: 'worksheet'})),
+          {id: 3, name: 'Macro1', state: 'hidden', type: 'macrosheet'},
+          {id: 4, name: 'Dialog1', state: 'visible', type: 'dialogsheet'},
+        ]);
         expect(await rowsOf(buffer)).to.deep.equal(before);
         // the other sheets are taken out of the file before the read
         for (const [i, {name}] of list.entries()) expect(await rowsOf(buffer, [name])).to.deep.equal([before[i]]);
