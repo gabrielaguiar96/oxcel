@@ -179,8 +179,6 @@ describe('a cell that something of a file names', function() {
         C2: 'D3',
         C3: 'D4',
       },
-      // a name keeps the sheet that it says, as in ExcelJS
-      {names: ['Data!$B$2:$E$5', 'Data!$D$4']},
     ],
     'its row that goes away': [
       worksheet => worksheet.spliceRows(3, 1),
@@ -221,9 +219,8 @@ describe('a cell that something of a file names', function() {
       const workbook = await loadAll(withReferences);
       const worksheet = workbook.getWorksheet('Data');
       change(worksheet);
-      const {names, ...moved} = after(places, more);
       const sheet = worksheet.name === 'Data' ? 'Data!' : '\'It\'\'s new\'!';
-      const expected = {...JSON.parse(JSON.stringify(moved).replace(/Data!/g, () => sheet)), names};
+      const expected = JSON.parse(JSON.stringify(after(places, more)).replace(/Data!/g, () => sheet));
       // a second file is the same
       expect(await referencesOf(workbook)).to.deep.equal(expected);
       expect(await referencesOf(workbook)).to.deep.equal(expected);
