@@ -124,3 +124,15 @@ it('reads the note of a cell that has nothing else', async () => {
   const ws = (await load(await write(wb).then(() => wb.xlsx.writeBuffer()))).worksheets[0];
   expect(ws.getCell('C3').note).to.equal('on nothing');
 });
+
+it('reads the text of a note that has no parts', async () => {
+  const buffer = await patchFile(await file(), {
+    [COMMENTS]: xml =>
+      xml
+        .replace(/<text>.*?<\/text>/, '<text><t xml:space="preserve"> a &amp;\nb</t></text>')
+        .replace(/<text><r>.*?<\/text>/, '<text><r><t>x</t></r><rPh sb="0" eb="1"><t>no</t></rPh></text>'),
+  });
+  const ws = (await load(buffer)).worksheets[0];
+  expect(ws.getCell('A1').note).to.equal(' a &\nb');
+  expect(ws.getCell('B9').note).to.equal('x');
+});
