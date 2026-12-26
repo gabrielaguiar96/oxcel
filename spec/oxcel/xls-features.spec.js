@@ -285,6 +285,27 @@ describe('what an .xls has around its cells', () => {
       ]);
     });
 
+    it('the rules that LibreOffice cannot write are one warning, with how many they are', async () => {
+      const group = (id, count) => record(0x1b0, u16(count, id << 1), u16(0, 4, 0, 0), u16(1, 0, 4, 0, 0));
+      const rule = (kind, operator, tokens) =>
+        record(0x1b1, u8(kind, operator), u16(tokens.length, 0), u32(0), u16(0), tokens);
+      const {workbook, sheet} = await save([
+        // a text without what to do with it, nothing at all, a token that nobody knows, and a good one
+        group(1, 4),
+        rule(0, 0, u8(0x17, 1, 0, 0x78)),
+        record(0x1b1, Buffer.alloc(0)),
+        rule(2, 0, u8(0x7f)),
+        rule(1, 5, u8(0x1e, 7, 0)),
+        // and two that are not there
+        group(2, 1),
+        group(3, 1),
+      ]);
+      expect(sheet.conditionalFormattings.map(({rules}) => rules.map(({operator}) => operator))).to.deep.equal([
+        ['greaterThan'],
+      ]);
+      expect(warningsOf(workbook)).to.deep.equal([['conditionalFormattings', 5]]);
+    });
+
     // a filter of Excel 2003: two values to compare with
     const text = string => [u8(6, 2), u32(0), u8(string.length, 0, 0, 0)];
     const none = [u8(0, 0), Buffer.alloc(8)];

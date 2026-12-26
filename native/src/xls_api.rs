@@ -40,6 +40,8 @@ pub struct XlsWorkbook {
     pub sheets: Vec<XlsSheet>,
     pub media: Vec<XlsMedium>,
     pub theme: Buffer,
+    pub macros: Buffer,
+    pub signature: Buffer,
 }
 
 pub struct XlsTask {
@@ -74,6 +76,8 @@ impl Task for XlsTask {
                 })
                 .collect(),
             theme: output.theme.into(),
+            macros: output.macros.into(),
+            signature: output.signature.into(),
             media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }
