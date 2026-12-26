@@ -1302,6 +1302,7 @@ column.
 | totalsRowFunction  | Name of the totals function | N | 'none' |
 | totalsRowFormula   | Optional formula for custom functions | N |   |
 | calculatedColumnFormula | The formula that Excel puts in the new rows of the column. The rows of the model need their own values | N |   |
+| width              | The width of the column in the sheet, as in `worksheet.getColumn(n).width` | N |   |
 
 ### Totals Functions[⬆](#contents)<!-- Link generated with jump2header -->
 

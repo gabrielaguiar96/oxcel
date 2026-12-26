@@ -627,6 +627,11 @@ export interface Column {
 	hidden: boolean;
 
 	/**
+	 * Width of the column in the sheet, as in `Column.width`
+	 */
+	width?: number;
+
+	/**
 	 * Styles applied to the column
 	 */
 	style: Partial<Style>;

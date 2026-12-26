@@ -216,6 +216,15 @@ describe('tables', () => {
     expect(await tableOf(workbook)).to.contain('<tableStyleInfo name="TableStyleDark3"');
   });
 
+  it('give their columns a width', () => {
+    const {sheet, table} = book({columns: [{name: 'a', width: 20}, {name: 'b'}]});
+    expect(sheet.getColumn('B').width).to.equal(20);
+    expect(sheet.getColumn('C').width).to.equal(undefined);
+    table.getColumn(1).width = 30;
+    table.commit();
+    expect(sheet.getColumn('C').width).to.equal(30);
+  });
+
   it('take changes in a sheet with the model of another one', () => {
     const {workbook, sheet, table} = book();
     const copy = workbook.addWorksheet('copy');
@@ -349,7 +358,7 @@ describe('tables', () => {
     it('takes and loses columns, totals and the header', async () => {
       const {workbook, sheet, table} = await loaded();
       table.removeColumns(0);
-      table.addColumn({name: 'n', totalsRowFunction: 'max'}, ['p', 'q'], 1);
+      table.addColumn({name: 'n', totalsRowFunction: 'max', width: 30}, ['p', 'q'], 1);
       table.commit();
       expect(valuesOf(sheet, 2, 5)).to.deep.equal([
         ['n', 'n2', 'twice'],
@@ -357,6 +366,7 @@ describe('tables', () => {
         ['2', 'q', 'B4*2+$B$1'],
         ['SUBTOTAL(109,Sales[n])', 'SUBTOTAL(104,Sales[n2])', null],
       ]);
+      expect(sheet.getColumn(3).width).to.equal(30);
       table.totalsRow = false;
       table.headerRow = false;
       table.commit();
