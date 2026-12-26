@@ -495,6 +495,51 @@ describe('the name of a sheet in formulas', function() {
     expect(unsureOf(workbook)).to.deep.equal([]);
   });
 
+  it('of a cell that gets a name later is the one of now, also in a name with old ones', async () => {
+    for (const isGone of [false, true]) {
+      for (const add of [
+        ({workbook}) => workbook.definedNames.add('Feb!$B$1', 'x'),
+        ({jan}) => (jan.getCell('B1').names = ['x']),
+        ({jan}) => (jan.getCell('B1').name = 'x'),
+      ]) {
+        const workbook = new ExcelJS.Workbook();
+        const [other, jan, feb] = ['Other', 'Jan', 'Feb'].map(name => workbook.addWorksheet(name));
+        workbook.definedNames.add('Jan!$A$5', 'x');
+        workbook.definedNames.add('Feb!$A$7', 'x');
+        if (isGone) workbook.removeWorksheet(feb.id);
+        else feb.name = 'Mar';
+        jan.name = 'Feb';
+        add({workbook, jan});
+        expect(jan.getCell('B1').names).to.deep.equal(['x']);
+        expect(jan.getCell('A5').names).to.deep.equal(['x']);
+        expect(jan.getCell('A7').names).to.deep.equal([]);
+        // eslint-disable-next-line no-await-in-loop
+        const {byName} = await texts(workbook);
+        const list = byName.x.replace(/'/g, '').split(',').sort();
+        expect(list).to.deep.equal(['Feb!$A$5', 'Feb!$B$1', ...(isGone ? [] : ['Mar!$A$7'])]);
+        expect(unsureOf(workbook)).to.deep.equal([]);
+        expect(other.name).to.equal('Other');
+      }
+    }
+  });
+
+  it('counts each formula once in the warning', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
+    [1, 'a', true, new Date(Date.UTC(2026, 0, 1)), {error: '#N/A'}, undefined].forEach((result, i) => {
+      other.getCell(i + 1, 1).value = {formula: 'Feb!A1', result};
+    });
+    other.getCell('B1').value = {formula: 'Feb!A1', result: 1, shareType: 'array', ref: 'B1:B2'};
+    workbook.definedNames.add('Feb!$A$1', 'x');
+    workbook.definedNames.add('Feb!$C$5', 'x');
+    feb.name = 'Mar';
+    jan.name = 'Feb';
+    await workbook.xlsx.writeBuffer();
+    expect(unsureOf(workbook)).to.deep.equal([8]);
+    await workbook.xlsx.writeBuffer();
+    expect(unsureOf(workbook)).to.deep.equal([8]);
+  });
+
   // Each formula knows the sheets that it meant when it was written. After many changes the file says them, or there is
   // a warning. Only of a name whose sheet is gone, and that another sheet got after that, the file says the other sheet
   it('is right after changes in any order, or there is a warning', () => {
@@ -513,8 +558,13 @@ describe('the name of a sheet in formulas', function() {
       const free = () => pool.filter(name => !workbook.getWorksheet(name));
       const others = () => workbook.worksheets.slice(1);
       const written = [];
+      const since = [];
       const had = new Set();
-      const remember = () => others().forEach(({id, name}) => [1, 2, 3].forEach(row => had.add(`${id} ${quoted(name)}!A${row}`)));
+      const states = [];
+      const remember = () => {
+        states.push(new Map(others().map(sheet => [quoted(sheet.name), sheet])));
+        others().forEach(({id, name}) => [1, 2, 3].forEach(row => had.add(`${id} ${quoted(name)}!A${row}`)));
+      };
       const writeOne = () => {
         const all = others();
         if (!all.length) return;
@@ -522,6 +572,7 @@ describe('the name of a sheet in formulas', function() {
         const formula = sheets.map(({name}, i) => `${quoted(name)}!A${i + 1}`).join('+');
         cells.getCell(written.length + 1, 1).value = {formula: `"${pool[random(5)]}!A1"&${formula}`, result: 1};
         written.push(sheets);
+        since.push([states.length, sheets.map(({name}) => quoted(name))]);
       };
       [0, 1, 2].forEach(i => workbook.addWorksheet(pool[i]));
       writeOne();
@@ -551,17 +602,19 @@ describe('the name of a sheet in formulas', function() {
         expect(text.slice(0, text.indexOf('&'))).to.equal(before.slice(0, before.indexOf('&')));
         if (workbook.moveFormulas) expect(isUnsure).to.equal(false);
         if (text !== before) counts.changed++;
-        const wrong = parts.filter((part, k) => part !== right[k]);
-        if (!wrong.length) counts.right++;
-        else if (isUnsure) counts.unsure++;
+        const [first, said] = since[i];
+        // a sheet that had the name after the one that is gone
+        const isLater = (part, k) =>
+          now.some(sheet => sheet !== sheets[k] && `${quoted(sheet.name)}!A${k + 1}` === part && had.has(`${sheet.id} ${current[k]}`));
+        const current = before.slice(before.indexOf('&') + 1).split('+');
+        if (parts.every((part, k) => part === right[k])) counts.right++;
+        else if (parts.every((part, k) => part === right[k] || (right[k] === '#REF!' && isLater(part, k)))) counts.taken++;
         else {
-          const said = before.slice(before.indexOf('&') + 1).split('+');
-          // a sheet that had the name after the one that is gone
-          const isLater = (part, k) =>
-            now.some(sheet => sheet !== sheets[k] && `${quoted(sheet.name)}!A${k + 1}` === part && had.has(`${sheet.id} ${said[k]}`));
-          const isTaken = parts.every((part, k) => part === right[k] || (right[k] === '#REF!' && isLater(part, k)));
-          expect(isTaken, `round ${round}: ${before} => ${text}, not ${right.join('+')}`).to.equal(true);
-          counts.taken++;
+          // only if there was another moment with sheets for all the names, so nobody can know, and with a warning
+          const isOther = state => said.every(name => state.has(name)) && said.some((name, k) => state.get(name) !== sheets[k]);
+          const isKnown = !isUnsure || !states.slice(first).some(isOther);
+          expect(isKnown, `round ${round}: ${before} => ${text}, not ${right.join('+')}`).to.equal(false);
+          counts.unsure++;
         }
       });
     }
