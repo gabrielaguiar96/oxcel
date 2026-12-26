@@ -1,4 +1,5 @@
-// Makes the packages for npm in build/npm: oxcel, and one with the binary for each system.
+// Makes the packages for npm in build/npm: @oxcel/exceljs, and one with the binary for each system.
+// npm refuses the name `oxcel`, because it looks like that of another package.
 //   node scripts/npm.js            all systems, and an error if a binary or dist is missing
 //   node scripts/npm.js --some     only the systems whose binary is in native/
 // It publishes nothing.
@@ -51,7 +52,7 @@ systems.forEach(system => {
   fs.copyFileSync(path.join(root, 'native/THIRD-PARTY-LICENSES.txt'), path.join(dir, 'THIRD-PARTY-LICENSES.txt'));
   fs.writeFileSync(
     path.join(dir, 'README.md'),
-    `# ${name}\n\nThe Rust engine of [oxcel](https://www.npmjs.com/package/oxcel) for ${system}. npm installs it with oxcel where it fits.\n`
+    `# ${name}\n\nThe Rust engine of [oxcel](https://www.npmjs.com/package/@oxcel/exceljs) for ${system}. npm installs it with oxcel where it fits.\n`
   );
   writeJson(dir, {
     name,
@@ -70,7 +71,7 @@ systems.forEach(system => {
   pack(dir);
 });
 
-const dir = path.join(out, 'oxcel');
+const dir = path.join(out, 'oxcel-exceljs');
 fs.mkdirSync(dir, {recursive: true});
 main.files.forEach(file => {
   const from = path.join(root, file);

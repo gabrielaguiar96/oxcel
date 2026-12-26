@@ -2,7 +2,7 @@
 
 A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a Rust engine. Same API, same content in the files, a fraction of the time and memory.
 
-> **Not released yet.** The main package is not on npm, so the install commands below do not work for now. The numbers are provisional too.
+> **Beta.** Test it with your own files before you rely on it. The numbers below are provisional.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/gabrielaguiar96/oxcel/main/docs/benchmark-dark.svg">
@@ -14,17 +14,17 @@ A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a R
 Nothing changes in your code if you install it under the name of ExcelJS:
 
 ```sh
-npm install exceljs@npm:oxcel@beta
+npm install exceljs@npm:@oxcel/exceljs@beta
 ```
 
 Or use its own name:
 
 ```sh
-npm install oxcel@beta
+npm install @oxcel/exceljs@beta
 ```
 
 ```js
-const ExcelJS = require('oxcel'); // was: require('exceljs')
+const ExcelJS = require('@oxcel/exceljs'); // was: require('exceljs')
 
 const workbook = new ExcelJS.Workbook();
 const sheet = workbook.addWorksheet('Sales');

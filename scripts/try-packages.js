@@ -17,7 +17,7 @@ fs.readdirSync(folder, {withFileTypes: true})
   .filter(entry => entry.isDirectory())
   .forEach(({name}) => {
     const json = JSON.parse(fs.readFileSync(path.join(folder, name, 'package.json')));
-    packages.set(name, {json, tarball: fs.readFileSync(path.join(folder, `${name}-${json.version}.tgz`))});
+    packages.set(json.name, {json, tarball: fs.readFileSync(path.join(folder, `${name}-${json.version}.tgz`))});
   });
 
 const TRY = `
@@ -70,7 +70,8 @@ const server = http.createServer((request, response) => {
 });
 
 // Bun takes a beta only if it is asked for
-const wanted = packages.get('oxcel').json.version.includes('-') ? 'oxcel@beta' : 'oxcel';
+const NAME = '@oxcel/exceljs';
+const wanted = packages.get(NAME).json.version.includes('-') ? `${NAME}@beta` : NAME;
 
 server.listen(0, () => {
   const registry = `http://localhost:${server.address().port}/`;
@@ -80,13 +81,13 @@ server.listen(0, () => {
     const run = (file, args) => execFileSync(file, args, {stdio: 'inherit', shell: process.platform === 'win32'});
     const isBun = ${client === 'bun'};
     run('${client}', isBun ? ['add', '${wanted}', 'exceljs@npm:${wanted}'] : ['install', '--no-audit', '--no-fund', '${wanted}', 'exceljs@npm:${wanted}']);
-    for (const name of ['oxcel', 'exceljs']) run(isBun ? 'bun' : 'node', [name + '.js']);
+    for (const file of ['name.js', 'alias.js']) run(isBun ? 'bun' : 'node', [file]);
   `;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-try-'));
   fs.writeFileSync(path.join(dir, 'package.json'), '{"private": true}');
   fs.writeFileSync(path.join(dir, '.npmrc'), `registry=${registry}\ncache=${JSON.stringify(path.join(dir, 'cache'))}\n`);
-  ['oxcel', 'exceljs'].forEach(name =>
-    fs.writeFileSync(path.join(dir, `${name}.js`), TRY.replace(/NAME/g, name).replace('ENGINE', engine))
+  Object.entries({name: NAME, alias: 'exceljs'}).forEach(([file, name]) =>
+    fs.writeFileSync(path.join(dir, `${file}.js`), TRY.replace(/NAME/g, name).replace('ENGINE', engine))
   );
   const env = {...process.env, BUN_INSTALL_CACHE_DIR: path.join(dir, 'bun-cache')};
   const child = spawn(process.execPath, ['-e', work], {cwd: dir, env, stdio: 'inherit'});

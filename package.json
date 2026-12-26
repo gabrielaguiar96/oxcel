@@ -1,5 +1,5 @@
 {
-  "name": "oxcel",
+  "name": "@oxcel/exceljs",
   "version": "0.1.0-beta.0",
   "description": "Drop-in replacement for ExcelJS with a Rust engine and a JavaScript fallback.",
   "private": true,
