@@ -2,6 +2,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const v8 = require('v8');
+const vm = require('vm');
 const {PassThrough, Writable} = require('stream');
 const zlib = require('zlib');
 const {parts} = require('./oracle');
@@ -22,9 +24,9 @@ const sink = () => {
   return {stream, bytes: () => Buffer.concat(chunks)};
 };
 
-// the XML of the first sheet in a file that is not complete yet
-const xmlSoFar = bytes => {
-  const name = 'xl/worksheets/sheet1.xml';
+// the XML of a sheet in a file that is not complete yet
+const xmlSoFar = (bytes, id = 1) => {
+  const name = `xl/worksheets/sheet${id}.xml`;
   const at = bytes.indexOf(name);
   if (at < 0) return '';
   return zlib.inflateRawSync(bytes.subarray(at + name.length), {finishFlush: zlib.constants.Z_SYNC_FLUSH}).toString();
@@ -107,6 +109,88 @@ describe('WorkbookWriter, the bytes on their way', function() {
     await wb.commit();
     const xml = (await parts(Buffer.concat(chunks)))['xl/worksheets/sheet1.xml'].toString();
     expect(xml.match(/<row /g).length).to.equal(30);
+  });
+
+  it('sends the rows of a sheet as soon as the one before it ends', async () => {
+    const {stream, bytes} = sink();
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream});
+    const first = wb.addWorksheet('a');
+    const second = wb.addWorksheet('b');
+    second.addRow(['second']).commit();
+    await wait(700);
+    expect(xmlSoFar(bytes(), 2)).to.equal('');
+    first.commit();
+    expect(await until(() => xmlSoFar(bytes(), 2).includes('second'), 300)).to.equal(true);
+    await wb.commit();
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(bytes());
+    expect(book.getWorksheet('b').getCell('A1').value).to.equal('second');
+  });
+
+  describe('a workbook that nobody commits', () => {
+    // the second sheet waits for the first one, or for the destination
+    const start = stream => {
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream, useStyles: true});
+      const [a, b] = [wb.addWorksheet('a'), wb.addWorksheet('b')];
+      a.addRow([1]).commit();
+      for (let i = 0; i < 100; i++) b.addRow([i, `t${i}`]).commit();
+      return wb;
+    };
+
+    it('has no clock after some time, nor if the destination closes', async () => {
+      const {setTimeout: set, clearTimeout: clear} = global;
+      const clocks = new Set();
+      global.setTimeout = (f, ms, ...args) => {
+        const clock = set(() => {
+          clocks.delete(clock);
+          f(...args);
+        }, ms);
+        clocks.add(clock);
+        return clock;
+      };
+      global.clearTimeout = clock => {
+        clocks.delete(clock);
+        clear(clock);
+      };
+      try {
+        const stream = new PassThrough();
+        const wb = start(stream);
+        expect(clocks.size).to.be.above(0);
+        stream.destroy();
+        await new Promise(resolve => set(resolve, 50));
+        expect(clocks.size).to.equal(0);
+        wb.getWorksheet('b').addRow(['late']).commit();
+        expect(clocks.size).to.equal(0);
+
+        start(new PassThrough());
+        expect(clocks.size).to.be.above(0);
+        await new Promise(resolve => set(resolve, 700));
+        expect(clocks.size).to.equal(0);
+      } finally {
+        global.setTimeout = set;
+        global.clearTimeout = clear;
+      }
+    });
+
+    // the one of Bun does not promise to find all of them
+    (process.versions.bun ? it.skip : it)('leaves the memory', async () => {
+      v8.setFlagsFromString('--expose-gc');
+      const gc = vm.runInNewContext('gc');
+      let count = 20;
+      const registry = new global.FinalizationRegistry(() => count--);
+      (() => {
+        for (let i = 0; i < 20; i++) {
+          const wb = start(new PassThrough());
+          registry.register(wb);
+          if (i % 2) wb.stream.destroy();
+        }
+      })();
+      await until(() => {
+        gc();
+        return count === 0;
+      });
+      expect(count).to.equal(0);
+    });
   });
 
   const DEADLINE = 'nothing happened';
