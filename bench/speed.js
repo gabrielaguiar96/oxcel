@@ -53,20 +53,37 @@ const median = list => {
   return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
 };
 
+// Less of the ones that take long, and still one after the 5 that warm the code
+const LAPS = {small: 1, generate: 8, export: 8, read: 8, merges: 6, manyNames: 6};
+
 const file = name => path.join(work, `${name}.xlsx`);
 const sum = list => list.reduce((a, b) => a + b, 0);
 
 const mean = list => sum(list) / list.length;
 
-// The steps of one process, in milliseconds. cpu is of the whole process.
-// A part of the library can load before the first call or in it, so the first one is apart, with both
+// The times of one process, in milliseconds. The engine compiles the code while it runs, and a part of
+// the library can load in the first call. So a loss is one of these two:
+// - a program that loads the library and makes 1, 2, 3 or all the laps takes longer. cpu is the time of
+//   the cores for all of it, that goes up and down less
+// - a step is slower after 5 laps, when the code is warm
+// The laps 2 and 3 are printed, but alone they are only the moment when the engine compiles.
 const steps = ({load, cpu, ...calls}) => {
-  const first = load[0] + sum(Object.values(calls).map(([time]) => time));
-  const later = Object.entries(calls).filter(([, times]) => times.length > 1);
-  return {first, ...Object.fromEntries(later.map(([step, [, ...times]]) => [step, mean(times)])), cpu: cpu[0]};
+  const times = Object.entries(calls);
+  const laps = times[0][1].length;
+  const program = count => load[0] + sum(times.map(([, list]) => sum(list.slice(0, count))));
+  const part = (label, from, to) =>
+    laps > from ? times.map(([step, list]) => [`${step} ${label}`, mean(list.slice(from, to))]) : [];
+  return Object.fromEntries([
+    ...[1, 2, 3].filter(count => count < laps).map(count => [`load+${count}`, program(count)]),
+    [`load+${laps}`, program(laps)],
+    ['cpu', cpu[0]],
+    ...part('warm', 5),
+    ...part('2-3', 1, 3),
+  ]);
 };
+const isLoss = step => !step.endsWith(' 2-3');
 
-// A step is slower if the middle pair is over the limit, and head loses in this many of the pairs. What
+// A time is slower if the middle pair is over the limit, and head loses in this many of the pairs. What
 // looks slower is measured again, with more pairs: of so many steps, some look slower by chance, but
 // not two times. The numbers come from the same commit on both sides, on 4 machines of GitHub with
 // Node and 4 with Bun: about 1 in 100 runs without a change fails. Bun goes up and down more, so it
@@ -85,7 +102,7 @@ const compare = (samples, {limit, lost}) =>
       const changes = heads.map((times, k) => times[step] / bases[k][step] - 1);
       const row = {name, step, time: median(bases.map(times => times[step])), change: median(changes)};
       row.lost = changes.filter(change => change > 0).length;
-      return {...row, slower: row.change > limit && row.lost >= lost};
+      return {...row, slower: isLoss(step) && row.change > limit && row.lost >= lost};
     });
   });
 
@@ -102,7 +119,7 @@ const main = () => {
     return execFileSync(args[0], args.slice(1), options).toString();
   };
   const pair = (name, k) => {
-    const laps = {small: 1}[name] || (cases.includes(name) ? 5 : 3);
+    const laps = LAPS[name] || 10;
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
   };
@@ -113,7 +130,7 @@ const main = () => {
     const rows = compare(samples, rule);
     rows.forEach(({name, step, time, change, lost, slower}) =>
       console.log(
-        `${runtime} ${name.padEnd(15)}${step.padEnd(6)}${time.toFixed(1).padStart(8)} ms`,
+        `${runtime} ${name.padEnd(15)}${step.padEnd(11)}${time.toFixed(1).padStart(8)} ms`,
         `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${rule.pairs}${slower ? '  <--' : ''}`
       )
     );
