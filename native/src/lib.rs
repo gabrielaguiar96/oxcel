@@ -313,11 +313,17 @@ fn bytes_of(text: &[u8], units: usize) -> usize {
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
         let mut at = 0;
+        let mut ascii = write::Good::new(&self.text, |byte| byte.is_ascii());
         self.lengths
             .iter()
             .map(|length| {
                 let from = at;
-                let to = from + bytes_of(&self.text.as_bytes()[from..], *length as usize);
+                let units = *length as usize;
+                let to = from
+                    + match ascii.has(from, from + units) {
+                        true => units,
+                        false => bytes_of(&self.text.as_bytes()[from..], units),
+                    };
                 at = to + 1;
                 &self.text[from..to]
             })
@@ -394,6 +400,7 @@ impl WritePart {
         if let Some(s) = &self.strings {
             return write::Data::Strings(write::Strings {
                 count: s.count,
+                whole: &s.list.text,
                 has_repeats: s.has_repeats,
                 list: s.list.list(),
                 rich: s

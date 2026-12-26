@@ -98,6 +98,17 @@ impl Packer {
         self.xml[place - self.base]
     }
 
+    /// the 8 bytes at `i` of `xml`, with 0 for what is after its end
+    #[inline(always)]
+    fn eight(&self, i: usize) -> u64 {
+        match self.xml.get(i..i + 8) {
+            Some(bytes) => u64::from_le_bytes(bytes.try_into().unwrap()),
+            None => (0..8).fold(0, |n, k| {
+                n | (*self.xml.get(i + k).unwrap_or(&0) as u64) << (k * 8)
+            }),
+        }
+    }
+
     /// how long the match from `from` to here is, or 0 if there is none
     #[inline(always)]
     fn length(&self, from: usize) -> usize {
@@ -197,8 +208,7 @@ impl Packer {
             let (value, end) = (base + mark.value, base + mark.end);
             let column = self.columns[mark.col as usize].clone();
 
-            let eight: [u8; 8] = std::array::from_fn(|i| *self.xml.get(mark.more + i).unwrap_or(&0));
-            let kind = (u64::from_le_bytes(eight).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize;
+            let kind = (self.eight(mark.more).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize;
             let digit = |place: usize| (*self.xml.get(place).unwrap_or(&0)) as usize;
             let near = (digit(mark.value) * 5 ^ digit(mark.value + 1) * 3 ^ (end - value) ^ kind * 11) & 31;
 
@@ -271,6 +281,13 @@ impl Packer {
         }
         let most = (end - self.at).min(other - self.base);
         let mut n = 0;
+        if other - self.base >= 8 {
+            let different = self.eight(end - 8 - self.base) ^ self.eight(other - 8 - self.base);
+            n = most.min(different.leading_zeros() as usize / 8);
+            if n < 8 {
+                return n;
+            }
+        }
         while n < most && self.byte(end - 1 - n) == self.byte(other - 1 - n) {
             n += 1;
         }
@@ -322,8 +339,7 @@ impl Packer {
     #[inline(always)]
     fn same_start(&mut self, start: usize) -> usize {
         let at = start - self.base;
-        let first: [u8; 8] = std::array::from_fn(|i| *self.xml.get(at + i).unwrap_or(&0));
-        let hash = (u64::from_le_bytes(first) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let hash = (self.eight(at) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         std::mem::replace(&mut self.starts[(hash >> 52) as usize], start)
     }
 

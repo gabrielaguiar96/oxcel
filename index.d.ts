@@ -392,7 +392,8 @@ export interface CellRichTextValue {
 export interface CellHyperlinkValue {
 	/**
 	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
-	 * has more than one font. `cell.text` is a string always
+	 * has more than one font. Then `cell.text` is a string. It can also be a number, a date, a boolean or a
+	 * `CellErrorValue`, if that is what the cell has. The new file has the same
 	 */
 	text: string;
 	hyperlink: string;
