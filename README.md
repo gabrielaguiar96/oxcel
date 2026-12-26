@@ -249,9 +249,10 @@ The list has the sheets in the order of Excel, also those without rows: their `t
 
 A CSV does not say how it was written, and Excel writes it in the way of each country. So `readRows` looks at the file first. Each block has what it took: `csv: {delimiter: ';', encoding: 'utf8'}`.
 
-- **Delimiter.** It is the one of `parserOptions`, if there is one. Else it is that of a first line `sep=;`, that only Excel knows and that is no row. Else the first line with a text decides: if it has no comma out of quotes, but semicolons or tabs, it is the one that it has more of. All others have a comma. So a file with `10,5;20` in its first line needs a `delimiter`.
+- **Delimiter.** It is the one of `parserOptions`, if there is one. Else it is that of a first line `sep=;`, that only Excel knows and that is no row. Else the first line with a text decides: if it has no comma out of quotes, but semicolons or tabs, it is the one that it has more of. All others have a comma. If that is not sure, because more lines have as many semicolons or tabs, like `10,5;20` or the lines after a title, each block has a warning with the feature `delimiter`. Then pass a `delimiter`.
 - **Encoding.** A file that starts with the mark of UTF-8 or UTF-16 is read in that one, whatever you say. The others are in UTF-8, or in the `encoding` of `parserOptions`: `utf8`, `utf16le`, `utf16be`, `latin1` or `windows-1252`. Nobody can be sure of the encoding of a file without a mark, so `readRows` does not guess. If the text is not in UTF-8, each block has a warning with the feature `encoding`, that says what to do.
 - A number like `1.234,50` stays a text, and so does a date that is not in `dateFormats`.
+- `05-03-2026` is the 3rd of May, as in ExcelJS. For the dates of Brazil and most of Europe, pass `csv: {dateFormats: ['DD/MM/YYYY', 'DD-MM-YYYY', 'YYYY-MM-DD']}`.
 
 `workbook.csv` does none of this: it has a comma and UTF-8 if you do not say something else, like ExcelJS.
 
