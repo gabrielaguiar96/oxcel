@@ -354,6 +354,23 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(again.worksheets[0].getCell('A1').value).to.deep.equal(new Date(Date.UTC(2013, 6, 7)));
     });
 
+    it('reads the day of a data validation, from 1900 and from 1904', async () => {
+      // the type is a date, and the operator is >
+      const flags = 4 + 0x100 + (4 << 20); // eslint-disable-line no-bitwise
+      const none = Buffer.from([1, 0, 0, 0]);
+      const rule = record(0x1be, X.u32(flags), none, none, none, none, u16(3, 0), Buffer.from([0x1e]), u16(40000), u16(0, 0), u16(1, 0, 0, 0, 0));
+      const records = [X.number(0, 0, 1), record(0x1b2, u16(0), X.u32(0, 0, 0xffffffff, 1)), rule];
+      for (const [first, day] of [[0, new Date(Date.UTC(2009, 6, 6))], [1, new Date(Date.UTC(2013, 6, 7))]]) {
+        const workbook = await load(X.file(records, {globals: [record(0x22, u16(first)), ...formats]}));
+        const formulaeOf = wb => wb.worksheets[0].getCell('A1').dataValidation.formulae;
+        expect(formulaeOf(workbook)).to.deep.equal([day]);
+        const buffer = await workbook.xlsx.writeBuffer();
+        const sheet = await (await JSZip.loadAsync(buffer)).file('xl/worksheets/sheet1.xml').async('string');
+        expect(sheet).to.include('<formula1>40000</formula1>');
+        expect(formulaeOf(await load(buffer))).to.deep.equal([day]);
+      }
+    });
+
     // calamine issue 883: the letters of a currency or a unit are no date
     const DATES = {
       '#,##0.00 [$EUR]': false,
