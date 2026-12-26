@@ -1,0 +1,608 @@
+// The old .xls. Only the Rust engine reads it, and the others must say so
+const fs = require('fs');
+const path = require('path');
+const JSZip = require('jszip');
+const X = require('./xls-file');
+const make = require('./xls-formats');
+
+const ExcelJS = verquire('exceljs');
+const {engine} = verquire('engine');
+
+const FILE = path.join(__dirname, 'data/formats.xls');
+
+const load = async (bytes, options) => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes, options);
+  return workbook;
+};
+
+const failure = async bytes => {
+  try {
+    await load(bytes);
+  } catch (error) {
+    return error.message;
+  }
+  return 'no error';
+};
+
+const {u8, u16, u32, f64, cat, record} = X;
+const sheetOf = async (records, more) => (await load(X.file(records, more))).worksheets[0];
+
+describe('the .xls of Excel 97 to 2003', () => {
+  if (!engine || engine.name !== 'rust') {
+    it('says why this engine does not read it', async () => {
+      const message = await failure(fs.readFileSync(FILE));
+      expect(message).to.match(/^This is an old \.xls file, or it has a password\. Only the Rust engine of oxcel reads an \.xls, and this process uses (the JavaScript engine|the original ExcelJS code)/);
+    });
+    return;
+  }
+
+  describe('a workbook with much formatting', () => {
+    const expected = make(ExcelJS);
+    let actual;
+    let saved;
+    before(async () => {
+      actual = new ExcelJS.Workbook();
+      await actual.xlsx.readFile(FILE);
+      saved = await load(await actual.xlsx.writeBuffer());
+    });
+
+    const plain = object => object && JSON.parse(JSON.stringify(object));
+    const color = side => (side && side.color && side.color.argb) || 'none';
+    // each column of the first sheet is for one thing
+    const compare = (col, count, look) => {
+      it(`has the same ${look.name}`, () => {
+        for (let row = 1; row <= count; row++) {
+          const [a, b, c] = [actual, expected, saved].map(workbook => look(workbook.getWorksheet('Formats').getCell(row, col)));
+          expect(a, `row ${row}`).to.deep.equal(b);
+          expect(c, `row ${row} once saved as .xlsx`).to.deep.equal(b);
+        }
+      });
+    };
+    compare(1, 13, function numFmt(cell) {
+      return cell.numFmt;
+    });
+    compare(2, 16, function border(cell) {
+      return ['left', 'right', 'top', 'bottom', 'diagonal'].map(name => {
+        const side = cell.border && cell.border[name];
+        return side && [side.style, color(side), !!side.up, !!side.down];
+      });
+    });
+    compare(3, 5, function fill({fill: {pattern, fgColor}}) {
+      return [pattern, fgColor.argb];
+    });
+    compare(5, 10, function alignment(cell) {
+      return plain(cell.alignment);
+    });
+
+    it('has the same fonts', () => {
+      for (let row = 1; row <= 11; row++) {
+        const [a, b] = [actual, expected].map(workbook => workbook.getWorksheet('Formats').getCell(row, 4).font);
+        const names = ['name', 'size', 'bold', 'italic', 'underline', 'strike', 'vertAlign'];
+        names.forEach(name => expect(a[name], `row ${row} ${name}`).to.equal(b[name]));
+        expect(color(a).replace('none', 'FF000000')).to.equal(color(b).replace('none', 'FF000000'));
+      }
+    });
+
+    it('has the same values', () => {
+      const [a, b, c] = [actual, expected, saved].map(workbook => workbook.getWorksheet('Formats'));
+      const {richText} = a.getCell('F1').value;
+      expect(richText.map(({text}) => text)).to.deep.equal(['plain ', 'bold', ' itálico \u{1F600}']);
+      expect(richText[1].font).to.include({bold: true, size: 12, name: 'Arial'});
+      expect(richText[1].font.color).to.deep.equal({argb: 'FFFF0000'});
+      ['F2', 'F4', 'F5', 'G10', 'A1', 'B1'].forEach(address => {
+        expect(a.getCell(address).value, address).to.deep.equal(b.getCell(address).value);
+        expect(c.getCell(address).value, `${address} once saved`).to.deep.equal(b.getCell(address).value);
+      });
+      expect(a.getCell('F5').protection).to.deep.equal({locked: false, hidden: true});
+    });
+
+    it('has the same rows, columns and merges', () => {
+      const [a, b] = [actual, expected].map(workbook => workbook.getWorksheet('Formats'));
+      [1, 2, 3, 4, 5, 6].forEach(col => expect(a.getColumn(col).width).to.be.closeTo(b.getColumn(col).width, 0.1));
+      expect(a.getColumn(8).hidden).to.equal(true);
+      expect(a.getColumn(7).hidden).to.equal(false);
+      expect(a.getColumn(10).outlineLevel).to.equal(1);
+      expect(a.getRow(3).height).to.equal(33);
+      expect(a.getRow(30).height).to.be.closeTo(51, 0.6);
+      expect(a.getRow(5).hidden).to.equal(true);
+      expect(a.getRow(7).outlineLevel).to.equal(1);
+      expect(a.model.merges).to.deep.equal(['G10:J12', 'G14:G16']);
+      expect(a.getCell('H11').master.address).to.equal('G10');
+    });
+
+    it('has the same paper, names and states', () => {
+      const [a, , c] = [actual, expected, saved].map(workbook => workbook.getWorksheet('Formats'));
+      [a, c].forEach(sheet => {
+        expect(sheet.pageSetup).to.include({orientation: 'landscape', paperSize: 9, fitToPage: true, fitToHeight: 0});
+        expect(sheet.pageSetup).to.include({horizontalCentered: true, printTitlesRow: '1:2', printArea: 'A1:F20'});
+        ['left', 'right', 'top', 'bottom'].forEach((side, i) => {
+          expect(sheet.pageSetup.margins[side]).to.be.closeTo(0.5 + i / 10, 0.01);
+        });
+        expect(sheet.properties.tabColor).to.deep.equal({argb: 'FFFF0000'});
+      });
+      [actual, saved].forEach(workbook => {
+        expect(workbook.worksheets.map(({name, state}) => [name, state])).to.deep.equal([['Formats', 'visible'], ['Hidden one', 'hidden'], ["Joe's", 'visible']]);
+        expect(workbook.definedNames.getRanges('Area').ranges).to.deep.equal(['Formats!$A$1:$C$5']);
+        expect(workbook.definedNames.getRanges('Tax').ranges).to.deep.equal(["'Joe''s'!$A$1"]);
+      });
+    });
+
+    it('has the same formulas', () => {
+      const [a, b, c] = [actual, expected, saved].map(workbook => workbook.getWorksheet("Joe's"));
+      for (let row = 1; row <= 17; row++) {
+        const {formula} = b.getCell(row, 2);
+        expect(a.getCell(row, 2).formula).to.equal(formula);
+        expect(c.getCell(row, 2).formula).to.equal(formula);
+      }
+    });
+
+    it('has nothing to warn about', () => {
+      expect(actual.warnings).to.deep.equal([]);
+    });
+
+    it('reads a file, a stream, a Buffer, a Uint8Array and an ArrayBuffer', async () => {
+      const bytes = fs.readFileSync(FILE);
+      const all = [bytes, new Uint8Array(bytes), bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)];
+      const workbooks = await Promise.all(all.map(each => load(each)));
+      const workbook = new ExcelJS.Workbook();
+      workbooks.push(await workbook.xlsx.read(fs.createReadStream(FILE)));
+      workbooks.forEach(each => expect(each.getWorksheet('Formats').getCell('G10').value).to.equal('merged'));
+    });
+  });
+
+  describe('which files are an .xls', () => {
+    it('an .xlsx with the name .xls is still an .xlsx', async () => {
+      const file = path.join(process.env.TMPDIR || '/tmp', `oxcel-${process.pid}.xls`);
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet('new').getCell('A1').value = 'not old';
+      await workbook.xlsx.writeFile(file);
+      const other = new ExcelJS.Workbook();
+      await other.xlsx.readFile(file);
+      fs.unlinkSync(file);
+      expect(other.getWorksheet('new').getCell('A1').value).to.equal('not old');
+      expect(other.warnings).to.deep.equal([]);
+    });
+
+    it('other files give an error', async () => {
+      expect(await failure(X.container({Workbook: null}))).to.match(/^The \.xls file is damaged/);
+      expect(await failure(X.container({WordDocument: Buffer.alloc(10)}))).to.match(/not a workbook of Excel/);
+      expect(await failure(X.container({EncryptionInfo: Buffer.alloc(9), EncryptedPackage: Buffer.alloc(9)}))).to.match(/has a password/);
+      expect(await failure(X.container({Workbook: cat(record(0x409, u16(0, 0x10)), X.EOF)}))).to.match(/Excel 4\.0 or older/);
+    });
+
+    it('a workbook with a password gives an error', async () => {
+      const globals = [record(0x2f, u16(1, 1, 1), Buffer.alloc(48))];
+      expect(await failure(X.file([], {globals}))).to.match(/has a password/);
+    });
+
+    it('the option ignoreNodes works', async () => {
+      const records = [X.number(0, 0, 1), X.number(1, 1, 1), record(0xe5, u16(1, 0, 1, 0, 1))];
+      const workbook = await load(X.file(records), {ignoreNodes: ['mergeCells']});
+      expect(workbook.worksheets[0].model.merges).to.deep.equal([]);
+      const other = await load(X.file(records), {ignoreNodes: ['sheetData']});
+      expect(other.worksheets[0].getCell('B2').value).to.equal(null);
+    });
+  });
+
+  describe('formatting', () => {
+    const PATTERNS = ['solid', 'mediumGray', 'darkGray', 'lightGray', 'darkHorizontal', 'darkVertical', 'darkDown', 'darkUp', 'darkGrid', 'darkTrellis', 'lightHorizontal', 'lightVertical', 'lightDown', 'lightUp', 'lightGrid', 'lightTrellis', 'gray125', 'gray0625'];
+
+    it('reads the patterns and the colors of the palette', async () => {
+      // the colors 10 and 63, and the last one is of the file
+      const styles = PATTERNS.map((_, i) => X.xf({lines: [0, (i + 1) << 26, 10 | (63 << 7)]}));
+      const palette = Array.from({length: 56}, (_, i) => (i === 55 ? 0x563412 : 0xff));
+      const globals = [X.font('Arial'), record(0x92, u16(56), u32(...palette)), ...styles];
+      const sheet = await sheetOf(PATTERNS.map((_, i) => X.number(i, 0, 1, i)), {globals});
+      PATTERNS.forEach((pattern, i) => {
+        expect(sheet.getCell(i + 1, 1).fill).to.deep.equal({type: 'pattern', pattern, fgColor: {argb: 'FFFF0000'}, bgColor: {argb: 'FF123456'}});
+      });
+    });
+
+    it('reads the alignment', async () => {
+      const list = [
+        [{align: 0x37}, {horizontal: 'distributed', vertical: 'justify'}],
+        [{align: 0x4d}, {horizontal: 'justify', vertical: 'distributed', wrapText: true}],
+        [{align: 0x06}, {horizontal: 'centerContinuous', vertical: 'top'}],
+        [{align: 0x2d20}, {textRotation: 45}],
+        [{align: 0x8720}, {textRotation: -45}],
+        [{align: 0x5a20}, {textRotation: 90}],
+        [{align: 0xff20}, {textRotation: 'vertical'}],
+        [{align: 0x21, indent: 0x93}, {horizontal: 'left', indent: 3, shrinkToFit: true, readingOrder: 'rtl'}],
+      ];
+      const globals = [X.font('Arial'), ...list.map(([style]) => X.xf(style))];
+      const sheet = await sheetOf(list.map((_, i) => X.number(i, 0, 1, i)), {globals});
+      list.forEach(([, alignment], i) => expect(sheet.getCell(i + 1, 1).alignment).to.deep.equal(alignment));
+    });
+
+    it('reads fonts with a size and a line of their own', async () => {
+      const globals = [X.font('Arial', {height: 210, underline: 0x21}), X.font('Arial', {underline: 0x22, weight: 700, flags: 10, color: 10}), X.xf(), X.xf({font: 1})];
+      const sheet = await sheetOf([X.number(0, 0, 1), X.number(1, 0, 1, 1)], {globals});
+      expect(sheet.getCell('A1').font).to.include({size: 10.5, underline: 'singleAccounting'});
+      expect(sheet.getCell('A2').font).to.deep.equal({name: 'Arial', size: 10, bold: true, italic: true, strike: true, underline: 'doubleAccounting', color: {argb: 'FFFF0000'}});
+    });
+
+    it('reads frozen and split panes, the zoom and the direction', async () => {
+      const window = flags => record(0x23e, u16(flags, 0, 0, 64, 0, 0, 0), u32(0));
+      const selection = pane => record(0x1d, u8(pane), u16(4, 2, 0, 1, 4, 4), u8(2, 2));
+      const sheets = [
+        {name: 'frozen', records: [window(0x4c), record(0xa0, u16(17, 20)), record(0x41, u16(1, 2, 2, 1), u8(0, 0)), selection(0)]},
+        {name: 'split', records: [window(0x36), record(0x41, u16(0, 2000, 7, 0), u8(2, 0)), selection(2)]},
+        {name: 'normal', records: [window(0x36), selection(3)]},
+      ];
+      const workbook = await load(X.container({Workbook: X.stream({sheets})}));
+      const saved = await load(await workbook.xlsx.writeBuffer());
+      [workbook, saved].forEach(({worksheets: [a, b, c]}) => {
+        const frozen = {state: 'frozen', xSplit: 1, ySplit: 2, topLeftCell: 'B3', zoomScale: 85, showGridLines: false, rightToLeft: true};
+        expect(a.views[0]).to.include(frozen);
+        expect(a.views[0].activeCell).to.equal('C5');
+        expect(b.views[0]).to.include({state: 'split', ySplit: 2000, topLeftCell: 'A8', activePane: 'bottomLeft'});
+        expect(c.views[0]).to.include({state: 'normal', zoomScale: 100, showGridLines: true, activeCell: 'C5'});
+      });
+    });
+
+    it('reads links to a page, a file and a cell', async () => {
+      const CLASS = Buffer.from('d0c9ea79f9bace118c8200aa004ba90b', 'hex');
+      const URL = Buffer.from('e0c9ea79f9bace118c8200aa004ba90b', 'hex');
+      const FILE_LINK = Buffer.from('0303000000000000c000000000000046', 'hex');
+      const wide = text => Buffer.from(`${text}\0`, 'utf16le');
+      const link = (row, flags, ...rest) => record(0x1b8, u16(row, row, 0, 0), CLASS, u32(2, flags), ...rest);
+      const place = "'My sheet'!B2";
+      const sheet = await sheetOf([
+        ...[0, 1, 2, 3].map(row => X.label(row, 0, `link ${row}`)),
+        link(0, 3, URL, u32(wide('https://example.com/é').length), wide('https://example.com/é')),
+        link(1, 1, FILE_LINK, u16(1), u32(9), Buffer.from('file.xls\0'), Buffer.alloc(24), u32(0)),
+        link(2, 8, u32(place.length + 1), wide(place)),
+        // it is cut
+        link(3, 3, URL, u32(1000)),
+      ]);
+      expect(sheet.getCell('A1').value).to.deep.equal({text: 'link 0', hyperlink: 'https://example.com/é'});
+      expect(sheet.getCell('A2').value).to.deep.equal({text: 'link 1', hyperlink: '..\\file.xls'});
+      expect(sheet.getCell('A3').value).to.deep.equal({text: 'link 2', hyperlink: `#${place}`});
+      expect(sheet.getCell('A4').value).to.equal('link 3');
+      expect(sheet.workbook.warnings[0]).to.include({feature: 'hyperlinks', count: 1});
+    });
+  });
+
+  describe('values', () => {
+    const formats = [X.font('Arial'), X.format(164, 'dd/mm/yyyy'), X.xf(), X.xf({format: 164})];
+
+    it('reads each kind of record', async () => {
+      const sheet = await sheetOf(
+        [
+          X.number(0, 0, 0.1),
+          // 5, 1.23 and 1.5 in 30 bits
+          record(0x27e, u16(0, 1, 0), u32((5 << 2) | 2)),
+          record(0xbd, u16(0, 2, 0), u32((123 << 2) | 3), u16(0), u32(0x3ff80000), u16(3)),
+          record(0x27e, u16(0, 4, 0), u32((-7 << 2) | 2)),
+          record(0x205, u16(1, 0, 0), u8(1, 0)),
+          record(0x205, u16(1, 1, 0), u8(42, 1)),
+          X.label(1, 2, 'žluť \u{1F600}'),
+          X.shared(1, 3, 1),
+          record(0xbe, u16(2, 0, 0, 0, 1)),
+        ],
+        {after: [record(0xfc, u32(2, 2), X.text16('zero'), X.text16('one & <two>'))]}
+      );
+      expect(sheet.getRow(1).values.slice(1)).to.deep.equal([0.1, 5, 1.23, 1.5, -7]);
+      expect(sheet.getRow(2).values.slice(1)).to.deep.equal([true, {error: '#N/A'}, 'žluť \u{1F600}', 'one & <two>']);
+      expect(sheet.getCell('A3').value).to.equal(null);
+    });
+
+    it('reads the results of formulas', async () => {
+      const one = cat(u8(0x1e), u16(1));
+      const special = (...bytes) => cat(u8(...bytes), u8(0, 0, 0, 0, 0, 0).subarray(bytes.length), u16(0xffff));
+      const sheet = await sheetOf(
+        [
+          X.formula(0, 0, one, {result: 45351.5, style: 1}),
+          X.formula(1, 0, one, {result: special(0, 0, 0), style: 1}),
+          record(0x207, X.text16('a & b &amp;')),
+          X.formula(2, 0, one, {result: special(1, 0, 1)}),
+          X.formula(3, 0, one, {result: special(2, 0, 7)}),
+          X.formula(4, 0, one, {result: special(3, 0, 0), style: 1}),
+        ],
+        {globals: formats}
+      );
+      expect([1, 2, 3, 4, 5].map(row => sheet.getCell(row, 1).result)).to.deep.equal([
+        new Date(Date.UTC(2024, 1, 29, 12)),
+        'a & b &amp;',
+        true,
+        {error: '#DIV/0!'},
+        '',
+      ]);
+      expect(sheet.getCell('A1').formula).to.equal('1');
+    });
+
+    it('reads dates from 1900 and from 1904', async () => {
+      const records = [X.number(0, 0, 40000, 1), X.number(1, 0, 40000)];
+      const a = await sheetOf(records, {globals: formats});
+      expect(a.getCell('A1').value).to.deep.equal(new Date(Date.UTC(2009, 6, 6)));
+      expect(a.getCell('A2').value).to.equal(40000);
+      const b = await load(X.file(records, {globals: [record(0x22, u16(1)), ...formats]}));
+      expect(b.properties.date1904).to.equal(true);
+      expect(b.worksheets[0].getCell('A1').value).to.deep.equal(new Date(Date.UTC(2013, 6, 7)));
+      const again = await load(await b.xlsx.writeBuffer());
+      expect(again.worksheets[0].getCell('A1').value).to.deep.equal(new Date(Date.UTC(2013, 6, 7)));
+    });
+
+    // calamine issue 883: the letters of a currency or a unit are no date
+    const DATES = {
+      '#,##0.00 [$EUR]': false,
+      '#,##0.00\\ "EUR"': false,
+      '#,##0.00 EUR': false,
+      'GBP #,##0.00': false,
+      '#,##0 BRL': false,
+      '0.0 kg': false,
+      '#,##0\\ \\M\\X\\N': false,
+      '0\\d': false,
+      '0 "days"': false,
+      '[Red]0.00': false,
+      '[$-409]d-mmm-yy': true,
+      '[h]:mm:ss': true,
+      'h:mm AM/PM': true,
+      'mm:ss.00': true,
+      'yyyy\\-mm\\-dd;@': true,
+      '@': false,
+      '0.00E+00': false,
+      '0;"d"': false,
+    };
+    it('knows which number formats are for dates, also once saved', async () => {
+      const list = Object.keys(DATES);
+      const globals = [X.font('Arial'), ...list.map((text, i) => X.format(164 + i, text)), ...list.map((text, i) => X.xf({format: 164 + i}))];
+      const workbook = await load(X.file(list.map((text, i) => X.number(i, 0, 100.5, i)), {globals}));
+      const saved = await load(await workbook.xlsx.writeBuffer());
+      list.forEach((text, i) => {
+        [workbook, saved].forEach(each => {
+          const {value} = each.worksheets[0].getCell(i + 1, 1);
+          expect(value instanceof Date, text).to.equal(DATES[text]);
+        });
+      });
+    });
+
+    it('reads a number format with less characters than it says', async () => {
+      const cut = record(0x41e, u16(164), u16(10, 0).subarray(0, 3), Buffer.from('0.000'));
+      const sheet = await sheetOf([X.number(0, 0, 1)], {globals: [X.font('Arial'), cut, X.xf({format: 164})]});
+      expect(sheet.getCell('A1').numFmt).to.equal('0.000');
+    });
+
+    it('reads a text that goes on in other records', async () => {
+      const long = 'abc'.repeat(2000);
+      const list = cat(u32(3, 3), u16(6000), u8(0), Buffer.from(long.slice(0, 5000)));
+      const more = record(0x3c, u8(1), Buffer.from(`${long.slice(5000, 5999)}\u{1F600}`.slice(0, 1000), 'utf16le'));
+      const rest = record(0x3c, X.text16('next'), X.text16('last'));
+      const sheet = await sheetOf([X.shared(0, 0, 0), X.shared(1, 0, 1), X.shared(2, 0, 2)], {after: [record(0xfc, list), more, rest]});
+      expect(sheet.getCell('A1').value.slice(0, 5999)).to.equal(long.slice(0, 5999));
+      expect(sheet.getCell('A2').value).to.equal('next');
+      expect(sheet.getCell('A3').value).to.equal('last');
+    });
+
+    it('puts cells in order, and the last one of a place counts', async () => {
+      const sheet = await sheetOf([X.number(5, 5, 1), X.number(0, 3, 2), X.number(5, 5, 3), X.number(5, 0, 4)]);
+      expect(sheet.getCell('F6').value).to.equal(3);
+      expect(sheet.getCell('D1').value).to.equal(2);
+      expect(sheet.getRow(6).values).to.deep.equal([undefined, 4, undefined, undefined, undefined, undefined, 3].slice(0, 7));
+    });
+
+    it('reads a workbook of Excel 5.0, with the characters of its country', async () => {
+      const font = record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), Buffer.from('Arial'));
+      const xf = record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0));
+      const label = record(0x204, u16(0, 0, 0, 6), Buffer.from('cff0e8e2e5f2', 'hex'));
+      // =A1+B$2: here the row has the bits for what is relative
+      const formula = X.formula(1, 0, cat(u8(0x44), u16(0xc000), u8(0), u8(0x44), u16(0x4001), u8(1), u8(3)));
+      const workbook = await load(
+        X.container({
+          Book: X.stream({
+            version: 0x500,
+            globals: [record(0x42, u16(1251)), font, xf],
+            sheets: [{name: 'Old', records: [label, formula]}],
+          }),
+        })
+      );
+      const sheet = workbook.getWorksheet('Old');
+      expect(sheet.getCell('A1').value).to.equal('Привет');
+      expect(sheet.getCell('A2').formula).to.equal('A1+B$2');
+      expect(sheet.getCell('A1').font).to.include({name: 'Arial', size: 10});
+    });
+  });
+
+  describe('formulas', () => {
+    const relative = (row, col) => cat(u8(0x4c), u16(row, (col & 0xff) | 0xc000));
+
+    it('writes a shared formula for each cell', async () => {
+      const link = X.cat(u8(1), u16(0, 1));
+      const sheet = await sheetOf([
+        X.formula(0, 1, link, {result: 2}),
+        record(0x4bc, u16(0, 2), u8(1, 1, 0, 3), u16(8), relative(0, -1), u8(0x1e), u16(2), u8(5).subarray(0, 0)),
+        X.formula(1, 1, link, {result: 4}),
+      ]);
+      // the last bytes of this formula are missing, so there is only the value
+      expect(sheet.getCell('B1').value).to.equal(2);
+      const good = await sheetOf([
+        X.formula(0, 1, link, {result: 2}),
+        record(0x4bc, u16(0, 2), u8(1, 1, 0, 3), u16(9), relative(0, -1), u8(0x1e), u16(2), u8(5)),
+        X.formula(1, 1, link, {result: 4}),
+        X.formula(2, 1, link, {result: 6}),
+      ]);
+      expect([1, 2, 3].map(row => good.getCell(row, 2).formula)).to.deep.equal(['A1*2', 'A2*2', 'A3*2']);
+      expect(good.getCell('B3').result).to.equal(6);
+    });
+
+    it('gives the formula of an array to its first cell', async () => {
+      const link = cat(u8(1), u16(0, 0));
+      const workbook = await load(
+        X.file([
+          X.formula(0, 0, link, {result: 1}),
+          record(0x221, u16(0, 1), u8(0, 0), u16(0), u32(0), u16(3), u8(0x1e), u16(7)),
+          X.formula(1, 0, link, {result: 2}),
+        ])
+      );
+      expect(workbook.worksheets[0].getCell('A1').value).to.deep.equal({formula: '7', result: 1, shareType: 'array', ref: 'A1:A2'});
+      expect(workbook.worksheets[0].getCell('A2').value).to.equal(2);
+      expect(workbook.warnings).to.deep.equal([]);
+    });
+
+    it('keeps the value of a formula that uses another workbook, and says it', async () => {
+      const globals = [
+        X.font('Arial'),
+        X.xf(),
+        record(0x1ae, u16(1), X.text16('\x01other.xls'), X.text16('Sheet1')),
+        record(0x17, u16(1, 0, 0, 0)),
+      ];
+      const workbook = await load(X.file([X.formula(0, 0, cat(u8(0x5a), u16(0, 0, 0)), {result: 9})], {globals}));
+      expect(workbook.worksheets[0].getCell('A1').value).to.equal(9);
+      expect(workbook.warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])).to.deep.equal([
+        ['externalLinks', undefined, 1],
+        ['externalFormulas', 'Sheet1', 1],
+      ]);
+      expect(workbook.warnings[1].message).to.match(/another workbook/);
+    });
+
+    // calamine issue 847: a formula that is cut, or that says something wrong, ended the process
+    const BROKEN = {
+      'nothing at all': u8(),
+      'a reference to a sheet that is not there': cat(u8(0x5a), u16(99, 0, 0)),
+      'a reference that is cut': u8(0x44, 0),
+      'a number that is cut': u8(0x1e),
+      'a text that is cut': u8(0x17, 200, 0, 65),
+      'a function that is not there': cat(u8(0x22, 1), u16(485)),
+      'a function of the last number': cat(u8(0x22, 0), u16(0xffff)),
+      'a command of a macro': cat(u8(0x22, 0), u16(0x80a3)),
+      'more arguments than there are': cat(u8(0x22, 30), u16(4)),
+      'an operator alone': u8(3),
+      'the name number zero': cat(u8(0x43), u16(0, 0)),
+      'a name that is not there': cat(u8(0x43), u16(9, 0)),
+      'an array that is not there': cat(u8(0x60), Buffer.alloc(7)),
+      'a jump that is too long': cat(u8(0x19, 4), u16(0xffff)),
+      'an unknown token': u8(0x7f),
+      'two values': cat(u8(0x1e), u16(1), u8(0x1e), u16(1)),
+    };
+    Object.keys(BROKEN).forEach(name => {
+      it(`keeps the value if the formula has ${name}`, async () => {
+        const workbook = await load(X.file([X.formula(0, 0, BROKEN[name], {result: 5}), X.number(1, 0, 6)]));
+        expect(workbook.worksheets[0].getCell('A1').value).to.equal(5);
+        expect(workbook.worksheets[0].getCell('A2').value).to.equal(6);
+        expect(workbook.warnings).to.have.length(1);
+        expect(workbook.warnings[0]).to.include({feature: 'formulas', worksheet: 'Sheet1', count: 1});
+      });
+    });
+
+    it('keeps the value if the size of the formula is wrong', async () => {
+      const whole = X.formula(0, 0, u8(0x1e, 1, 0), {result: 5});
+      const long = Buffer.from(whole);
+      long.writeUInt16LE(500, 4 + 20);
+      const none = record(0x06, whole.subarray(4, 24));
+      const sheet = await sheetOf([long, record(0x06, u16(1, 0, 0), none.subarray(10))]);
+      expect(sheet.getCell('A1').value).to.equal(5);
+      expect(sheet.getCell('A2').value).to.equal(5);
+    });
+  });
+
+  describe('what is not read', () => {
+    it('is in the warnings of the workbook', async () => {
+      const records = [
+        X.number(0, 0, 1),
+        X.BOF(0x20),
+        record(0x203, u16(9, 9, 0), f64(9)),
+        X.EOF,
+        record(0x1c, u16(0, 0, 0, 1)),
+        record(0x1c, u16(1, 0, 0, 2)),
+        record(0x1be, u32(3)),
+      ];
+      const sheets = [{name: 'Data', records}, {name: 'Chart', records: [], kind: 2, bof: 0x20}, {name: 'Macro', records: [], kind: 1, bof: 0x40}];
+      const workbook = await load(X.container({Workbook: X.stream({sheets}), _VBA_PROJECT_CUR: null}));
+      expect(workbook.worksheets.map(({name}) => name)).to.deep.equal(['Data']);
+      expect(workbook.worksheets[0].getCell('J10').value).to.equal(null);
+      expect(workbook.warnings.map(({feature, worksheet, count}) => `${worksheet || ''} ${feature} ${count}`).sort()).to.deep.equal([
+        ' chartSheets 1',
+        ' macroSheets 1',
+        ' macros 1',
+        'Data charts 1',
+        'Data comments 2',
+        'Data dataValidations 1',
+      ]);
+      workbook.warnings.forEach(({message}) => expect(message).to.be.a('string'));
+    });
+
+    it('the warnings are of the last file, and are not saved', async () => {
+      const workbook = await load(X.file([record(0x1c, u16(0, 0, 0, 1))]));
+      expect(workbook.warnings).to.have.length(1);
+      expect(workbook.model).to.not.have.property('warnings');
+      const next = new ExcelJS.Workbook();
+      next.addWorksheet('x');
+      await workbook.xlsx.load(await next.xlsx.writeBuffer());
+      expect(workbook.warnings).to.deep.equal([]);
+    });
+  });
+
+  describe('files that are broken or hostile', () => {
+    const merge = (...list) => record(0xe5, u16(list.length, ...[].concat(...list)));
+
+    it('merges that overlap do not end in an error', async () => {
+      const workbook = await load(X.file([X.number(0, 0, 1), merge([0, 2, 0, 2], [1, 5, 1, 5], [4, 3, 0, 0], [7, 7, 0, 1])]));
+      expect(workbook.worksheets[0].model.merges).to.deep.equal(['A1:C3', 'A8:B8']);
+      expect(workbook.warnings[0]).to.include({feature: 'mergedCells', count: 2});
+      await load(await workbook.xlsx.writeBuffer());
+    });
+
+    it('merges with a wrong count, or without one', async () => {
+      const wrong = await sheetOf([record(0xe5, u16(9000, 0, 1, 0, 1)), record(0xe5)]);
+      expect(wrong.model.merges).to.deep.equal(['A1:B2']);
+    });
+
+    const ERRORS = {
+      'a list of texts that is cut': () => X.file([], {after: [record(0xfc, u32(1, 1), u16(5), u8(8))]}),
+      'a list of texts with an empty record after it': () => X.file([], {after: [record(0xfc, u32(1, 1), u16(5), u8(0), u8(65)), record(0x3c)]}),
+      'a text that is not in the list': () => X.file([X.shared(0, 0, 7)]),
+      'a cell that is cut': () => X.file([record(0x203, u16(0, 0, 0))]),
+      'a sheet that is not where the file says': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 3}]})}),
+      'a sheet after the end of the file': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 0x7fffffff}]})}),
+      'no end': () => X.file([X.number(0, 0, 1)]).subarray(0, 600),
+      'only the start of the container': () => fs.readFileSync(FILE).subarray(0, 300),
+      'half of the bytes': () => fs.readFileSync(FILE).subarray(0, 7000),
+      'no sheet': () => X.container({Workbook: X.stream({sheets: []})}),
+    };
+    Object.keys(ERRORS).forEach(name => {
+      it(`gives an error for ${name}`, async () => {
+        const message = await failure(ERRORS[name]());
+        expect(message).to.match(/^The \.xls file (is damaged or incomplete: |has no worksheet)/);
+        expect(message).to.not.match(/panic/);
+      });
+    });
+
+    it('does not read the same sheet thousands of times', async () => {
+      const records = Array.from({length: 2000}, (_, i) => X.number(i, 0, i));
+      const sheets = Array.from({length: 500}, (_, i) => ({name: `s${i}`, records: i ? [] : records}));
+      const stream = X.stream({sheets});
+      const first = stream.indexOf(X.BOF(0x10));
+      for (let at = stream.indexOf(record(0x85).subarray(0, 2)); stream.readUInt16LE(at) === 0x85; at += 4 + stream.readUInt16LE(at + 2)) {
+        stream.writeUInt32LE(first, at + 4);
+      }
+      expect(await failure(X.container({Workbook: stream}))).to.match(/two sheets are in the same place/);
+    });
+
+    it('stops at OXCEL_MAX_UNPACKED_MB', async () => {
+      // each empty cell has two bytes here, and much more in memory
+      const styles = Buffer.alloc(512);
+      const rows = Array.from({length: 8000}, (_, i) => record(0xbe, u16(i, 0), styles, u16(255)));
+      const bytes = X.file(rows);
+      const before = process.env.OXCEL_MAX_UNPACKED_MB;
+      try {
+        process.env.OXCEL_MAX_UNPACKED_MB = '20';
+        expect(await failure(bytes)).to.match(/The file needs \d+ MB more when unpacked, and the limit is 20 MB/);
+        process.env.OXCEL_MAX_UNPACKED_MB = '200';
+        expect(await failure(bytes)).to.equal('no error');
+        // one merge of the whole sheet is an object for each cell
+        process.env.OXCEL_MAX_UNPACKED_MB = '100';
+        expect(await failure(X.file([merge([0, 65535, 0, 255])]))).to.match(/the limit is 100 MB/);
+      } finally {
+        if (before === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
+        else process.env.OXCEL_MAX_UNPACKED_MB = before;
+      }
+    });
+  });
+
+  it('writes an .xlsx, and never an .xls', async () => {
+    const workbook = await load(fs.readFileSync(FILE));
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    expect(Object.keys(zip.files)).to.include('xl/worksheets/sheet3.xml');
+  });
+});
