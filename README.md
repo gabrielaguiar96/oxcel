@@ -137,6 +137,10 @@ All are environment variables, and all are optional.
 - A file without a theme (Google Sheets, LibreOffice and others) gets the one of a new file when it is written. In ExcelJS the new file is damaged. The theme is always `theme1.xml`.
 - A file with a prefix in the names of its elements, like `<x:row>` (the Open XML SDK, HAN CELL and other programs), is read as any other. ExcelJS stops with an error such as `Cannot read properties of undefined`. Properties of the document that ExcelJS does not know are passed over.
 - A row without a number comes after the row before it, and a cell without an address after the cell on its left, as the format says. ExcelJS stops with `Invalid row number in model`.
+- A file without styles, or with only some parts of them, is read. In ExcelJS it is an error.
+- A sheet of a file keeps its name, also `History` or one with more than 31 characters, so the formulas that use it still work. ExcelJS does not open the file. The names that you give have the same rules as before.
+- A string in a file that has a text and then parts with a format is read as rich text, and the phonetic text of a string in a cell is not a part of the string. `WorkbookReader` gives all the parts of a rich text in a cell, not only the last one.
+- A button with `<br>` in its text does not stop the reading of the file.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.

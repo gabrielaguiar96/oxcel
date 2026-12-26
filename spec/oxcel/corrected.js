@@ -51,6 +51,47 @@ const correct = load => {
     return parseOpen.call(this, node);
   });
 
+  // elements in a cell that are not in the models, such as phonetic text
+  const KNOWN = ['c', 'f', 'v', 'is', 't', 'r'];
+  replace(cell, 'parseOpen', parseOpen => function(node) {
+    if (this.depth || (!this.parser && !KNOWN.includes(node.name))) {
+      this.depth = (this.depth || 0) + 1;
+      return true;
+    }
+    if (node.name === 'r' && !this.parser && typeof this.model.value === 'string') {
+      this.model.value = {richText: [{text: this.model.value}]};
+    }
+    return parseOpen.call(this, node);
+  });
+  replace(cell, 'parseText', parseText => function(text) {
+    if (!this.depth) parseText.call(this, text);
+  });
+  replace(cell, 'parseClose', parseClose => function(name) {
+    if (!this.depth) return parseClose.call(this, name);
+    this.depth--;
+    return true;
+  });
+  const {prototype: string} = load('xlsx/xform/strings/shared-string-xform');
+  replace(string, 'parseOpen', parseOpen => function(node) {
+    if (node.name === 'r' && !this.parser && typeof this.model === 'string') {
+      this.model = {richText: this.model ? [{text: this.model}] : []};
+    }
+    return parseOpen.call(this, node);
+  });
+
+  // a file without styles, or with some parts of them
+  const Styles = load('xlsx/xform/style/styles-xform');
+  replace(load('xlsx/xlsx').prototype, 'reconcile', reconcile => function(model, options) {
+    if (!model.styles || !model.styles.model) {
+      model.styles = new Styles();
+      model.styles.model = {};
+    }
+    const {styles} = model;
+    styles.model = {styles: [], fonts: [], borders: [], fills: [], dxfs: [], ...styles.model};
+    styles.index = styles.index || {model: [], numFmt: []};
+    return reconcile.call(this, model, options);
+  });
+
   // properties that are not in the models
   const {prototype: core} = load('xlsx/xform/core/core-xform');
   replace(core, 'parseOpen', parseOpen => function(node) {
