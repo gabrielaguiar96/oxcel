@@ -53,6 +53,7 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
       range(0, 4, 0, 2, '\u0002My & data'),
       range(3, 3, 1, 1, '\u0002sheet1'),
       range(0, 65535, 1, 2, '\u0002Sheet1'),
+      range(0, 16383, 1, 2, '\u0002Sheet1'),
       range(0, 9, 0, 1, '\u0001\u0001CFiles\u0003[Sales 1.xls]North'),
       named('Totals'),
       named('Own', '\u0002Sheet1'),
@@ -62,11 +63,12 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
     const {lost, all} = await save(fileOf(records));
     expect(lost).to.deep.equal([]);
     for (const parts of all) {
-      expect(consolidationIn(parts)).to.match(/^<dataConsolidate[^>]* function="average" leftLabels="1" topLabels="1" link="1" ?><dataRefs count="8">/);
+      expect(consolidationIn(parts)).to.match(/^<dataConsolidate[^>]* function="average" leftLabels="1" topLabels="1" link="1" ?><dataRefs count="9">/);
       expect(refsOf(parts)).to.deep.equal([
         'ref="A1:C5" sheet="My &amp; data"',
         'ref="B4" sheet="sheet1"',
         'ref="B:C" sheet="Sheet1"',
+        'ref="B1:C16384" sheet="Sheet1"',
         'ref="A1:B10" sheet="North" r:id',
         'name="Totals"',
         'name="Own" sheet="Sheet1"',
@@ -93,25 +95,27 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
 
   it('follows the sheets and their rows, but not those of other workbooks', async () => {
     const records = [how(8, 0, 0, 0), range(4, 8, 0, 1, '\u0002Sheet1'), range(4, 8, 0, 1, '\u0001[Other.xls]Sheet1')];
+    records.push(range(0, 65535, 1, 2, '\u0002Sheet1'));
     const {all} = await save(fileOf(records), ({worksheets: [sheet]}) => {
       sheet.spliceRows(1, 0, []);
+      sheet.spliceColumns(1, 0, []);
       sheet.name = 'New';
     });
-    for (const parts of all) expect(refsOf(parts)).to.deep.equal(['ref="A6:B10" sheet="New"', 'ref="A5:B9" sheet="Sheet1" r:id']);
+    for (const parts of all) expect(refsOf(parts)).to.deep.equal(['ref="B6:C10" sheet="New"', 'ref="A5:B9" sheet="Sheet1" r:id', 'ref="C:D" sheet="New"']);
   });
 
   it('is there in Excel 5.0', async () => {
     const short = text => cat(u8(text.length), Buffer.from(text, 'latin1'));
     const records = [
       how(4, 0, 1, 0),
-      record(0x51, u16(0, 4), u8(0, 2), short('\u0003Sheet1')),
+      record(0x51, u16(0, 16383), u8(0, 2), short('\u0003Sheet1')),
       record(0x51, u16(0, 4), u8(0, 2), short('\u0002My & data')),
       record(0x52, short('Totals'), short('')),
       record(0x1b5, u8(4, 0, 0, 0), short('\u0002Sheet1')),
     ];
     const {lost, all} = await save(fileOf(records, {version: 0x500, globals: []}));
     expect(lost).to.deep.equal([]);
-    expect(refsOf(all[1])).to.deep.equal(['ref="A1:C5" sheet="Sheet1"', 'ref="A1:C5" sheet="My &amp; data"', 'name="Totals"', 'name="_xlnm.Database" sheet="Sheet1"']);
+    expect(refsOf(all[1])).to.deep.equal(['ref="A:C" sheet="Sheet1"', 'ref="A1:C5" sheet="My &amp; data"', 'name="Totals"', 'name="_xlnm.Database" sheet="Sheet1"']);
     expect(consolidationIn(all[1])).to.contain('function="min" topLabels="1"');
   });
 
@@ -127,6 +131,8 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
     const {lost, all} = await save(fileOf(records));
     expect(lost).to.deep.equal([['consolidation', 4]]);
     expect(refsOf(all[1])).to.deep.equal(['ref="A1:B2" sheet="Sheet1"']);
+    // the first record is too short
+    expect((await save(fileOf([how(8, 1, 0)]))).lost).to.deep.equal([['consolidation', 1]]);
     // a workbook that is nowhere, and a range without the first record
     const other = await save(fileOf([how(8, 0, 0, 0), range(0, 4, 0, 2, '\u0001\u0010[Other.xls]A')]));
     expect(other.lost).to.deep.equal([['externalPlaces', 1]]);
@@ -203,6 +209,8 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
       whole.subarray(0, 10),
       cat(u8(2), whole.subarray(1)),
       security({control: 4}),
+      // the numbers of the first user would be those of the second one
+      security({dacl: listOf(allow(cat(u8(1, 3), PERSON.subarray(2, 12))), allow(PERSON))}),
       security({dacl: listOf(allow(PERSON, {kind: 5}))}),
       security({dacl: listOf(allow(PERSON, {flags: 0x20}))}),
       security({dacl: cat(u8(2, 0), u16(8, 0xffff, 0))}),

@@ -589,7 +589,8 @@ const one = async (book, change) => {
       expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('Sales')})]})))).to.deep.equal({name: 'Sales'});
       expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('Sales', '\u0002Sheet1')})]})))).to.deep.equal({name: 'Sales', sheet: 'Sheet1'});
       expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('Lost')})]})))).to.deep.equal({name: 'Lost'});
-      expect(placeOf(await one(bookOf({sources: [sourceOf({place: own('Sheet1', 0, 16383, 0, 2)})]})))).to.deep.equal({ref: 'A:C', sheet: 'Sheet1'});
+      expect(placeOf(await one(bookOf({sources: [sourceOf({place: own('Sheet1', 0, 65535, 0, 2)})]})))).to.deep.equal({ref: 'A:C', sheet: 'Sheet1'});
+      expect(placeOf(await one(bookOf({sources: [sourceOf({place: own('Sheet1', 0, 16383, 0, 2)})]})))).to.deep.equal({ref: 'A1:C16384', sheet: 'Sheet1'});
     });
 
     const sourceIn = async (book, warnings = []) => {
@@ -639,10 +640,10 @@ const one = async (book, change) => {
           '<rangeSets count="2"><rangeSet i1="0" ref="A1:C4" sheet="Sheet1"/><rangeSet i1="1" ref="A1:C4" sheet="Data" r:id="rId2"/></rangeSets></consolidation></cacheSource>'
       );
       expect(targets.map(([, , target]) => target)).to.deep.equal(['a.xls']);
-      const place = several({places: [own('Sheet1', 0, 3, 0, 2), named('Sales')], pages: [['Item1', ''], ['x']], items: [[0, -1], [1, 0]], isAuto: 1});
+      const place = several({places: [own('Sheet1', 0, 16383, 0, 2), named('Sales')], pages: [['Item1', ''], ['x']], items: [[0, -1], [1, 0]], isAuto: 1});
       expect((await sourceIn(bookOf({sources: [sourceOf({kind: 4, place})]}))).xml).to.contain(
         '<consolidation><pages count="2"><page count="2"><pageItem name="Item1"/><pageItem name=""/></page><page count="1"><pageItem name="x"/></page></pages>' +
-          '<rangeSets count="2"><rangeSet i1="0" ref="A1:C4" sheet="Sheet1"/><rangeSet i1="1" i2="0" name="Sales"/></rangeSets></consolidation>'
+          '<rangeSets count="2"><rangeSet i1="0" ref="A:C" sheet="Sheet1"/><rangeSet i1="1" i2="0" name="Sales"/></rangeSets></consolidation>'
       );
     });
 
