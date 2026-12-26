@@ -9,6 +9,7 @@ mod write;
 mod xls;
 mod xls_api;
 mod xls_cfb;
+mod xls_chart;
 mod xls_drawing;
 mod xls_extras;
 mod xls_filters;
@@ -236,6 +237,7 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
         max_total: limits.max_total as usize,
         max_file: limits.max_file as usize,
         is_stream: false,
+        after: 0,
     };
     // a copy: the user may change or give away the memory while the task runs
     let input = input.to_vec();

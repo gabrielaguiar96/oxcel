@@ -23,6 +23,7 @@ impl From<Medium> for XlsMedium {
 
 #[napi(object)]
 pub struct XlsSheet {
+    pub is_chart: bool,
     pub meta: String,
     pub more: String,
     pub background: Option<XlsMedium>,
@@ -66,6 +67,7 @@ impl Task for XlsTask {
                 .sheets
                 .into_iter()
                 .map(|sheet| XlsSheet {
+                    is_chart: sheet.is_chart,
                     meta: sheet.meta,
                     more: sheet.more,
                     background: sheet.background.map(XlsMedium::from),
@@ -91,6 +93,7 @@ pub fn read_xls(input: &[u8], limits: ReadLimits) -> AsyncTask<XlsTask> {
         max_total: limits.max_total as usize,
         max_file: limits.max_file as usize,
         is_stream: false,
+        after: 0,
     };
     // a copy, as in `read`
     let input = input.to_vec();

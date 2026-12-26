@@ -3,6 +3,7 @@ const fs = require('fs');
 const Module = require('module');
 const path = require('path');
 const JSZip = require('jszip');
+const correctAll = require('./corrected');
 const {withoutKnownChanges} = require('./known-changes');
 
 const DATA = path.join(__dirname, '../integration/data');
@@ -91,7 +92,7 @@ exports.originalReader = () => {
     require(file); // eslint-disable-line import/no-dynamic-require
     require.cache[file].exports = change(require.cache[file].exports);
   };
-  // Faults of ExcelJS with their own tests in stream-read-fixes.spec.js, put right here
+  // Faults of ExcelJS with their own tests, put right here
   const correct = (name, changes) => {
     const file = path.join(root, 'lib/stream/xlsx', name);
     const module = new Module(file);
@@ -144,11 +145,34 @@ exports.originalReader = () => {
       else await wait();
     }
   });
+  // eslint-disable-next-line import/no-dynamic-require
+  correctAll(name => require(path.join(root, 'lib', name)));
+  // rows without a number and cells without an address
   correct('worksheet-reader.js', [
     ['cellValue.result = parseFloat(c.v.text);', "cellValue.result = c.t === 'e' ? {error: c.v.text} : c.t === 'b' ? parseInt(c.v.text, 10) !== 0 : parseFloat(c.v.text);"],
     ['Column.fromModel(cols)', 'Column.fromModel(this, cols)'],
+    ["                      case 'b':\n", "                      case 'd':\n                        cell.value = utils.parseIsoDate(c.v.text);\n                        break;\n                      case 'b':\n"],
+    // all the parts of a text in the cell, and nothing around them
+    ["              case 'is':\n              case 't':\n                if (c) {\n                  current = c.v = {text: ''};", "              case 'is':\n                if (c) c.v = {text: ''};\n                break;\n              case 'rPh':\n                if (c) c.phonetic = true;\n                break;\n              case 't':\n                if (c && !c.phonetic) {\n                  current = c.v = c.v || {text: ''};"],
+    ["            switch (node.name) {\n              case 'cols':\n                inCols = false;", "            switch (node.name) {\n              case 't':\n                current = null;\n                break;\n              case 'cols':\n                inCols = false;"],
+    [
+      'const r = parseInt(node.attributes.r, 10);',
+      'const r = node.attributes.r ? parseInt(node.attributes.r, 10) : (this._lastRow || 0) + 1; this._lastRow = r; this._lastCol = 0;',
+    ],
+    ['ref: node.attributes.r,', 'ref: node.attributes.r || colCache.encodeAddress(row.number, this._lastCol + 1),'],
+    ['const address = colCache.decodeAddress(c.ref);', 'const address = colCache.decodeAddress(c.ref); this._lastCol = address.col;'],
   ]);
   correct('workbook-reader.js', [
+    // a text before the parts of a string, and the phonetic text after them
+    ["            case 'si':\n              font = null;", "            case 'r':\n              if (text) richText.push({font: null, text});\n              text = null;\n              break;\n            case 'rPh':\n              this._inPhonetic = true;\n              break;\n            case 'si':\n              font = null;"],
+    ["            case 't':\n              text = null;", "            case 't':\n              if (!this._inPhonetic) text = null;"],
+    ['          text = text ? text + value : value;', '          if (!this._inPhonetic) text = text ? text + value : value;'],
+    ["            case 'si':\n              if (this.options", "            case 'rPh':\n              this._inPhonetic = false;\n              break;\n            case 'si':\n              if (this.options"],
+    // _x000D_ in a text
+    [
+      "          switch (node.name) {\n            case 'r':",
+      "          switch (node.name) {\n            case 't':\n              text = text && text.replace(/_x([0-9A-F]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)));\n              break;\n            case 'r':",
+    ],
     ['if (this.sharedStrings && this.workbookRels) {', "if (this.sharedStrings && this.workbookRels && this.model && (this.options.styles !== 'cache' || this.hasStyles)) {"],
     ['this.model.sheets', '(this.model || {}).sheets'],
     ['this.styles = new StyleManager();\n      await', 'this.styles = new StyleManager();\n      this.hasStyles = true;\n      await'],

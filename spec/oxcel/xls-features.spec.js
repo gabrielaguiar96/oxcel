@@ -232,7 +232,14 @@ describe('what an .xls has around its cells', () => {
       expect(warningsOf(workbook)).to.deep.equal([['comments', 1]]);
     });
 
-    it('shapes, charts and objects of other programs are in the warnings', async () => {
+    it('a picture with a list of properties that is empty', async () => {
+      const picture = {props: [[260, 1]], more: [X.art(0xf121, 0, 3), X.art(0xf122, 0, 3)], anchor, object: X.object(8, 1)};
+      const {workbook, sheet} = await save([X.drawing([picture])], withPictures([png]));
+      expect(warningsOf(workbook)).to.deep.equal([]);
+      expect(sheet.getImages()).to.have.length(1);
+    });
+
+    it('shapes and objects of other programs are in the warnings', async () => {
       const rectangle = {type: 1, anchor, object: X.object(2, 1)};
       const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
       const {workbook, sheet} = await save([X.drawing([rectangle, embedded])], withPictures([png]));
@@ -470,6 +477,7 @@ describe('what an .xls has around its cells', () => {
         const props = [color(13, 3, 4, 16384), gradient, cat(u16(15, 6, 20)), cat(u16(14, 6, 2))];
         const {sheet} = await save([X.number(0, 0, 1)], {globals: [X.font('Arial'), ...formats, good, extension(...props)]});
         const {font, fill, alignment} = sheet.getCell('A1');
+        expect(sheet.workbook.defaultFont).to.deep.equal(font);
         expect(font).to.deep.include({name: 'Arial', scheme: 'minor', color: {theme: 4, tint: 0.500015}});
         expect(fill).to.deep.equal({
           type: 'gradient',

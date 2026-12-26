@@ -267,6 +267,12 @@ workbook.lastPrinted = new Date(2016, 9, 27);
 workbook.properties.date1904 = true;
 ```
 
+```javascript
+// Set the font of the cells that have no font of their own. A new file has Calibri 11.
+// After a file is read, this is the font of that file
+workbook.defaultFont = { name: 'Arial', size: 10 };
+```
+
 ## Set Calculation Properties[⬆](#contents)<!-- Link generated with jump2header -->
 
 ```javascript
@@ -1569,6 +1575,8 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  This behaviour is intended to prioritize performance by reducing the number of JS objects created.
  If you want the style objects to be independent, you will need to clone them before assigning them.
  Also, by default, when a document is read from file (or stream) if spreadsheet entities share similar styles, then they will reference the same style object too.
+ A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
+ A change inside an object that they share (`cell.font.bold = true`, `cell.style.fill = {...}`) changes all of them. Write `cell.font = {...cell.font, bold: true}`.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1665,6 +1673,8 @@ ws.getCell('H1').alignment = { textRotation: 'vertical' };
 | justify          | justify     |          |             |         |              |              |
 | centerContinuous |             |          |             |         |              |              |
 | distributed      |             |          |             |         |              |              |
+
+`justifyLastLine: true` goes with `horizontal: 'distributed'`: the last line is as wide as the others.
 
 
 ### Borders[⬆](#contents)<!-- Link generated with jump2header -->
@@ -1844,6 +1854,15 @@ ws.getCell('A1').protection = {
   locked: false,
   hidden: true,
 };
+```
+
+### Text with an Apostrophe
+
+In Excel, an apostrophe before a text (`'007`) keeps it a text when the cell is edited. It is not in the value: `quotePrefix` says that it is there.
+
+```javascript
+ws.getCell('A1').value = '007';
+ws.getCell('A1').quotePrefix = true;
 ```
 
 **Supported Protection Properties**
@@ -2282,7 +2301,7 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as charts or pivot tables: `{feature, worksheet, count, message}`. Its macros (VBA) stay if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as shapes or pivot tables: `{feature, worksheet, count, message}`. Its charts are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
@@ -2528,6 +2547,7 @@ The constructor takes an optional options object with the following fields:
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to. |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`. |
 | useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. |
+| defaultFont      | The font of the cells that have no font of their own. It can also be set later as `workbook.defaultFont`, before the first row is committed. Default is Calibri 11. |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 
 If neither stream nor filename is specified in the options, the workbook writer will create a StreamBuf object

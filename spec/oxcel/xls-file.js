@@ -157,13 +157,14 @@ const boxText = (text, runs = [[0, 0], [text.length, 0]], flags = 0x212) =>
 const drawing = shapes => {
   // the text comes after an empty piece at the end of the shape, and has a record for that piece
   const mark = art(0xf00d, 0, 0);
-  const pieces = shapes.map(({type = 75, flags = 0xa00, props = [], anchor, text}, i) =>
+  const pieces = shapes.map(({type = 75, flags = 0xa00, props = [], more = [], anchor, text}, i) =>
     art(
       0xf004,
       0,
       15,
       art(0xf00a, type, 2, u32(1025 + i, flags)),
       options(props),
+      ...more,
       art(0xf010, 0, 0, u16(...anchor)),
       art(0xf011, 0, 0),
       text ? mark : Buffer.alloc(0)

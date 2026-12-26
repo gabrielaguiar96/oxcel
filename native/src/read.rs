@@ -96,6 +96,8 @@ pub struct Limits {
     /// for WorksheetReader. It has rules of its own for formulas, and for texts without characters
     /// or with white space around them. The cells where it matters it gets as text
     pub is_stream: bool,
+    /// the number of the row before the first one
+    pub after: u32,
 }
 
 fn lossy(bytes: &[u8]) -> String {
@@ -401,6 +403,8 @@ enum T {
     Str,
     Error,
     Inline,
+    /// a date as text
+    Date,
 }
 
 /// Finds the end of a cell that ExcelJS will parse
@@ -411,7 +415,10 @@ fn skip_cell(bytes: &[u8], i: usize) -> Result<usize> {
     }
 }
 
-fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
+const NO_NUMBER: &str = "row without a number";
+
+/// `last` is the number of the row before, if somebody knows it
+fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<Sheet> {
     let mut s = Sheet::default();
     let guess = bytes.len() / 32;
     s.cols.reserve(guess);
@@ -436,7 +443,8 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
         if rest.starts_with(b"<row") && rest.len() > 4 && ends_name(rest[4]) && row == 0 {
             let close = tag_end(bytes, i)?;
             let tag = &bytes[i + 4..close];
-            let mut number = None;
+            let mut number = last.map(|n| n + 1);
+            digits = b"?";
             let mut keep = false;
             attributes(tag, |name, value| {
                 match name {
@@ -451,8 +459,9 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
             })?;
             row = match number {
                 Some(n) if n > 0 => n,
-                _ => return refuse("row without a number"),
+                _ => return refuse(NO_NUMBER),
             };
+            last = number;
             cells_in_row = 0;
             if keep {
                 s.attributes.push((s.rows.len() as u32, lossy(tag)));
@@ -472,7 +481,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
                 s.styles.push(cell.style);
                 i = cell.end;
             } else {
-                i = parse_cell(bytes, i, row, limits.is_stream, &mut s)?;
+                i = parse_cell(bytes, i, row, cells_in_row > 0, limits.is_stream, &mut s)?;
             }
             cells_in_row += 1;
             if limits.max_cols > 0 && cells_in_row > limits.max_cols {
@@ -503,10 +512,22 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
 }
 
 /// Parses the <c> that starts at `start`. Gives where it ends
-fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut Sheet) -> Result<usize> {
+fn parse_cell(
+    bytes: &[u8],
+    start: usize,
+    row: u32,
+    has_left: bool,
+    is_stream: bool,
+    s: &mut Sheet,
+) -> Result<usize> {
     let close = tag_end(bytes, start)?;
     let tag = &bytes[start + 2..close];
-    let (mut col, mut style, mut t, mut has_metadata) = (0u32, 0, T::Number, false);
+    // a cell without an address comes after the last one
+    let next = match s.cols.last() {
+        Some(col) if has_left => col + 1,
+        _ => 1,
+    };
+    let (mut col, mut style, mut t, mut has_metadata) = (next, 0, T::Number, false);
     attributes(tag, |name, value| {
         match name {
             b"r" => {
@@ -529,6 +550,7 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut She
                     b"str" => T::Str,
                     b"e" => T::Error,
                     b"inlineStr" => T::Inline,
+                    b"d" => T::Date,
                     _ => T::Number,
                 }
             }
@@ -669,7 +691,7 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut She
                     kind = if t == T::Str { RESULT } else { ERROR };
                     Some(s.strings.push(&decode(text)?) as f64)
                 }
-                T::Inline => None,
+                T::Inline | T::Date => None,
                 _ => {
                     kind = NUMBER;
                     to_number(text)
@@ -757,13 +779,54 @@ fn pieces() -> usize {
     }
 }
 
+/// Where the first <name> starts. Not another element with a longer name
+fn find_tag(bytes: &[u8], tag: &[u8]) -> Option<usize> {
+    memmem::find_iter(bytes, tag).find(|at| bytes.get(at + tag.len()).is_some_and(|b| ends_name(*b)))
+}
+
+/// `x:` if the first <name> is <x:name>. `tag` is `:name`
+pub fn prefix_of<'a>(bytes: &'a [u8], tag: &[u8]) -> Option<&'a [u8]> {
+    memmem::find_iter(bytes, tag).find_map(|at| {
+        // stops at `:` too, so no byte is seen two times
+        let is_name = |b: &u8| *b > b' ' && !b"<>/:=\"'".contains(b);
+        let length = bytes[..at].iter().rev().take_while(|b| is_name(b)).count();
+        let from = at - length;
+        let is_tag = length > 0
+            && bytes[..from].ends_with(b"<")
+            && bytes.get(at + tag.len()).is_some_and(|b| ends_name(*b));
+        is_tag.then(|| &bytes[from..=at])
+    })
+}
+
+/// Some programs write <x:row>: gives the same XML with <row>, if there is no <name> without a prefix
+fn without_prefix<'a>(bytes: &'a [u8], name: &str) -> Result<Cow<'a, [u8]>> {
+    if find_tag(bytes, format!("<{name}").as_bytes()).is_some() {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let Some(prefix) = prefix_of(bytes, format!(":{name}").as_bytes()) else {
+        return Ok(Cow::Borrowed(bytes));
+    };
+    if memmem::find(bytes, b"<!").is_some() {
+        return refuse("a comment in a file with prefixes");
+    }
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut from = 0;
+    for at in memmem::find_iter(bytes, prefix) {
+        if bytes[..at].ends_with(b"<") || bytes[..at].ends_with(b"</") {
+            plain.extend_from_slice(&bytes[from..at]);
+            from = at + prefix.len();
+        }
+    }
+    plain.extend_from_slice(&bytes[from..]);
+    Ok(Cow::Owned(plain))
+}
+
 fn read_sheet(bytes: &[u8], limits: Limits) -> Result<SheetFile> {
     if !bytes.starts_with(b"<") && !bytes.starts_with(b"\xef\xbb\xbf<") {
         return refuse("not utf8");
     }
-    let open =
-        memmem::find_iter(bytes, b"<sheetData").find(|at| bytes.get(at + 10).is_some_and(|b| ends_name(*b)));
-    let Some(open) = open else {
+    let bytes = &*without_prefix(bytes, "sheetData")?;
+    let Some(open) = find_tag(bytes, b"<sheetData") else {
         return Ok(SheetFile {
             head: lossy(bytes),
             tail: String::new(),
@@ -794,11 +857,19 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
     } else {
         pieces()
     };
-    let mut parts = split(body, b"<row", count)
+    let parts = split(body, b"<row", count)
         .into_par_iter()
-        .map(|piece| parse_rows(piece, limits))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter();
+        .enumerate()
+        .map(|(i, piece)| parse_rows(piece, limits, (i == 0).then_some(limits.after)))
+        .collect::<Result<Vec<_>>>();
+    let mut parts = match parts {
+        // it needs the number of the row before, that is in another piece
+        Err(Fail::Refused(why)) if why == NO_NUMBER && count > 1 => {
+            vec![parse_rows(body, limits, Some(limits.after))?]
+        }
+        parts => parts?,
+    }
+    .into_iter();
     let mut all = parts.next().expect("split gives one piece or more");
     for part in parts {
         let cells = all.cols.len() as u32;
@@ -992,7 +1063,7 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
             let content = if is_sheet(&entry.name) {
                 Content::Sheet(Box::new(read_sheet(&data, limits)?))
             } else if entry.name == "xl/sharedStrings.xml" {
-                Content::Strings(read_strings(&data)?)
+                Content::Strings(read_strings(&without_prefix(&data, "si")?)?)
             } else {
                 Content::Bytes(if is_used(&entry.name) { data } else { Vec::new() })
             };

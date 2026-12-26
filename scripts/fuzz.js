@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
 const Original = require('exceljs-original');
+require('../spec/oxcel/corrected');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const engines = require('../lib/engine');
 const {known: withoutKnown} = require('../spec/oxcel/known-changes');
