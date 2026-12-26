@@ -2,6 +2,8 @@
   "private": true,
   "description": "What oxcel is compared with",
   "dependencies": {
-    "exceljs": "4.4.0"
+    "documonster": "0.36.0",
+    "exceljs": "4.4.0",
+    "hucre": "1.4.0"
   }
 }

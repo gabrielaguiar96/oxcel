@@ -1,0 +1,44 @@
+# The numbers of the README. Three machines do the same work, and each compares all the libraries by
+# itself. The one with the middle gain in the formatted export is published.
+name: Benchmark
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  # of grunt-contrib-jasmine. Nothing here needs a browser
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
+  BENCH_PREFIX: taskset -c 1
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: npm install --no-audit --no-fund
+      - run: npm run build:native
+      - run: npm install --prefix bench --ignore-scripts --no-audit --no-fund
+      - run: node bench/check.js
+        env:
+          NODE_ENV: production
+      - run: lscpu | head -20 && free -m
+      - run: node bench/run.js 5 3 node exceljs,oxcel,hucre,documonster > node.json
+      - run: node bench/run.js 5 3 bun exceljs,oxcel > bun.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.machine }}
+          path: |
+            node.json
+            bun.json
+          retention-days: 90

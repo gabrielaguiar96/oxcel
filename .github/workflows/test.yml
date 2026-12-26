@@ -1,0 +1,39 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # of grunt-contrib-jasmine. Nothing here needs a browser
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runtime: node, engines: 'rust,js'}
+          - {runtime: bun, engines: 'auto,rust'}
+    name: ${{ matrix.runtime }} (${{ matrix.engines }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - run: npm install --no-audit --no-fund
+      - run: npm run build:native
+      - run: node scripts/test.js ${{ matrix.engines }} ${{ matrix.runtime }}

@@ -1,11 +1,25 @@
-// Draws docs/benchmark-light.svg and docs/benchmark-dark.svg, and writes the table of the README:
-//   node bench/chart.js results.json
+// Draws docs/benchmark-light.svg and docs/benchmark-dark.svg, and writes the tables of the README:
+//   node bench/chart.js
+// from bench/results: a folder for each machine, with the results of Node and of Bun
 const fs = require('fs');
 const path = require('path');
 
-const {results} = JSON.parse(fs.readFileSync(process.argv[2]));
+const folder = path.join(__dirname, 'results');
+const machines = fs
+  .readdirSync(folder)
+  .filter(name => !name.includes('.'))
+  .map(name => ['node', 'bun'].map(runtime => JSON.parse(fs.readFileSync(path.join(folder, name, `${runtime}.json`)))));
+// the machine in the middle, by the gain in the formatted export with Node
+const gain = ([{results: rows}]) => {
+  const {exceljs, oxcel} = rows.find(row => row.case === 'export');
+  return exceljs.warm / oxcel.warm;
+};
+machines.sort((x, y) => gain(x) - gain(y));
+machines.forEach(machine => console.log(machine[0].system, gain(machine).toFixed(1)));
+const [onNode, onBun] = machines[machines.length >> 1];
+const results = [...onNode.results, ...onBun.results];
 const NAMES = {generate: 'Write plain values', export: 'Write a formatted export', read: 'Read every cell'};
-const RUNTIMES = {node: 'Node', node24: 'Node', bun: 'Bun'};
+const RUNTIMES = {node: 'Node', bun: 'Bun'};
 const nameOf = ({runtime, version}) => `${RUNTIMES[runtime]} ${version.replace(/^v/, '').split('.').slice(0, runtime === 'bun' ? 2 : 1).join('.')}`;
 
 const THEMES = {
@@ -82,6 +96,26 @@ const table = [
     row => `| ${NAMES[row.case]} | ${nameOf(row)} | ${times(row, 'warm')} | ${times(row, 'first')} | ${row.exceljs.peak} → ${row.oxcel.peak} MB |`
   ),
 ].join('\n');
+const LIBS = {
+  exceljs: '[ExcelJS](https://github.com/exceljs/exceljs)',
+  hucre: '[hucre](https://github.com/productdevbook/hucre)',
+  documonster: '[documonster](https://github.com/documonster/documonster)',
+  oxcel: 'oxcel',
+};
+const {versions} = onNode;
+const others = [
+  `| | ${onNode.results.map(row => `${NAMES[row.case]} | Peak memory`).join(' | ')} |`,
+  `| ---${' | ---'.repeat(onNode.results.length * 2)} |`,
+  ...Object.keys(LIBS).map(
+    lib => `| ${LIBS[lib]} ${versions[lib]} | ${onNode.results.map(row => `${seconds(row[lib].warm)} | ${row[lib].peak} MB`).join(' | ')} |`
+  ),
+].join('\n');
+
 const readme = path.join(__dirname, '../README.md');
-const text = fs.readFileSync(readme, 'utf8');
-fs.writeFileSync(readme, text.replace(/(<!-- table -->\n)[^]*(<!-- \/table -->)/, (_, a, b) => `${a}${table}\n${b}`));
+let text = fs.readFileSync(readme, 'utf8');
+Object.entries({table, others}).forEach(([name, content]) => {
+  const place = new RegExp(`(<!-- ${name} -->\\n)[^]*(<!-- /${name} -->)`);
+  if (!place.test(text)) throw new Error(`the README has no place for ${name}`);
+  text = text.replace(place, (_, start, end) => `${start}${content}\n${end}`);
+});
+fs.writeFileSync(readme, text);

@@ -8,7 +8,7 @@ Reverse engineered from Excel spreadsheet files as a project.
 
 # Translations
 
-* [中文文档](README_zh.md)
+* [中文文档](exceljs_zh.md)
 
 # Installation
 
