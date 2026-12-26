@@ -24,9 +24,9 @@ const TRY = `
 const assert = require('assert');
 const fs = require('fs');
 (async () => {
-  const {engine} = require('NAME/lib/engine');
-  assert.strictEqual(engine.name, 'ENGINE');
   const ExcelJS = require('NAME');
+  const {engine} = ExcelJS;
+  assert.strictEqual(engine.name, 'ENGINE', engine.reason);
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet('Olá');
   for (let i = 1; i <= 5000; i++) sheet.addRow([i, i / 100, 'é 😀 ' + i, new Date(Date.UTC(2026, 0, i % 28 + 1))]);

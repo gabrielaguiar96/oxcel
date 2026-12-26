@@ -31,7 +31,7 @@ sheet.addRow({client: 'Ana', total: 10.5}).getCell('total').numFmt = '#,##0.00';
 await workbook.xlsx.writeFile('sales.xlsx');
 ```
 
-It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and musl), macOS (ARM and Intel) and Windows (x64). On any other system, a faster JavaScript engine takes their place. In the browser you get the original ExcelJS code, so nothing is faster there.
+It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and musl), macOS (ARM and Intel) and Windows (x64). On any other system, a faster JavaScript engine takes their place, and [`ExcelJS.engine`](#options) tells you so. In the browser you get the original ExcelJS code, so nothing is faster there.
 
 ## How much faster
 
@@ -270,7 +270,9 @@ It goes next to the executable file of `bun build --compile` too. `OXCEL_CHILD` 
 
 ## Options
 
-All are environment variables, and all are optional.
+`ExcelJS.engine` says which engine your server has: `{name: 'rust'}`, or `js` or `legacy` with a `reason`, like `{name: 'js', reason: 'The package oxcel-linux-x64-musl, with the Rust engine for this system, is not there'}`. oxcel writes nothing to the console, so look at it once when your server starts. That often happens when `node_modules` comes from another system, or was installed without the optional packages. A single file that the engine does not know still goes to the original ExcelJS code, and `ExcelJS.engine` stays the same.
+
+All options are environment variables, and all are optional.
 
 | Name | What it does | Default |
 | --- | --- | --- |

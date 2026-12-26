@@ -2156,6 +2156,9 @@ export function listSheets(
 	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
 ): Promise<{sheets: SheetInfo[]; hasMacros: boolean}>;
 
+/** The engine of this process. `reason` says why it is not the one of Rust. It does not change */
+export const engine: {readonly name: 'rust' | 'js' | 'legacy'; readonly reason?: string};
+
 /** The error of `readRows` and `listSheets`. A file that is not there has the code of the system, like ENOENT */
 export class IsolatedReadError extends Error {
 	code:

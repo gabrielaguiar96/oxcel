@@ -23,6 +23,7 @@ import {
   stream,
   listSheets,
   readRows,
+  engine,
 } from '../../index';
 import * as Index from '../../index';
 
@@ -227,3 +228,5 @@ export async function strangers(file: Uint8Array): Promise<PlainValue[]> {
   }
   return found;
 }
+
+export const isSlower = (): string | undefined => (engine.name === 'rust' ? undefined : engine.reason);
