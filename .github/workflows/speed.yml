@@ -1,0 +1,55 @@
+# Is a pull request slower than main? Both do the same work on the same machine, by turns.
+# Before a release, run it by hand against the last one: many small losses do not show in any of the
+# pull requests.
+name: Speed
+on:
+  pull_request:
+    paths: ['lib/**', 'native/**', 'bench/**', 'excel.js', 'package.json', '.github/workflows/speed.yml']
+  workflow_dispatch:
+    inputs:
+      base:
+        description: What to compare with, as the tag of the last release
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # of grunt-contrib-jasmine. Nothing here needs a browser
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
+  BENCH_PREFIX: taskset -c 1
+
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [node, bun]
+    name: speed (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - run: npm install --no-audit --no-fund
+      # in a pull request, HEAD is the merge with main, and main is its first parent
+      - run: node bench/speed.js "$BASE" HEAD ${{ matrix.runtime }} speed.json
+        env:
+          BASE: ${{ inputs.base || 'HEAD^1' }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speed-${{ matrix.runtime }}
+          path: speed.json
+          retention-days: 30
