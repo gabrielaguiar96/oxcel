@@ -41,7 +41,7 @@ fn distance_code(distance: u32) -> (u32, u32) {
 }
 
 pub struct Deflate {
-    /// a literal, or distance << 16 | length
+    /// a literal, or 1 << 31 | code of the distance << 24 | (distance - 1) << 9 | length
     tokens: Vec<u32>,
     literals: [u32; LITERALS],
     distances: [u32; DISTANCES],
@@ -158,8 +158,11 @@ impl Deflate {
     #[inline(always)]
     pub fn matched(&mut self, length: usize, distance: usize) {
         self.literals[257 + LENGTH_CODE[(length - 3) & 255] as usize] += 1;
-        self.distances[distance_code(distance as u32).0 as usize % DISTANCES] += 1;
-        self.tokens.push((distance as u32) << 9 | length as u32 | 1 << 31);
+        let distance = distance as u32;
+        let (code, _) = distance_code(distance);
+        self.distances[code as usize % DISTANCES] += 1;
+        self.tokens
+            .push(1 << 31 | code << 24 | (distance - 1) << 9 | length as u32);
     }
 
     /// Call it now and then: it ends the block when it is long enough
@@ -256,37 +259,48 @@ impl Deflate {
             let more = (i + 3) as u32 - LENGTH_BASE[code] as u32;
             (literal_codes[257 + code] | more << bits) << 8 | (bits + LENGTH_BITS[code] as u32)
         });
+        // the same for each code of a distance, and how many extra bits come after it
+        let distance: [(u32, u32); 32] = std::array::from_fn(|code| {
+            let bits = *distance_lengths.get(code).unwrap_or(&0) as u32;
+            let code_bits = *distance_codes.get(code).unwrap_or(&0);
+            (code_bits << 8 | bits, (code as u32 / 2).saturating_sub(1))
+        });
         let tokens = std::mem::take(&mut self.tokens);
-        self.out.reserve(tokens.len() * 6 + 64);
         let (mut bits, mut count) = (self.bits, self.count);
+        let mut at = self.out.len();
+        // 48 bits for a token at most, and room for the last 8 bytes
+        self.out.resize(at + tokens.len() * 6 + 16, 0);
+        let out = &mut self.out[..];
+        // puts the whole bytes of `bits` in the output, and leaves less than 8 bits
+        let mut flush = |bits: &mut u64, count: &mut u32| {
+            out[at..at + 8].copy_from_slice(&bits.to_le_bytes());
+            at += (*count >> 3) as usize;
+            *bits >>= *count & !7;
+            *count &= 7;
+        };
+        flush(&mut bits, &mut count);
         for token in &tokens {
             if token >> 31 == 0 {
                 let entry = literal[*token as usize & 255];
                 bits |= ((entry >> 8) as u64) << count;
                 count += entry & 255;
-            } else {
-                let entry = length[((token & 511) as usize - 3) & 255];
-                bits |= ((entry >> 8) as u64) << count;
-                count += entry & 255;
-                let distance = token << 1 >> 10;
-                let (code, more) = distance_code(distance);
-                let n = distance_lengths[code as usize % DISTANCES] as u32;
-                let value =
-                    distance_codes[code as usize % DISTANCES] | ((distance - 1) & ((1 << more) - 1)) << n;
-                if count >= 32 {
-                    self.out.extend_from_slice(&(bits as u32).to_le_bytes());
-                    bits >>= 32;
-                    count -= 32;
+                // a match takes 48 bits
+                if count >= 16 {
+                    flush(&mut bits, &mut count);
                 }
-                bits |= (value as u64) << count;
-                count += n + more;
+                continue;
             }
-            if count >= 32 {
-                self.out.extend_from_slice(&(bits as u32).to_le_bytes());
-                bits >>= 32;
-                count -= 32;
-            }
+            let entry = length[((token & 511) as usize).wrapping_sub(3) & 255];
+            bits |= ((entry >> 8) as u64) << count;
+            count += entry & 255;
+            let (entry, more) = distance[(token >> 24) as usize & 31];
+            bits |= ((entry >> 8) as u64) << count;
+            count += entry & 255;
+            bits |= ((token >> 9 & ((1 << more) - 1)) as u64) << count;
+            count += more;
+            flush(&mut bits, &mut count);
         }
+        self.out.truncate(at);
         self.bits = bits;
         self.count = count;
         self.put(literal_codes[256], literal_lengths[256] as u32);
