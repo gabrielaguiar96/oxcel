@@ -155,14 +155,21 @@ describe('streaming reader, corrections', () => {
     expect(rows.map(row => row.hidden)).to.deep.equal([true, false]);
   });
 
-  it('a column with an impossible number', async () => {
+  it('columns with impossible numbers', async () => {
     const buffer = await book(wb => {
       const ws = wb.addWorksheet('a');
       ws.columns = [{width: 10}];
       ws.addRow([1]);
     });
-    const {columns} = (await read(inputs['a stream'](await change(buffer, {[SHEET]: xml => xml.replace(/max="1"/, 'max="4000000000"')}))))[0];
-    expect(columns.length).to.equal(16384);
+    for (const [min, max, count] of [[1, 4000000000, 16384], [16384, 16385, 16384], [30000000, 30000000, 0], [30000000, 4000000000, 0], [5, 2, 4]]) {
+      const cols = `<cols><col min="1" max="1" width="7"/><col min="${min}" max="${max}" width="9"/></cols>`;
+      const file = await change(buffer, {[SHEET]: xml => xml.replace(/<cols>.*<\/cols>/, cols)});
+      const [{columns}] = await read(inputs['a stream'](file));
+      expect(columns.length, `${min}-${max}`).to.equal(count || 1);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(file);
+      expect(wb.getWorksheet('a').columns.length, `${min}-${max}`).to.equal(count || 1);
+    }
   });
 
   it('the order of the files does not matter', async () => {
