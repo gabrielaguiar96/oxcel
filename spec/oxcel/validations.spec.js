@@ -230,6 +230,27 @@ describe('data validations', () => {
     });
   });
 
+  it('take no time for a text made to be slow', async () => {
+    const LENGTH = 100000;
+    const {workbook, sheet} = book();
+    const start = Date.now();
+    ['[', '"', "'", '[a', '$', 'A1', 'A:', '1', 'a ', ' '].forEach((text, i) => {
+      const long = text.repeat(LENGTH / text.length);
+      // the rule of the second cell is the first one moved, or not
+      ['', '!', 'x'].forEach((end, j) => {
+        const cells = [1, 2].map(row => sheet.getCell(row, i * 3 + j + 1));
+        cells.forEach(cell => (cell.dataValidation = {type: ['whole', 'date', 'time'][j], operator: 'equal', formulae: [long + end]}));
+      });
+    });
+    const buffer = await workbook.xlsx.writeBuffer();
+    await load(await file(rule('A1:B9', `<formula1>${'1'.repeat(LENGTH)}x</formula1>`, 'whole')));
+    await load(await file(rule('A1:B9', `<formula1>${'['.repeat(LENGTH)}</formula1>`, 'whole')));
+    const again = await load(buffer);
+    again.worksheets[0].dataValidations.remove('A1');
+    await again.xlsx.writeBuffer();
+    expect(Date.now() - start).to.be.below(3000);
+  });
+
   // Excel writes a rule here when it looks at another sheet
   describe('of the extensions of Excel', () => {
     const extension = (sqref, formula, type = 'list') =>
