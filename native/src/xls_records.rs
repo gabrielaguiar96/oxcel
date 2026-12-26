@@ -160,6 +160,20 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
+    /// The next bytes, also from the records where this one goes on
+    pub fn bytes(&mut self, count: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        while out.len() < count {
+            if self.is_end() {
+                return None;
+            }
+            let (here, rest) = self.now.split_at((count - out.len()).min(self.now.len()));
+            out.extend_from_slice(here);
+            self.now = rest;
+        }
+        Some(out)
+    }
+
     /// `units` UTF-16 units, with one or two bytes for each. Where the text goes on in another
     /// record, there is a byte that says it again. Two halves of a character may be in two records
     pub fn wide(&mut self, mut units: usize, mut is_wide: bool, out: &mut String) -> Option<()> {

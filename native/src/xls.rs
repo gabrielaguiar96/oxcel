@@ -183,6 +183,7 @@ struct Globals<'a> {
     names: Vec<Name<'a>>,
     strings: Texts,
     runs: Vec<u32>,
+    phonetics: String,
     not_read: NotRead,
     styles: u32,
     drawings: Vec<u8>,
@@ -421,6 +422,7 @@ fn globals<'a>(
         names: Vec::new(),
         strings: Texts::default(),
         runs: Vec::new(),
+        phonetics: String::new(),
         not_read: NotRead::default(),
         styles: 0,
         drawings: Vec::new(),
@@ -620,6 +622,7 @@ fn globals<'a>(
     g.not_read.add("externalLinks", external);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
     style_names(&names, &mut g.meta);
+    let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
     Ok(g)
 }
 
@@ -783,10 +786,52 @@ fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
                 g.runs.push(u32::from(need(reader.u16(), what)?));
             }
         }
-        // how to say it, for Japanese
-        need(reader.skip(extra as usize), what)?;
+        if extra > 0 {
+            let bytes = need(reader.bytes(extra as usize), what)?;
+            budget.spend(bytes.len() * 3)?;
+            if !phonetics(index as u32, &bytes, &mut g.phonetics) {
+                g.not_read.add("phonetics", 1);
+            }
+        }
     }
     Ok(())
+}
+
+/// How to say a text, for Japanese: `[text,font,flags,"all of it",[first,from,count]...]`. Each part
+/// of it starts at `first`, and is over the characters `from` and those after it. False if it is
+/// damaged
+fn phonetics(index: u32, bytes: &[u8], out: &mut String) -> bool {
+    let data = Record::of(bytes);
+    // no room for a letter. Some files have a few bytes less than they should
+    if bytes.len() < 16 {
+        return true;
+    }
+    let (Some(font), Some(flags), Some(runs), Some(count)) = (data.u16(4), data.u16(6), data.u16(8), data.u16(12)) else {
+        return false;
+    };
+    // Excel writes that there is nothing to say, and then what comes after it may be anything
+    if data.u16(10) == Some(0) || count == 0 {
+        return true;
+    }
+    let size = usize::from(count) * 2;
+    let Some(text) = bytes.get(14..14 + size) else {
+        return false;
+    };
+    let units: Vec<u16> = text.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let mut parts = String::new();
+    for i in 0..usize::from(runs) {
+        let at = 14 + size + i * 6;
+        let (Some(first), Some(from), Some(over)) = (data.u16(at), data.u16(at + 2), data.u16(at + 4)) else {
+            return false;
+        };
+        let _ = write!(parts, ",[{first},{from},{over}]");
+    }
+    separate(out);
+    let _ = write!(out, "[{index},{font},{flags},");
+    quote(&String::from_utf16_lossy(&units), out);
+    out.push_str(&parts);
+    out.push(']');
+    true
 }
 
 fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
@@ -1406,6 +1451,12 @@ fn sheet<'a>(
             }
             0x087b => rules.more(&r, budget)?,
             0x00b0 => not_read.add("pivotTables", 1),
+            // how the sheet shows how to say its texts, and the cells that do it
+            0x00ef => {
+                let count = usize::from(r.u16(4).unwrap_or(0));
+                let numbers = (0..count * 4).map_while(|i| r.u16(6 + i * 2));
+                list(&mut meta, "phonetic", words(&r, 2).chain(numbers));
+            }
             0x0801 => not_read.add("webOptions", 1),
             0x0872 | 0x0878 => not_read.add("tables", 1),
             0x00ae => list(&mut meta, "scenario", words(&r, 3).skip(1)),

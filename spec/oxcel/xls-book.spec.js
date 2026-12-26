@@ -147,4 +147,82 @@ const CELL = X.number(0, 0, 1);
       expect(list(xml, 'cellStyleXfs', 'xf')).to.have.length(1);
     });
   });
+
+  describe('how to say its texts in Japanese', () => {
+    const wide = text => Buffer.from(text, 'utf16le');
+    const phonetic = (text, runs, {font = 1, flags = 5, count = text.length} = {}) => {
+      const data = cat(u16(font, flags, runs.length, count, count), wide(text), ...runs.map(run => u16(...run)));
+      return cat(u16(1, data.length), data);
+    };
+    const string = (text, extra, runs = []) =>
+      cat(
+        u16(text.length),
+        u8(1 | (extra ? 4 : 0) | (runs.length ? 8 : 0)),
+        runs.length ? u16(runs.length) : u16(),
+        extra ? u32(extra.length) : u16(),
+        wide(text),
+        ...runs.map(run => u16(...run)),
+        extra || u16()
+      );
+    const table = (...strings) => record(0xfc, u32(strings.length, strings.length), ...strings);
+    const FONTS = [X.font('Arial'), X.font('Meiryo', {height: 120}), X.xf()];
+    const save = async (strings, more = []) => {
+      const records = [0, 1, 2, 3].map(row => X.shared(row, 0, row)).concat(more);
+      const workbook = await load(X.file(records, {globals: [...FONTS, ...strings]}));
+      const parts = await partsOf(workbook);
+      const items = parts['xl/sharedStrings.xml'].match(/<si>[^]*?<\/si>/g).map(xml => xml.slice(4, -5));
+      return {workbook, parts, items, sheet: parts['xl/worksheets/sheet1.xml']};
+    };
+    const TOKYO = string('東京都', phonetic('トウキョウト', [[0, 0, 2], [5, 2, 1]]));
+
+    it('is in the texts, with its font', async () => {
+      const {workbook, parts, items} = await save([
+        table(
+          TOKYO,
+          string('a<b', phonetic(' x & y', []), [[1, 0]]),
+          // as Excel writes that there is nothing
+          string('c', cat(u16(1, 12, 0, 0x37, 0, 0, 0, 0xff))),
+          TOKYO
+        ),
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
+      expect(workbook.worksheets[0].getCell('A1').value).to.equal('東京都');
+      const [, id] = /<phoneticPr fontId="(\d+)" type="fullwidthKatakana" alignment="left"\/>/.exec(items[0]);
+      expect(items[0]).to.include('<t>東京都</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><rPh sb="2" eb="3"><t>ト</t></rPh><phoneticPr ');
+      expect(parts['xl/styles.xml'].match(/<font>[^]*?<\/font>/g)[id]).to.include('Meiryo');
+      expect(items[1]).to.include('<rPh sb="0" eb="3"><t xml:space="preserve"> x &amp; y</t></rPh>');
+      expect(items.join('').match(/<phoneticPr/g)).to.have.length(2);
+      // and again, from the .xlsx
+      const again = await partsOf(await load(await workbook.xlsx.writeBuffer()));
+      expect(again['xl/sharedStrings.xml']).to.equal(parts['xl/sharedStrings.xml']);
+    });
+
+    it('is shown by the cells that did it, also in another row', async () => {
+      const info = (...words) => record(0xef, u16(...words));
+      const shown = info(1, 0x3a, 2, 0, 0, 0, 0, 2, 9, 0, 255);
+      const {workbook, sheet} = await save([table(TOKYO, string('b'), string('c'), string('d'))], [shown]);
+      expect(workbook.warnings).to.deep.equal([]);
+      expect(sheet).to.match(/<phoneticPr fontId="[1-9]\d*" type="Hiragana" alignment="center"\/>/);
+      const cellsOf = xml => (xml.match(/<c r="[A-Z]+\d+"[^>]* ph="1"/g) || []).map(text => /r="(\w+)"/.exec(text)[1]);
+      expect(cellsOf(sheet)).to.deep.equal(['A1', 'A3', 'A4']);
+      workbook.worksheets[0].spliceRows(2, 0, ['new']);
+      expect(cellsOf((await partsOf(workbook))['xl/worksheets/sheet1.xml'])).to.deep.equal(['A1', 'A4', 'A5']);
+      // what Excel writes in every sheet
+      const usual = await save([table(TOKYO, string('b'), string('c'), string('d'))], [info(0, 0x37, 0)]);
+      expect(usual.sheet).not.to.include('phonetic');
+    });
+
+    it('goes on in another record, and a damaged one has a warning', async () => {
+      const others = [string('b', phonetic('ab', [[0, 0, 5]])), string('c', phonetic('ab', [[2, 0, 1], [1, 1, 1]])), string('d', u16(1, 90, 0, 0, 1, 9, 9, 9))];
+      const all = cat(u32(4, 4), TOKYO, ...others);
+      const whole = await save([record(0xfc, all)]);
+      expect(warningsOf(whole.workbook)).to.deep.equal([['phonetics', 3]]);
+      expect(whole.items.map(xml => xml.includes('rPh'))).to.deep.equal([true, false, false, false]);
+      // after the text itself, at any place
+      for (let at = 8 + 7 + 6; at < 8 + TOKYO.length; at++) {
+        const {items} = await save([record(0xfc, all.subarray(0, at)), record(0x3c, all.subarray(at))]);
+        expect(items).to.deep.equal(whole.items);
+      }
+    });
+  });
 });
