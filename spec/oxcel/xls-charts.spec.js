@@ -191,6 +191,8 @@ const summaryOf = ({sheet, place, xml}) => {
       const formulas = ({xml}) => all(parse(xml), 'f').map(({text}) => text);
       const down = text => text.replace(/\$(\d+)/g, (_all, row) => `$${Number(row) + 1}`);
       own_.getWorksheet('Data').insertRow(1, ['x']);
+      // the sheet has only charts, and nothing moves if no cell is pushed
+      own_.getWorksheet('Kinds').getCell('A1').value = 'title';
       own_.getWorksheet('Kinds').insertRow(1, ['x']);
       const copy = own_.addWorksheet('Copy');
       copy.model = {...own_.getWorksheet('Kinds').model, name: 'Copy', id: copy.id};
