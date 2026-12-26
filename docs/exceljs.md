@@ -1045,7 +1045,9 @@ A format or a validation has one formula for all its cells. If it looks at anoth
  for `A2:A99`, and rows come or go in one of the two sheets, one formula cannot be right for all of them. Then it becomes
  some formats or validations, each for a part of the cells. If it would need more than 500, the last ones are not right
  for all their cells, and `workbook.warnings` has an item with the feature `formulas`. If it looks at its own sheet, as
- `A2<>A1`, it stays one, so near the new row a cell can look at another one than before.
+ `A2<>A1`, it stays one, as in LibreOffice, so near the new row a cell can look at another one than before. That is only so
+ for a rule about another row than its own: in a comparison with a formula for each cell, 283 of 619 cases had such a cell,
+ and none of 117 for a rule about its own row.
 
 If only empty cells move, all that is around the cells stays where it is, as in ExcelJS: page breaks, validations,
  formats, the filter, what is printed, tables, pictures and charts. That is so if nothing comes in the place of what you remove, and
