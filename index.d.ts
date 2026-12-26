@@ -356,6 +356,12 @@ export interface DataValidation {
 	 * As in the file: true hides the arrow of a list
 	 */
 	showDropDown?: boolean;
+	/**
+	 * The items of a list of a file where one of them has a comma: `1,"2,3"`. Excel 2010 and later use
+	 * this in place of the formula, that has the same without the quotes: `"1,2,3"`. With other values
+	 * in the formula it has no meaning
+	 */
+	listItems?: string;
 	imeMode?: 'noControl' | 'off' | 'on' | 'disabled' | 'hiragana' | 'fullKatakana' | 'halfKatakana' | 'fullAlpha' | 'halfAlpha' | 'fullHangul' | 'halfHangul';
 }
 
@@ -2600,6 +2606,13 @@ export namespace stream {
 			useSharedStrings: boolean;
 
 			/**
+			 * Whether a `\r` in a text is still there after the file is read. If not, XML makes `\n` of `\r` and
+			 * of `\r\n`, as in ExcelJS. It needs `useSharedStrings`. The default is `false`, and for the
+			 * `workbook.xlsx` of a file that has such texts it is `true`
+			 */
+			carriageReturns?: boolean;
+
+			/**
 			 * Specifies whether to add style information to the workbook.
 			 * Styles can add some performance overhead. Default is false
 			 */
@@ -2694,6 +2707,13 @@ export namespace stream {
 			 * @default 'ignore'
 			 */
 			entries?: 'emit' | 'ignore';
+			/**
+			 * A text with more than one font that is in the cell itself, and not in the shared strings, is a
+			 * plain text for a stream, as in ExcelJS. With `true` it is `{richText}`, as it is for
+			 * `workbook.xlsx.load` and for the shared strings
+			 * @default false
+			 */
+			inlineRichText?: boolean;
 		}
 
 		class WorkbookReader extends Workbook {

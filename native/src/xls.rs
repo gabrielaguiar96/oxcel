@@ -1120,8 +1120,6 @@ fn sheet<'a>(
             0x0207 => {
                 if let Some(at) = waits.take() {
                     let text = g.context.string(&mut r.reader(0), false)?;
-                    // the reader of the rows decodes this once more
-                    let text = if text.contains('&') { text.replace('&', "&amp;") } else { text };
                     cells.values[at] = budget.push(&mut strings, &text)?;
                     cells.types[at] = RESULT | FORMULA;
                 }
