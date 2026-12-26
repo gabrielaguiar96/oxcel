@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "What oxcel is compared with",
+  "dependencies": {
+    "exceljs": "4.4.0"
+  }
+}

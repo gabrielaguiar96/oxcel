@@ -1,0 +1,159 @@
+{
+  "date": "2026-12-26",
+  "system": "linux x64, AMD Ryzen 5 5600 6-Core Processor",
+  "prefix": "nice taskset -c 3",
+  "rounds": 5,
+  "laps": 3,
+  "results": [
+    {
+      "runtime": "node24",
+      "version": "v24.24.0",
+      "case": "generate",
+      "exceljs": {
+        "first": 4088,
+        "warm": 3479,
+        "peak": 1346,
+        "bytes": 1975089,
+        "range": [
+          2963,
+          4434
+        ]
+      },
+      "oxcel": {
+        "first": 286,
+        "warm": 192,
+        "peak": 238,
+        "bytes": 2083483,
+        "range": [
+          140,
+          239
+        ]
+      }
+    },
+    {
+      "runtime": "node24",
+      "version": "v24.24.0",
+      "case": "export",
+      "exceljs": {
+        "first": 3788,
+        "warm": 3471,
+        "peak": 1367,
+        "bytes": 1961441,
+        "range": [
+          2468,
+          4686
+        ]
+      },
+      "oxcel": {
+        "first": 387,
+        "warm": 239,
+        "peak": 312,
+        "bytes": 2046205,
+        "range": [
+          149,
+          336
+        ]
+      }
+    },
+    {
+      "runtime": "node24",
+      "version": "v24.24.0",
+      "case": "read",
+      "exceljs": {
+        "first": 2565,
+        "warm": 2319,
+        "peak": 580,
+        "bytes": 0,
+        "range": [
+          1185,
+          2472
+        ]
+      },
+      "oxcel": {
+        "first": 311,
+        "warm": 230,
+        "peak": 306,
+        "bytes": 0,
+        "range": [
+          152,
+          268
+        ]
+      }
+    },
+    {
+      "runtime": "bun",
+      "version": "1.5.0",
+      "case": "generate",
+      "exceljs": {
+        "first": 2920,
+        "warm": 2513,
+        "peak": 1036,
+        "bytes": 1975089,
+        "range": [
+          1591,
+          2988
+        ]
+      },
+      "oxcel": {
+        "first": 319,
+        "warm": 127,
+        "peak": 169,
+        "bytes": 2083483,
+        "range": [
+          82,
+          154
+        ]
+      }
+    },
+    {
+      "runtime": "bun",
+      "version": "1.5.0",
+      "case": "export",
+      "exceljs": {
+        "first": 3459,
+        "warm": 2921,
+        "peak": 1115,
+        "bytes": 1961442,
+        "range": [
+          2167,
+          3563
+        ]
+      },
+      "oxcel": {
+        "first": 410,
+        "warm": 208,
+        "peak": 196,
+        "bytes": 2046205,
+        "range": [
+          179,
+          244
+        ]
+      }
+    },
+    {
+      "runtime": "bun",
+      "version": "1.5.0",
+      "case": "read",
+      "exceljs": {
+        "first": 2247,
+        "warm": 1644,
+        "peak": 682,
+        "bytes": 0,
+        "range": [
+          1442,
+          1833
+        ]
+      },
+      "oxcel": {
+        "first": 220,
+        "warm": 109,
+        "peak": 220,
+        "bytes": 0,
+        "range": [
+          100,
+          130
+        ]
+      }
+    }
+  ]
+}

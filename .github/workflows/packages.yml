@@ -1,0 +1,135 @@
+# Builds the packages for npm and tries them on each system. It publishes nothing: the packages are
+# an artifact of the run. It runs only when somebody asks for it, or for a tag.
+name: Packages
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh native/build-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux
+          path: native/*.node
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build for both processors
+        working-directory: native
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          for system in aarch64:arm64 x86_64:x64; do
+            target="${system%:*}-apple-darwin"
+            cargo build --release --locked --target "$target"
+            cp "target/$target/release/liboxcel.dylib" "oxcel.darwin-${system#*:}.node"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-macos
+          path: native/*.node
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      # so that a server needs no Visual C++ files
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run build:native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-windows
+          path: native/*.node
+          if-no-files-found: error
+          retention-days: 7
+
+  pack:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: native
+          merge-multiple: true
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: node scripts/npm.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: build/npm
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: ubuntu-latest, node: 18}
+          - {on: ubuntu-latest, node: 24, bun: true}
+          - {on: ubuntu-24.04-arm, node: 24}
+          - {on: ubuntu-latest, node: 24, image: 'node:24-alpine'}
+          - {on: macos-latest, node: 24, bun: true}
+          - {on: windows-latest, node: 24, bun: true, suite: true}
+    runs-on: ${{ matrix.on }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - if: ${{ !matrix.image }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - if: matrix.bun
+        uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: build/npm
+      - run: node scripts/try-packages.js npm
+      - if: matrix.bun
+        run: node scripts/try-packages.js bun
+      # the only system without a machine for the tests
+      - if: matrix.suite
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries-windows
+          path: native
+      - if: matrix.suite
+        run: npm install --no-audit --no-fund
+      - if: matrix.suite
+        run: node scripts/test.js rust,js node
