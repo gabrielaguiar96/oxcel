@@ -116,6 +116,7 @@ All are environment variables, and all are optional.
 - `spliceRows`, `insertRow`, `duplicateRow`, `spliceColumns` and `row.splice` take everything that belongs to the cells with them: merges, notes, heights, hidden rows, page breaks, column keys and shared formulas. They remove the rows and columns at the end too, so `rowCount`, `columnCount` and `lastRow` are right after them. In ExcelJS these were left behind or lost, and a shared formula without its first cell made a file that could not be written.
 - A link to a place in the workbook is written as Excel does it, so it works in Google Sheets and WPS too, and it is read. The user gets it with the `#`: `#Sheet2!A1`. ExcelJS writes it as a link to a file and does not read the ones of Excel. The part of a link after the `#` is kept, and a link of many cells goes to each one that has a value.
 - A formula with the result `0`, `false` or `''` has it in `cell.value` and `cell.text`. ExcelJS leaves it out, so a copy of the value loses it.
+- `cell.text` is a string for a link with rich text, and for the empty cells of a merge. ExcelJS gives an object or fails. In TypeScript, the `text` of a `CellHyperlinkValue` can be a `CellRichTextValue`, as it always was in the values.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).

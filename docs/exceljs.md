@@ -887,6 +887,8 @@ worksheet.mergeCells('A4:B5');
 worksheet.getCell('B5').value = 'Hello, World!';
 expect(worksheet.getCell('B5').value).toBe(worksheet.getCell('A4').value);
 expect(worksheet.getCell('B5').master).toBe(worksheet.getCell('A4'));
+expect(worksheet.getCell('A4').isMergeMaster).toBe(true); // the cell with the value
+expect(worksheet.getCell('B5').isMergeChild).toBe(true); // any other cell of the merge
 
 // ... merged cells share the same style object
 expect(worksheet.getCell('B5').style).toBe(worksheet.getCell('A4').style);
@@ -2617,6 +2619,10 @@ worksheet.getCell('A1').value = {
 
 // internal link
 worksheet.getCell('A1').value = { text: 'Sheet2', hyperlink: '#\'Sheet2\'!A1' };
+
+// the text of a link can be a rich text. cell.text is always a string
+const link = worksheet.getCell('A1');
+if (typeof link.value.text !== 'string') console.log(link.value.text.richText, link.text);
 ```
 
 ## Formula Value[⬆](#contents)<!-- Link generated with jump2header -->

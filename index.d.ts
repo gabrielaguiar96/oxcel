@@ -343,7 +343,10 @@ export interface CellRichTextValue {
 }
 
 export interface CellHyperlinkValue {
-	text: string;
+	/**
+	 * `cell.text` gives it as a string always
+	 */
+	text: string | CellRichTextValue;
 	hyperlink: string;
 	tooltip?: string;
 }
@@ -427,6 +430,14 @@ export interface Cell extends Style, Address {
 
 	readonly effectiveType: ValueType;
 	readonly isMerged: boolean;
+	/**
+	 * The cell of a merge that has the value: the first one
+	 */
+	readonly isMergeMaster: boolean;
+	/**
+	 * Any other cell of a merge
+	 */
+	readonly isMergeChild: boolean;
 	readonly master: Cell;
 	readonly isHyperlink: boolean;
 	readonly hyperlink: string;	// todo

@@ -155,4 +155,13 @@ describe('columns of a file', () => {
     expect(wb.worksheets[0].columns.length).to.equal(16384);
     expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12" customWidth="1"/>');
   });
+
+  it('says which cell has the value and which ones do not', () => {
+    const worksheet = new ExcelJS.Workbook().addWorksheet('S');
+    worksheet.mergeCells('A1:B1');
+    const look = () => ['A1', 'B1', 'C1'].map(address => worksheet.getCell(address)).map(cell => [cell.isMerged, cell.isMergeMaster, cell.isMergeChild]);
+    expect(look()).to.deep.equal([[true, true, false], [true, false, true], [false, false, false]]);
+    worksheet.unMergeCells('A1');
+    expect(look()).to.deep.equal([[false, false, false], [false, false, false], [false, false, false]]);
+  });
 });

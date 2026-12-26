@@ -31,4 +31,16 @@ describe('cells', () => {
     expect(again.getWorksheet('S').getRow(1).values.slice(1, 3)).to.deep.equal(expected[0].slice(0, 2));
     expect(again.getWorksheet('S').getCell('B2').value.result).to.equal(0);
   });
+
+  it('the text is a text for links with rich text and for merged cells', async () => {
+    const richText = [{text: 'a '}, {font: {bold: true}, text: 'b'}];
+    const worksheet = sheet([[{text: {richText}, hyperlink: 'http://a.b'}, {text: 'x', hyperlink: 'http://a.b'}], [null], [{richText}], [0]]);
+    ['A2:B2', 'A3:B3', 'A4:B4', 'C1:D1'].forEach(range => worksheet.mergeCells(range));
+    const again = (await load(await worksheet.workbook.xlsx.writeBuffer())).getWorksheet('S');
+    [worksheet, again].forEach(ws => {
+      expect(['A1', 'B1', 'B2', 'B3', 'B4', 'D1'].map(address => ws.getCell(address).text)).to.deep.equal(['a b', 'x', '', 'a b', '0', '']);
+      expect(ws.getCell('A1').html).to.equal('a b');
+      expect(ws.getCell('A1').value.text).to.deep.equal({richText});
+    });
+  });
 });
