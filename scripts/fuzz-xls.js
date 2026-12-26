@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const ExcelJS = require('../lib/exceljs.nodejs');
+const {isXls} = require('../lib/xls');
 const X = require('../spec/oxcel/xls-file');
 
 const FILE = path.join(__dirname, '../spec/oxcel/data/formats.xls');
@@ -123,8 +124,9 @@ const fuzz = async (first, count, files = []) => {
       await workbook.xlsx.writeBuffer();
       result.workbooks++;
     } catch (error) {
-      // only the first step may refuse the file, in words for a person
-      const isClear = step === 'read' && /^(The \.xls file|The file )|is this a zip file|zip/.test(error.message);
+      // only the first step may refuse the file, in words for a person. Without its first bytes it is
+      // no .xls any more, and JSZip looks at it: the theme of a newer Excel is a zip inside of it
+      const isClear = step === 'read' && (!isXls(broken) || /^The (\.xls )?file /.test(error.message));
       if (!isClear || /panic/.test(error.message)) result.bad.push({seed, step, message: error.stack || error.message});
       result.errors++;
     }
