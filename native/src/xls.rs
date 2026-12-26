@@ -1,0 +1,1311 @@
+// SPDX-License-Identifier: MIT
+//
+// Copyright 2016-2026, Johann Tuffe.
+// The start of this was calamine 0.41.0 (src/xls.rs), https://github.com/tafia/calamine. It is
+// changed for oxcel.
+
+//! The .xls of Excel 5.0 to 2003 (BIFF5 and BIFF8, MS-XLS) to packed sheets, as `read` makes them.
+//! The rest of the workbook goes to lib/xls as JSON, mostly with the numbers that the file has.
+//!
+//! The file may be hostile. All that comes out of it is counted, so a small file cannot fill the
+//! memory, and all that is read more than once has a limit.
+use crate::kinds::*;
+use crate::read::{self, Limits, Share, Texts};
+use crate::xls_cfb::{u16_at, Container, MAGIC};
+use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
+use crate::xls_props;
+use crate::xls_records::{Known, Reader, Record, Records};
+use crate::xls_text::{quote, CodePage};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+const BOF: u16 = 0x0809;
+const EOF: u16 = 0x000a;
+/// as many as an .xlsx has
+const MAX_COLS: u16 = 16384;
+
+/// About what each thing needs in memory, here and later in JavaScript
+const CELL_SIZE: usize = 32;
+const ROW_SIZE: usize = 64;
+const MERGED_CELL_SIZE: usize = 200;
+const LINK_SIZE: usize = 200;
+const SHEET_SIZE: usize = 64 << 10;
+
+pub struct Workbook {
+    pub meta: String,
+    pub strings: Texts,
+    /// index of the string, count, and then a position and a font for each run
+    pub runs: Vec<u32>,
+    pub sheets: Vec<Sheet>,
+}
+
+pub struct Sheet {
+    pub meta: String,
+    pub cells: read::Sheet,
+    /// position in `cells.rows`, height, flags and style
+    pub rows: Vec<u32>,
+    /// top, left, bottom, right
+    pub merges: Vec<u32>,
+    /// row, column, position in the `links` of `meta`
+    pub links: Vec<u32>,
+}
+
+fn damaged<T>(what: &str) -> Result<T> {
+    Err(Fail::Error(format!("The .xls file is damaged or incomplete: {what}")))
+}
+
+fn need<T>(value: Option<T>, what: &str) -> Result<T> {
+    match value {
+        Some(value) => Ok(value),
+        None => damaged(what),
+    }
+}
+
+fn error<T>(message: &str) -> Result<T> {
+    Err(Fail::Error(message.to_string()))
+}
+
+/// How much comes out of the file
+struct Budget {
+    file: usize,
+    used: usize,
+    max: usize,
+    max_text: usize,
+}
+
+impl Budget {
+    fn spend(&mut self, bytes: usize) -> Result<()> {
+        self.used = self.used.saturating_add(bytes);
+        if self.used > self.max {
+            return Err(Fail::TooBig(self.used - self.file));
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, texts: &mut Texts, text: &str) -> Result<f64> {
+        self.spend(text.len() + 16)?;
+        // JavaScript cannot have a longer string
+        if texts.text.len() + text.len() > self.max_text {
+            return Err(Fail::TooBig(texts.text.len()));
+        }
+        Ok(texts.push(text) as f64)
+    }
+}
+
+/// what is in the file and does not go to the workbook, and how many of it
+#[derive(Default)]
+struct NotRead(Vec<(&'static str, usize)>);
+
+impl NotRead {
+    fn add(&mut self, what: &'static str, count: usize) {
+        match self.0.iter_mut().find(|known| known.0 == what) {
+            Some(known) => known.1 += count,
+            None if count > 0 => self.0.push((what, count)),
+            None => {}
+        }
+    }
+
+    fn json(&self, out: &mut String) {
+        out.push_str(",\"notRead\":[");
+        for (i, (what, count)) in self.0.iter().enumerate() {
+            let _ = write!(out, "{}[\"{what}\",{count}]", if i > 0 { "," } else { "" });
+        }
+        out.push(']');
+    }
+}
+
+/// adds `,"name":[1,2]`
+fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIterator<Item = T>) {
+    let _ = write!(out, ",\"{name}\":[");
+    for (i, number) in numbers.into_iter().enumerate() {
+        let _ = write!(out, "{}{number}", if i > 0 { "," } else { "" });
+    }
+    out.push(']');
+}
+
+fn words<'r>(record: &'r Record, count: usize) -> impl Iterator<Item = u16> + 'r {
+    (0..count).map_while(|i| record.u16(i * 2))
+}
+
+fn separate(out: &mut String) {
+    if !out.is_empty() {
+        out.push(',');
+    }
+}
+
+struct Bound {
+    at: usize,
+    state: u8,
+    kind: u8,
+}
+
+struct Name<'a> {
+    text: String,
+    is_hidden: bool,
+    is_built_in: bool,
+    /// from 1. Zero is the whole workbook
+    sheet: u16,
+    tokens: &'a [u8],
+    extra: &'a [u8],
+}
+
+struct Globals<'a> {
+    context: Context,
+    bounds: Vec<Bound>,
+    names: Vec<Name<'a>>,
+    strings: Texts,
+    runs: Vec<u32>,
+    not_read: NotRead,
+    styles: u32,
+    meta: String,
+}
+
+const NO_TABLE: &str = "The .xls file is from a Chinese, Japanese or Korean Excel 5.0 or 95, and oxcel does not know its characters. Save it with a newer program and try again";
+
+impl Context {
+    /// A text with its length before it: two bytes in most places, or one
+    fn string(&self, reader: &mut Reader, is_short: bool) -> Result<String> {
+        let mut text = String::new();
+        let count = if is_short {
+            reader.u8().map(usize::from)
+        } else {
+            reader.u16().map(usize::from)
+        };
+        let count = need(count, "a text ends too early")?;
+        self.characters(reader, count, &mut text)?;
+        Ok(text)
+    }
+
+    fn characters(&self, reader: &mut Reader, count: usize, text: &mut String) -> Result<()> {
+        if !self.is_biff8 {
+            return match need(reader.narrow(count, &self.page, text), "a text ends too early")? {
+                Known::Yes => Ok(()),
+                Known::No => error(NO_TABLE),
+            };
+        }
+        // some programs write no more than the length if there is no text
+        let flags = match reader.u8() {
+            Some(flags) => flags,
+            None if count == 0 => 0,
+            None => return damaged("a text ends too early"),
+        };
+        need(reader.wide(count, flags & 1 != 0, text), "a text ends too early")
+    }
+}
+
+/// The workbook of these bytes
+pub fn read(input: &[u8], limits: Limits) -> Result<Workbook> {
+    let mut budget = Budget {
+        file: input.len(),
+        used: 0,
+        max: limits.max_total.saturating_add(input.len()),
+        max_text: limits.max_file,
+    };
+    if !input.starts_with(&MAGIC) {
+        // some old programs write the records without a container, and only one sheet
+        return workbook(input, None, limits, &mut budget);
+    }
+    let container = need(Container::open(input), "the list of its parts is wrong")?;
+    let Some(entry) = container.find("Workbook").or_else(|| container.find("Book")) else {
+        if container.find("EncryptedPackage").is_some() {
+            return error("The file has a password. Remove the password and try again");
+        }
+        return error("The file is not a workbook of Excel. It may be a document of another old Office program");
+    };
+    let stream = container.read(entry);
+    workbook(&stream, Some(&container), limits, &mut budget)
+}
+
+fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget: &mut Budget) -> Result<Workbook> {
+    let mut globals = globals(stream, budget)?;
+    if let Some(container) = container {
+        let is_macros = |name: &str| container.find(name).is_some_and(|entry| entry.is_folder());
+        if is_macros("_VBA_PROJECT_CUR") || is_macros("_VBA_PROJECT") || is_macros("VBA") {
+            globals.not_read.add("macros", 1);
+        }
+    }
+    let mut sheets = Vec::new();
+    // each sheet has a part of the stream for itself. If they say something else, the same bytes
+    // could be read again for each of many thousands of sheets
+    let mut left = stream.len() * 2 + (64 << 10);
+    let bounds = std::mem::take(&mut globals.bounds);
+    for (index, bound) in bounds.iter().enumerate() {
+        match bound.kind {
+            0 => {}
+            2 => {
+                globals.not_read.add("chartSheets", 1);
+                continue;
+            }
+            _ => {
+                globals.not_read.add("macroSheets", 1);
+                continue;
+            }
+        }
+        budget.spend(SHEET_SIZE)?;
+        let mut records = Records { stream, at: bound.at };
+        let sheet = sheet(&mut globals, &mut records, index, bound, limits, budget)?;
+        let used = records.at.saturating_sub(bound.at);
+        left = need(left.checked_sub(used), "two sheets are in the same place")?;
+        sheets.push(sheet);
+    }
+    if sheets.is_empty() {
+        return error("The .xls file has no worksheet");
+    }
+
+    let mut meta = std::mem::take(&mut globals.meta);
+    names(&mut globals, budget, &mut meta)?;
+    globals.not_read.json(&mut meta);
+    meta.push_str(",\"props\":");
+    match container {
+        Some(container) => xls_props::read(container, &mut meta),
+        None => meta.push_str("{}"),
+    }
+    meta.push('}');
+    Ok(Workbook {
+        meta,
+        strings: globals.strings,
+        runs: globals.runs,
+        sheets,
+    })
+}
+
+/// BIFF8, or the one before. The others are too old
+fn is_biff8(record: &Record, is_bare: bool) -> Result<bool> {
+    if record.kind != BOF {
+        return match record.kind {
+            0x0009 | 0x0209 | 0x0409 => {
+                error("The .xls file is from Excel 4.0 or older. oxcel reads the files of Excel 5.0 and later")
+            }
+            _ => damaged("it does not start as a workbook"),
+        };
+    }
+    let (version, kind) = (record.u16(0).unwrap_or(0), record.u16(2).unwrap_or(0));
+    Ok(match version {
+        0x0600 => true,
+        0x0500 => false,
+        // it does not say it
+        0 => !is_bare && kind != 0x1000,
+        2..=0x04ff => {
+            return error("The .xls file is from Excel 4.0 or older. oxcel reads the files of Excel 5.0 and later")
+        }
+        _ => true,
+    })
+}
+
+fn globals<'a>(stream: &'a [u8], budget: &mut Budget) -> Result<Globals<'a>> {
+    let mut records = Records { stream, at: 0 };
+    let first = need(records.next(), "it is empty")?;
+    let is_bare = first.u16(2) == Some(0x0010);
+    let is_biff8 = is_biff8(&first, is_bare)?;
+    let mut g = Globals {
+        context: Context {
+            is_biff8,
+            page: CodePage::new(1252),
+            sheets: Vec::new(),
+            names: Vec::new(),
+            books: Vec::new(),
+            sheet_refs: Vec::new(),
+        },
+        bounds: Vec::new(),
+        names: Vec::new(),
+        strings: Texts::default(),
+        runs: Vec::new(),
+        not_read: NotRead::default(),
+        styles: 0,
+        meta: format!("{{\"biff8\":{is_biff8}"),
+    };
+    let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
+    if is_bare {
+        // there is only a sheet
+        g.context.sheets.push("Sheet1".to_string());
+        g.bounds.push(Bound { at: 0, state: 0, kind: 0 });
+    }
+    loop {
+        if is_bare {
+            break;
+        }
+        let r = need(records.next(), "the end of the workbook is not there")?;
+        match r.kind {
+            EOF => break,
+            0x002f => return error("The file has a password, or its workbook is protected, so it is encrypted. Remove the password or the protection and try again"),
+            0x0042 => g.context.page = CodePage::new(r.u16(0).unwrap_or(1252)),
+            0x0022 => {
+                let _ = write!(g.meta, ",\"date1904\":{}", r.u16(0) == Some(1));
+            }
+            0x008c => {
+                let _ = write!(g.meta, ",\"country\":{}", r.u16(0).unwrap_or(0));
+            }
+            0x003d => list(&mut g.meta, "window", words(&r, 7)),
+            0x0012 if r.u16(0) == Some(1) => g.not_read.add("workbookProtection", 1),
+            0x0092 => {
+                let count = usize::from(r.u16(0).unwrap_or(0));
+                list(&mut g.meta, "palette", (0..count).map_while(|i| r.u32(2 + i * 4)).map(|c| c & 0xff_ffff));
+            }
+            0x0031 => {
+                separate(&mut fonts);
+                font(&g.context, &r, &mut fonts)?;
+            }
+            0x041e => {
+                separate(&mut formats);
+                let _ = write!(formats, "[{},", need(r.u16(0), "a number format is cut")?);
+                let text = g.context.string(&mut r.reader(2), !is_biff8)?;
+                quote(&text, &mut formats);
+                formats.push(']');
+            }
+            0x00e0 => {
+                separate(&mut styles);
+                need(style(is_biff8, &r, &mut styles), "a cell format is cut")?;
+                g.styles += 1;
+            }
+            0x0085 => {
+                let at = need(r.u32(0), "the list of sheets is cut")? as usize;
+                let (state, kind) = (r.u8(4).unwrap_or(0) & 3, r.u8(5).unwrap_or(0));
+                let mut name = g.context.string(&mut r.reader(6), true)?;
+                name.retain(|c| c != '\0');
+                g.context.sheets.push(name);
+                g.bounds.push(Bound { at, state, kind });
+            }
+            0x01ae => {
+                let source = match (r.data.len(), r.u16(2)) {
+                    (4, Some(0x0401)) => Source::Own,
+                    (4, Some(0x3a01)) => Source::AddIn,
+                    _ => Source::External,
+                };
+                g.context.books.push(Book { source, names: Vec::new() });
+            }
+            0x0023 => {
+                if let Some(book) = g.context.books.last() {
+                    let name = match book.source {
+                        Source::AddIn => g.context.string(&mut r.reader(6), true)?,
+                        _ => String::new(),
+                    };
+                    if let Some(book) = g.context.books.last_mut() {
+                        book.names.push(name);
+                    }
+                }
+            }
+            0x0017 if is_biff8 => {
+                let count = usize::from(r.u16(0).unwrap_or(0));
+                let mut reader = r.reader(2);
+                for _ in 0..count {
+                    let (Some(book), Some(first), Some(last)) = (reader.u16(), reader.u16(), reader.u16()) else {
+                        break;
+                    };
+                    g.context.sheet_refs.push((book, first as i16, last as i16));
+                }
+            }
+            0x0017 => {
+                let source = match r.u8(1) {
+                    Some(0x3a) => Source::AddIn,
+                    Some(0x02 | 0x03) => Source::Own,
+                    _ => Source::External,
+                };
+                g.context.books.push(Book { source, names: Vec::new() });
+            }
+            0x0018 => name(&mut g, &r)?,
+            0x00fc => strings(&mut g, &r, budget)?,
+            _ => {}
+        }
+        // the text of the numbers is up to three times as long
+        budget.spend(r.data.len() * 3)?;
+    }
+    let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
+    g.not_read.add("externalLinks", external);
+    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}]");
+    Ok(g)
+}
+
+/// name, height, flags, color, weight, position, underline, family, character set
+fn font(context: &Context, r: &Record, out: &mut String) -> Result<()> {
+    let what = "a font is cut";
+    let bytes = need(r.data.get(..14), what)?;
+    out.push('[');
+    quote(&context.string(&mut r.reader(14), true)?, out);
+    for number in words(r, 5) {
+        let _ = write!(out, ",{number}");
+    }
+    let _ = write!(out, ",{},{},{}]", bytes[10], bytes[11], bytes[12]);
+    Ok(())
+}
+
+/// A cell format, with all the numbers apart: font, number format, flags, horizontal, wrap,
+/// vertical, rotation, indent, shrink, reading order, line styles (left, right, top, bottom,
+/// diagonal), their colors, which diagonals, pattern, and its two colors
+fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
+    let (font, format, flags) = (r.u16(0)?, r.u16(2)?, r.u16(4)?);
+    let numbers: [u32; 21] = if is_biff8 {
+        let (align, more) = (u32::from(r.u16(6)?), u32::from(r.u8(8)?));
+        let (a, b, c) = (r.u32(10)?, r.u32(14)?, u32::from(r.u16(18)?));
+        [
+            align & 7,
+            align >> 3 & 1,
+            align >> 4 & 7,
+            align >> 8,
+            more & 15,
+            more >> 4 & 1,
+            more >> 6 & 3,
+            a & 15,
+            a >> 4 & 15,
+            a >> 8 & 15,
+            a >> 12 & 15,
+            b >> 21 & 15,
+            a >> 16 & 127,
+            a >> 23 & 127,
+            b & 127,
+            b >> 7 & 127,
+            b >> 14 & 127,
+            a >> 30,
+            b >> 26,
+            c & 127,
+            c >> 7 & 127,
+        ]
+    } else {
+        let align = u32::from(r.u16(6)?);
+        let (a, b) = (r.u32(8)?, r.u32(12)?);
+        [
+            align & 7,
+            align >> 3 & 1,
+            align >> 4 & 7,
+            [0, 255, 90, 180][(align >> 8 & 3) as usize],
+            0,
+            0,
+            0,
+            b >> 3 & 7,
+            b >> 6 & 7,
+            b & 7,
+            a >> 22 & 7,
+            0,
+            b >> 16 & 127,
+            b >> 23 & 127,
+            b >> 9 & 127,
+            a >> 25,
+            0,
+            0,
+            a >> 16 & 63,
+            a & 127,
+            a >> 7 & 127,
+        ]
+    };
+    let _ = write!(out, "[{font},{format},{flags}");
+    for number in numbers {
+        let _ = write!(out, ",{number}");
+    }
+    out.push(']');
+    Some(())
+}
+
+/// All the texts of the cells
+fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
+    // the counts at the start are often wrong
+    let mut reader = r.reader(8);
+    let mut text = String::new();
+    while !reader.is_end() {
+        text.clear();
+        let what = "the list of texts is cut";
+        let count = need(reader.u16(), what)?;
+        let flags = need(reader.u8(), what)?;
+        let runs = if flags & 8 != 0 { need(reader.u16(), what)? } else { 0 };
+        let extra = if flags & 4 != 0 { need(reader.u32(), what)? } else { 0 };
+        need(reader.wide(usize::from(count), flags & 1 != 0, &mut text), what)?;
+        let index = budget.push(&mut g.strings, &text)?;
+        if runs > 0 {
+            budget.spend(usize::from(runs) * 100)?;
+            g.runs.extend([index as u32, u32::from(runs)]);
+            for _ in 0..runs {
+                g.runs.push(u32::from(need(reader.u16(), what)?));
+                g.runs.push(u32::from(need(reader.u16(), what)?));
+            }
+        }
+        // how to say it, for Japanese
+        need(reader.skip(extra as usize), what)?;
+    }
+    Ok(())
+}
+
+fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
+    let what = "a defined name is cut";
+    let flags = need(r.u16(0), what)?;
+    let count = usize::from(need(r.u8(3), what)?);
+    let size = usize::from(need(r.u16(4), what)?);
+    let sheet = need(r.u16(8), what)?;
+    let mut text = String::new();
+    let mut reader = r.reader(14);
+    g.context.characters(&mut reader, count, &mut text)?;
+    let is_built_in = flags & 0x20 != 0;
+    if is_built_in {
+        const NAMES: [&str; 14] = [
+            "Consolidate_Area",
+            "Auto_Open",
+            "Auto_Close",
+            "Extract",
+            "Database",
+            "Criteria",
+            "Print_Area",
+            "Print_Titles",
+            "Recorder",
+            "Data_Form",
+            "Auto_Activate",
+            "Auto_Deactivate",
+            "Sheet_Title",
+            "_FilterDatabase",
+        ];
+        let known = text.chars().next().and_then(|c| NAMES.get(c as usize));
+        text = known.map_or(text, |name| name.to_string());
+    }
+    // only a formula of many thousands of tokens goes on in another record
+    let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
+    g.context.names.push(text.clone());
+    g.names.push(Name {
+        text,
+        is_hidden: flags & 1 != 0,
+        is_built_in,
+        sheet,
+        tokens,
+        extra,
+    });
+    Ok(())
+}
+
+/// The names with the text of their formulas
+fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> {
+    meta.push_str(",\"names\":[");
+    for (i, name) in g.names.iter().enumerate() {
+        if i > 0 {
+            meta.push(',');
+        }
+        let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0), true);
+        budget.spend(name.text.len() + text.as_ref().map_or(0, String::len) + 64)?;
+        meta.push('[');
+        quote(&name.text, meta);
+        let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
+        match text {
+            Ok(text) => quote(&text, meta),
+            Err(_) => meta.push_str("null"),
+        }
+        meta.push(']');
+    }
+    meta.push(']');
+    Ok(())
+}
+
+/// the tokens of a formula, and what comes after them
+#[derive(Clone, Copy)]
+struct Tokens<'a> {
+    tokens: &'a [u8],
+    extra: &'a [u8],
+}
+
+impl<'a> Tokens<'a> {
+    fn at(data: &'a [u8], at: usize) -> Option<Self> {
+        let size = usize::from(u16_at(data, at)?);
+        let rest = data.get(at + 2..)?;
+        (size <= rest.len()).then(|| Tokens {
+            tokens: &rest[..size],
+            extra: &rest[size..],
+        })
+    }
+
+    /// the cell that has the formula for a group
+    fn target(&self) -> Option<(u16, u16)> {
+        match self.tokens {
+            [0x01, a, b, c, d, ..] => Some((u16::from_le_bytes([*a, *b]), u16::from_le_bytes([*c, *d]))),
+            _ => None,
+        }
+    }
+}
+
+/// A formula for a group of cells
+struct Group<'a> {
+    first: (u16, u16),
+    last: (u16, u16),
+    formula: Tokens<'a>,
+    is_array: bool,
+}
+
+impl Group<'_> {
+    fn has(&self, row: u16, col: u16) -> bool {
+        (self.first.0..=self.last.0).contains(&row) && (self.first.1..=self.last.1).contains(&col)
+    }
+}
+
+/// The cells in the order of the file
+#[derive(Default)]
+struct Cells<'a> {
+    rows: Vec<u16>,
+    cols: Vec<u16>,
+    types: Vec<u8>,
+    values: Vec<f64>,
+    styles: Vec<u32>,
+    formulas: Vec<(u32, Option<Tokens<'a>>)>,
+    /// each cell comes after the one before
+    is_sorted: bool,
+}
+
+impl Cells<'_> {
+    fn add(&mut self, at: (u16, u16), style: u16, kind: u8, value: f64, budget: &mut Budget) -> Result<()> {
+        budget.spend(CELL_SIZE)?;
+        if at.1 >= MAX_COLS {
+            return damaged("a cell is out of the sheet");
+        }
+        if let (Some(row), Some(col)) = (self.rows.last(), self.cols.last()) {
+            self.is_sorted &= (*row, *col) < at;
+        }
+        self.rows.push(at.0);
+        self.cols.push(at.1);
+        self.types.push(kind);
+        self.values.push(value);
+        // zero is no style
+        self.styles.push(u32::from(style) + 1);
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        let mut order: Vec<u32> = (0..self.rows.len() as u32).collect();
+        let place = |i: &u32| (self.rows[*i as usize], self.cols[*i as usize]);
+        // it keeps the order of the file for the same cell, and there the last one counts
+        order.sort_by_key(place);
+        let count = order.len();
+        let order: Vec<u32> = (0..count)
+            .filter(|i| i + 1 == count || place(&order[*i]) != place(&order[i + 1]))
+            .map(|i| order[i])
+            .collect();
+        fn pick<T: Copy>(list: &[T], order: &[u32]) -> Vec<T> {
+            order.iter().map(|i| list[*i as usize]).collect()
+        }
+        let mut formulas = Vec::with_capacity(self.formulas.len());
+        for (i, old) in order.iter().enumerate() {
+            if self.types[*old as usize] & FORMULA != 0 {
+                if let Ok(at) = self.formulas.binary_search_by_key(old, |formula| formula.0) {
+                    formulas.push((i as u32, self.formulas[at].1));
+                }
+            }
+        }
+        self.formulas = formulas;
+        self.rows = pick(&self.rows, &order);
+        self.cols = pick(&self.cols, &order);
+        self.types = pick(&self.types, &order);
+        self.values = pick(&self.values, &order);
+        self.styles = pick(&self.styles, &order);
+    }
+}
+
+struct RowInfo {
+    row: u16,
+    height: u16,
+    flags: u16,
+    style: u16,
+}
+
+/// a number in 30 bits
+fn compact(bits: u32) -> f64 {
+    let value = if bits & 2 != 0 {
+        f64::from(bits as i32 >> 2)
+    } else {
+        f64::from_bits(u64::from(bits & 0xffff_fffc) << 32)
+    };
+    if bits & 1 != 0 {
+        value / 100.0
+    } else {
+        value
+    }
+}
+
+const CUT_CELL: &str = "a cell is cut";
+
+fn place(r: &Record) -> Result<((u16, u16), u16)> {
+    Ok((
+        (need(r.u16(0), CUT_CELL)?, need(r.u16(2), CUT_CELL)?),
+        need(r.u16(4), CUT_CELL)?,
+    ))
+}
+
+fn sheet<'a>(
+    g: &mut Globals,
+    records: &mut Records<'a>,
+    index: usize,
+    bound: &Bound,
+    limits: Limits,
+    budget: &mut Budget,
+) -> Result<Sheet> {
+    let start = records.next().filter(|r| r.kind == BOF);
+    need(start, "a sheet is not where the file says")?;
+    let mut meta = String::from("{\"name\":");
+    quote(&g.context.sheets[index], &mut meta);
+    let _ = write!(meta, ",\"index\":{index},\"state\":{}", bound.state);
+
+    let mut not_read = NotRead::default();
+    let mut cells = Cells {
+        is_sorted: true,
+        ..Cells::default()
+    };
+    let mut strings = Texts::default();
+    let mut rows: Vec<RowInfo> = Vec::new();
+    let mut default_height = 0;
+    let mut groups: Vec<Group> = Vec::new();
+    let mut group_at: HashMap<(u16, u16), usize> = HashMap::new();
+    let mut merges: Vec<[u16; 4]> = Vec::new();
+    let mut links: Vec<([u16; 4], String)> = Vec::new();
+    let mut cols = String::new();
+    let mut selections = String::new();
+    let mut margins = [None; 4];
+    // the formula whose text comes in the next record
+    let mut waits: Option<usize> = None;
+    // a chart in the sheet has records of its own
+    let mut depth = 0;
+    loop {
+        let r = need(records.next(), "the end of a sheet is not there")?;
+        if depth > 0 {
+            match r.kind {
+                BOF => depth += 1,
+                EOF => depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        match r.kind {
+            EOF => break,
+            BOF => {
+                depth = 1;
+                not_read.add("charts", 1);
+            }
+
+            // cells
+            0x0203 => {
+                let (at, style) = place(&r)?;
+                let value = need(r.f64(6), CUT_CELL)?;
+                number(&mut cells, &mut strings, at, style, value, budget)?;
+            }
+            0x027e => {
+                let (at, style) = place(&r)?;
+                let value = compact(need(r.u32(6), CUT_CELL)?);
+                number(&mut cells, &mut strings, at, style, value, budget)?;
+            }
+            0x00bd => {
+                let (row, first) = (need(r.u16(0), CUT_CELL)?, need(r.u16(2), CUT_CELL)?);
+                // the last two bytes are the last column. The size says the same
+                for (i, b) in need(r.data.get(4..), CUT_CELL)?.chunks_exact(6).enumerate() {
+                    let (style, bits) = (u16::from_le_bytes([b[0], b[1]]), u32::from_le_bytes([b[2], b[3], b[4], b[5]]));
+                    let at = (row, first.saturating_add(i as u16));
+                    number(&mut cells, &mut strings, at, style, compact(bits), budget)?;
+                }
+            }
+            0x0201 => {
+                let (at, style) = place(&r)?;
+                cells.add(at, style, EMPTY, 0.0, budget)?;
+            }
+            0x00be => {
+                let (row, first) = (need(r.u16(0), CUT_CELL)?, need(r.u16(2), CUT_CELL)?);
+                let styles = need(r.data.get(4..r.data.len().saturating_sub(2)), CUT_CELL)?;
+                for (i, b) in styles.chunks_exact(2).enumerate() {
+                    let at = (row, first.saturating_add(i as u16));
+                    cells.add(at, u16::from_le_bytes([b[0], b[1]]), EMPTY, 0.0, budget)?;
+                }
+            }
+            0x00fd => {
+                let (at, style) = place(&r)?;
+                let index = need(r.u32(6), CUT_CELL)?;
+                if index as usize >= g.strings.ends.len() {
+                    return damaged("the text of a cell is not there");
+                }
+                cells.add(at, style, SHARED, f64::from(index), budget)?;
+            }
+            // a text in the cell, and maybe its fonts
+            0x0204 | 0x00d6 => {
+                let (at, style) = place(&r)?;
+                let mut reader = r.reader(6);
+                let text = g.context.string(&mut reader, false)?;
+                let index = budget.push(&mut g.strings, &text)?;
+                if r.kind == 0x00d6 {
+                    cell_fonts(g, &mut reader, index as u32, budget)?;
+                }
+                cells.add(at, style, SHARED, index, budget)?;
+            }
+            0x0205 => {
+                let (at, style) = place(&r)?;
+                let (value, is_error) = (need(r.u8(6), CUT_CELL)?, need(r.u8(7), CUT_CELL)?);
+                if is_error == 0 {
+                    cells.add(at, style, BOOLEAN, f64::from(value.min(1)), budget)?;
+                } else {
+                    let index = budget.push(&mut strings, error_text(value))?;
+                    cells.add(at, style, ERROR, index, budget)?;
+                }
+            }
+            0x0006 => {
+                let (at, style) = place(&r)?;
+                let result = need(r.data.get(6..14), CUT_CELL)?;
+                let (mut kind, mut value) = (EMPTY, 0.0);
+                waits = None;
+                if result[6..] != [0xff, 0xff] {
+                    kind = NUMBER;
+                    value = need(r.f64(6), CUT_CELL)?;
+                    if !value.is_finite() {
+                        kind = ERROR;
+                        value = budget.push(&mut strings, "#NUM!")?;
+                    }
+                } else {
+                    match result[0] {
+                        0 => waits = Some(cells.rows.len()),
+                        1 => (kind, value) = (BOOLEAN, f64::from(result[2].min(1))),
+                        2 => (kind, value) = (ERROR, budget.push(&mut strings, error_text(result[2]))?),
+                        // a text without characters
+                        _ => (kind, value) = (RESULT, budget.push(&mut strings, "")?),
+                    }
+                }
+                cells.formulas.push((cells.rows.len() as u32, Tokens::at(r.data, 20)));
+                cells.add(at, style, kind | FORMULA, value, budget)?;
+            }
+            0x0207 => {
+                if let Some(at) = waits.take() {
+                    let text = g.context.string(&mut r.reader(0), false)?;
+                    // the reader of the rows decodes this once more
+                    let text = if text.contains('&') { text.replace('&', "&amp;") } else { text };
+                    cells.values[at] = budget.push(&mut strings, &text)?;
+                    cells.types[at] = RESULT | FORMULA;
+                }
+            }
+            0x04bc | 0x0221 | 0x0021 => {
+                let is_array = r.kind != 0x04bc;
+                let range = need(r.data.get(..6), "a formula is cut")?;
+                let word = |at: usize| u16::from_le_bytes([range[at], range[at + 1]]);
+                let group = Group {
+                    first: (word(0), u16::from(range[4])),
+                    last: (word(2), u16::from(range[5])),
+                    formula: need(Tokens::at(r.data, if is_array { 12 } else { 8 }), "a formula is cut")?,
+                    is_array,
+                };
+                budget.spend(64)?;
+                group_at.insert(group.first, groups.len());
+                // it comes after the first cell that uses it
+                if let (Some(row), Some(col)) = (cells.rows.last(), cells.cols.last()) {
+                    if group.has(*row, *col) {
+                        group_at.insert((*row, *col), groups.len());
+                    }
+                }
+                groups.push(group);
+            }
+            0x0236 => not_read.add("dataTables", 1),
+
+            // rows and columns
+            0x0208 => {
+                let what = "a row is cut";
+                budget.spend(ROW_SIZE)?;
+                rows.push(RowInfo {
+                    row: need(r.u16(0), what)?,
+                    height: need(r.u16(6), what)?,
+                    flags: need(r.u16(12), what)?,
+                    style: need(r.u16(14), what)?,
+                });
+            }
+            0x007d => {
+                separate(&mut cols);
+                let _ = write!(cols, "[{}", need(r.u16(0), "a column is cut")?);
+                for number in words(&r, 5).skip(1) {
+                    let _ = write!(cols, ",{number}");
+                }
+                cols.push(']');
+                budget.spend(256)?;
+            }
+            0x0225 => {
+                default_height = r.u16(2).unwrap_or(0);
+                list(&mut meta, "defaultHeight", words(&r, 2));
+            }
+            0x0055 => list(&mut meta, "defaultWidth", words(&r, 1)),
+            0x0099 => list(&mut meta, "standardWidth", words(&r, 1)),
+            0x00e5 => {
+                let count = usize::from(r.u16(0).unwrap_or(0));
+                for b in r.data.get(2..).unwrap_or(b"").chunks_exact(8).take(count) {
+                    let word = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+                    // rows come first
+                    merges.push([word(0), word(4), word(2), word(6)]);
+                }
+            }
+
+            // what the window and the paper show
+            0x023e => list(&mut meta, "view", words(&r, 9)),
+            0x00a0 => list(&mut meta, "zoom", words(&r, 2)),
+            0x0041 => list(&mut meta, "pane", words(&r, 5)),
+            0x001d => {
+                separate(&mut selections);
+                let (pane, row, col) = (r.u8(0).unwrap_or(3), r.u16(1).unwrap_or(0), r.u16(3).unwrap_or(0));
+                let _ = write!(selections, "[{pane},{row},{col}]");
+            }
+            0x0862 => list(&mut meta, "tab", r.u8(16).map(|color| color & 127)),
+            0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
+            0x00a1 => {
+                let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
+                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more));
+            }
+            0x0014 | 0x0015 if !r.data.is_empty() => {
+                meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
+                quote(&g.context.string(&mut r.reader(0), !g.context.is_biff8)?, &mut meta);
+            }
+            0x0083 => list(&mut meta, "centerX", words(&r, 1)),
+            0x0084 => list(&mut meta, "centerY", words(&r, 1)),
+            0x002a => list(&mut meta, "headings", words(&r, 1)),
+            0x002b => list(&mut meta, "gridLines", words(&r, 1)),
+            0x0081 => list(&mut meta, "options", words(&r, 1)),
+            0x001b => {
+                let size = if g.context.is_biff8 { 6 } else { 2 };
+                let count = usize::from(r.u16(0).unwrap_or(0));
+                list(&mut meta, "rowBreaks", (0..count).map_while(|i| r.u16(2 + i * size)));
+            }
+            0x001a => not_read.add("columnBreaks", usize::from(r.u16(0).unwrap_or(0))),
+
+            // protection
+            0x0012 => list(&mut meta, "protect", words(&r, 1)),
+            0x0063 => list(&mut meta, "protectObjects", words(&r, 1)),
+            0x00dd => list(&mut meta, "protectScenarios", words(&r, 1)),
+            0x0013 if r.u16(0).unwrap_or(0) != 0 => not_read.add("sheetPassword", 1),
+            0x0867 if r.u16(12) == Some(2) => list(&mut meta, "allow", r.u32(19)),
+
+            0x01b8 => match link(&r) {
+                Some(link) => {
+                    budget.spend(LINK_SIZE + link.1.len())?;
+                    links.push(link);
+                }
+                None => not_read.add("hyperlinks", 1),
+            },
+
+            // what lib/xls does not know yet
+            0x009d => meta.push_str(",\"hasFilter\":1"),
+            0x009e => not_read.add("filterCriteria", 1),
+            0x001c => not_read.add("comments", 1),
+            0x01be => not_read.add("dataValidations", 1),
+            0x01b0 | 0x0879 => not_read.add("conditionalFormattings", 1),
+            0x00b0 => not_read.add("pivotTables", 1),
+            0x0872 | 0x0878 => not_read.add("tables", 1),
+            0x00af => not_read.add("scenarios", 1),
+            0x00e9 => not_read.add("images", 1),
+            0x005d => match r.u16(4) {
+                // a chart is here once more, and so are a comment and the arrow of a list
+                Some(5 | 0x19 | 0x14) => {}
+                Some(8) => not_read.add("images", 1),
+                _ => not_read.add("shapes", 1),
+            },
+            _ => {}
+        }
+        if matches!(r.kind, 0x0014 | 0x0015 | 0x001b) {
+            budget.spend(r.data.len() * 6)?;
+        }
+        // A sheet has each of these once, and a hostile file many times
+        if meta.len() > 1 << 20 {
+            return damaged("a sheet has the same properties again and again");
+        }
+    }
+
+    if !cells.is_sorted {
+        cells.sort();
+    }
+    let mut out = read::Sheet::default();
+    out.strings = strings;
+    formulas(&g.context, &mut cells, &groups, &group_at, &mut out, &mut not_read, budget)?;
+    let row_info = join_rows(&cells.rows, rows, default_height, limits, &mut out)?;
+    out.cols = cells.cols.iter().map(|col| u32::from(*col) + 1).collect();
+    out.types = cells.types;
+    out.values = cells.values;
+    out.styles = cells.styles;
+
+    let merges = separate_merges(merges, &mut not_read, budget)?;
+    let _ = write!(meta, ",\"cols\":[{cols}],\"selections\":[{selections}],\"margins\":[");
+    for (i, margin) in margins.iter().enumerate() {
+        let comma = if i > 0 { "," } else { "" };
+        let _ = match margin {
+            Some(margin) => write!(meta, "{comma}{margin}"),
+            None => write!(meta, "{comma}null"),
+        };
+    }
+    meta.push_str("],\"links\":[");
+    let mut places = Vec::new();
+    for (i, (range, target)) in links.iter().enumerate() {
+        if i > 0 {
+            meta.push(',');
+        }
+        quote(target, &mut meta);
+        if !link_cells(&out, *range, i as u32, &mut places, budget)? {
+            not_read.add("hyperlinks", 1);
+        }
+    }
+    meta.push(']');
+    not_read.json(&mut meta);
+    meta.push('}');
+    Ok(Sheet {
+        meta,
+        cells: out,
+        rows: row_info,
+        merges,
+        links: places,
+    })
+}
+
+fn number(cells: &mut Cells, strings: &mut Texts, at: (u16, u16), style: u16, value: f64, budget: &mut Budget) -> Result<()> {
+    if value.is_finite() {
+        return cells.add(at, style, NUMBER, value, budget);
+    }
+    // Excel has no such numbers
+    let index = budget.push(strings, "#NUM!")?;
+    cells.add(at, style, ERROR, index, budget)
+}
+
+/// the fonts after a text in a cell
+fn cell_fonts(g: &mut Globals, reader: &mut Reader, index: u32, budget: &mut Budget) -> Result<()> {
+    let is_biff8 = g.context.is_biff8;
+    let mut word = || if is_biff8 { reader.u16() } else { reader.u8().map(u16::from) };
+    let count = word().unwrap_or(0);
+    if count == 0 {
+        return Ok(());
+    }
+    budget.spend(usize::from(count) * 100)?;
+    g.runs.extend([index, u32::from(count)]);
+    for _ in 0..count {
+        g.runs.push(u32::from(need(word(), CUT_CELL)?));
+        g.runs.push(u32::from(need(word(), CUT_CELL)?));
+    }
+    Ok(())
+}
+
+/// The texts of the formulas. A formula for a group is written for each of its cells, but that of
+/// an array is only in the first one, as in an .xlsx
+fn formulas(
+    context: &Context,
+    cells: &mut Cells,
+    groups: &[Group],
+    group_at: &HashMap<(u16, u16), usize>,
+    out: &mut read::Sheet,
+    not_read: &mut NotRead,
+    budget: &mut Budget,
+) -> Result<()> {
+    /// if the place is wrong, the group is one of the last ones
+    const NEAR: usize = 16;
+    for (cell, own) in std::mem::take(&mut cells.formulas) {
+        let i = cell as usize;
+        let at = (cells.rows[i], cells.cols[i]);
+        let mut share = None;
+        let mut is_value = false;
+        let mut text = Err(Why::Unknown);
+        if let Some(own) = own {
+            if let Some(target) = own.target() {
+                let near = || groups.iter().rev().take(NEAR).find(|group| group.has(at.0, at.1));
+                let group = group_at.get(&target).map(|at| &groups[*at]).filter(|group| group.has(at.0, at.1));
+                if let Some(group) = group.or_else(near) {
+                    is_value = group.is_array && group.first != at;
+                    if !is_value {
+                        budget.spend(group.formula.tokens.len())?;
+                        text = formula::decode(context, group.formula.tokens, group.formula.extra, at, false);
+                    }
+                    if group.is_array {
+                        share = Some(group);
+                    }
+                }
+            } else if own.tokens.first() == Some(&0x02) {
+                // the result of a data table
+                is_value = true;
+            } else {
+                text = formula::decode(context, own.tokens, own.extra, at, false);
+            }
+        }
+        match text {
+            Ok(text) => {
+                let index = budget.push(&mut out.formulas, &text)?;
+                if let Some(group) = share {
+                    out.shares.push(Share {
+                        at: index as u32,
+                        cell,
+                        kind: Some("array".to_string()),
+                        si: None,
+                        reference: Some(format!("{}:{}", address(group.first), address(group.last))),
+                    });
+                }
+            }
+            Err(why) => {
+                cells.types[i] &= !FORMULA;
+                if !is_value {
+                    not_read.add(if why == Why::External { "externalFormulas" } else { "formulas" }, 1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// zero-based row and column
+fn address((row, col): (u16, u16)) -> String {
+    let mut letters = String::new();
+    let mut number = u32::from(col) + 1;
+    while number > 0 {
+        letters.insert(0, char::from(b'A' + ((number - 1) % 26) as u8));
+        number = (number - 1) / 26;
+    }
+    format!("{letters}{}", u32::from(row) + 1)
+}
+
+/// The rows with cells, and the rows that only have a height or something else of their own
+fn join_rows(cells: &[u16], mut infos: Vec<RowInfo>, default_height: u16, limits: Limits, out: &mut read::Sheet) -> Result<Vec<u32>> {
+    const HIDDEN: u16 = 0x20;
+    const OWN_HEIGHT: u16 = 0x40;
+    const OWN_STYLE: u16 = 0x80;
+    infos.sort_by_key(|info| info.row);
+    let mut infos = infos.into_iter().peekable();
+    let mut packed = Vec::new();
+    let mut i = 0;
+    let add = |row: u16, from: usize, to: usize, out: &mut read::Sheet| -> Result<()> {
+        if limits.max_cols > 0 && to - from > limits.max_cols {
+            return Err(Fail::Error(format!("Max column count ({}) exceeded", limits.max_cols)));
+        }
+        out.rows.push(u32::from(row) + 1);
+        out.ends.push(to as u32);
+        if limits.max_rows > 0 && out.rows.len() > limits.max_rows {
+            return Err(Fail::Error(format!("Max row count ({}) exceeded", limits.max_rows)));
+        }
+        Ok(())
+    };
+    let mut take_info = |info: &RowInfo, at: usize| {
+        // the first bit says that it is the height of all rows
+        let height = if info.height & 0x8000 != 0 { 0 } else { info.height };
+        let is_own = info.flags & OWN_HEIGHT != 0 || (height != default_height && height > 0);
+        let height = if is_own { height } else { 0 };
+        let flags = info.flags & (7 | HIDDEN | OWN_STYLE);
+        if height == 0 && flags == 0 {
+            return false;
+        }
+        let style = if flags & OWN_STYLE != 0 { u32::from(info.style & 0xfff) + 1 } else { 0 };
+        packed.extend([at as u32, u32::from(height), u32::from(flags & (7 | HIDDEN)), style]);
+        true
+    };
+    loop {
+        let row = cells.get(i).copied();
+        while let Some(info) = infos.next_if(|info| row.is_none_or(|row| info.row < row)) {
+            // the last one of a row counts
+            if infos.peek().is_none_or(|next| next.row != info.row) && take_info(&info, out.rows.len()) {
+                add(info.row, i, i, out)?;
+            }
+        }
+        let Some(row) = row else {
+            return Ok(packed);
+        };
+        while let Some(info) = infos.next_if(|info| info.row == row) {
+            if infos.peek().is_none_or(|next| next.row != row) {
+                take_info(&info, out.rows.len());
+            }
+        }
+        let from = i;
+        while cells.get(i) == Some(&row) {
+            i += 1;
+        }
+        add(row, from, i, out)?;
+    }
+}
+
+/// Two merges that share a cell are not possible, and each merged cell is an object in JavaScript
+fn separate_merges(mut merges: Vec<[u16; 4]>, not_read: &mut NotRead, budget: &mut Budget) -> Result<Vec<u32>> {
+    merges.sort_by_key(|merge| (merge[0], merge[1]));
+    // for each column, the first row without a merge
+    let mut free = vec![0u32; usize::from(MAX_COLS)];
+    let mut out = Vec::new();
+    for [top, left, bottom, right] in merges {
+        if bottom < top || right < left || right >= MAX_COLS {
+            not_read.add("mergedCells", 1);
+            continue;
+        }
+        if (top, left) == (bottom, right) {
+            continue;
+        }
+        let cols = &mut free[usize::from(left)..=usize::from(right)];
+        budget.spend(cols.len())?;
+        if cols.iter().any(|free| *free > u32::from(top)) {
+            not_read.add("mergedCells", 1);
+            continue;
+        }
+        cols.fill(u32::from(bottom) + 1);
+        budget.spend(cols.len() * (usize::from(bottom - top) + 1) * MERGED_CELL_SIZE)?;
+        out.extend([top, left, bottom, right].map(|at| u32::from(at) + 1));
+    }
+    Ok(out)
+}
+
+/// Where a link goes. MS-XLS 2.4.140 and MS-OSHARED 2.3.7.1
+fn link(r: &Record) -> Option<([u16; 4], String)> {
+    const URL: [u8; 4] = [0xe0, 0xc9, 0xea, 0x79];
+    const FILE: [u8; 4] = [0x03, 0x03, 0x00, 0x00];
+    let range = [r.u16(0)?, r.u16(4)?, r.u16(2)?, r.u16(6)?];
+    let mut reader = r.reader(28);
+    let flags = reader.u32()?;
+    let text = |reader: &mut Reader, bytes: usize| -> Option<String> {
+        let mut text = String::new();
+        reader.wide(bytes / 2, true, &mut text)?;
+        reader.skip(bytes % 2)?;
+        Some(text.split('\0').next().unwrap_or("").to_string())
+    };
+    let string = |reader: &mut Reader| -> Option<String> {
+        let count = reader.u32()? as usize;
+        text(reader, count.checked_mul(2)?)
+    };
+    let mut target = String::new();
+    // the text to show, and the window
+    if flags & 0x10 != 0 {
+        string(&mut reader)?;
+    }
+    if flags & 0x80 != 0 {
+        string(&mut reader)?;
+    }
+    if flags & 0x101 == 0x101 {
+        target = string(&mut reader)?;
+    } else if flags & 1 != 0 {
+        let id: [u8; 4] = [reader.u8()?, reader.u8()?, reader.u8()?, reader.u8()?];
+        reader.skip(12)?;
+        match id {
+            URL => {
+                let bytes = reader.u32()? as usize;
+                target = text(&mut reader, bytes)?;
+            }
+            FILE => {
+                let up = reader.u16()?;
+                let count = reader.u32()? as usize;
+                let mut short = String::new();
+                reader.narrow(count, &CodePage::new(1252), &mut short)?;
+                target = short.trim_end_matches('\0').to_string();
+                reader.skip(24)?;
+                if reader.u32()? > 0 {
+                    let bytes = reader.u32()? as usize;
+                    reader.skip(2)?;
+                    target = text(&mut reader, bytes)?;
+                }
+                target = "..\\".repeat(usize::from(up.min(64))) + &target;
+            }
+            _ => return None,
+        }
+    }
+    if flags & 8 != 0 {
+        target = format!("{target}#{}", string(&mut reader)?);
+    }
+    (!target.is_empty()).then_some((range, target))
+}
+
+/// Finds the cells of a link. False if there is none for it: ExcelJS has a link in place of a
+/// formula, and the formula is worth more
+fn link_cells(sheet: &read::Sheet, range: [u16; 4], index: u32, places: &mut Vec<u32>, budget: &mut Budget) -> Result<bool> {
+    let [top, left, bottom, right] = range.map(|at| u32::from(at) + 1);
+    let mut found = false;
+    let first = sheet.rows.partition_point(|row| *row < top);
+    for k in first..sheet.rows.len() {
+        let row = sheet.rows[k];
+        if row > bottom {
+            break;
+        }
+        budget.spend(8)?;
+        let from = if k > 0 { sheet.ends[k - 1] as usize } else { 0 };
+        let cols = &sheet.cols[from..sheet.ends[k] as usize];
+        let start = cols.partition_point(|col| *col < left);
+        for (i, col) in cols[start..].iter().enumerate().take_while(|(_, col)| **col <= right) {
+            let kind = sheet.types[from + start + i];
+            budget.spend(8)?;
+            // in a range only the cells with something to show, and always the first one
+            if kind & FORMULA != 0 || (kind == EMPTY && (row, *col) != (top, left)) {
+                continue;
+            }
+            budget.spend(LINK_SIZE)?;
+            places.extend([row, *col, index]);
+            found = true;
+        }
+    }
+    Ok(found)
+}
