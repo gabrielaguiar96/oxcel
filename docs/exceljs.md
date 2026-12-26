@@ -2402,6 +2402,9 @@ However there are some differences...
 
 As seen above, the WorkbookWriter will typically require the output stream or file to be specified in the constructor.
 
+The properties, the page setup and the views of a worksheet are written with its first committed row.
+ What you change in them after that is not in the file.
+
 **Committing Data**
 
 When a worksheet row is ready, it should be committed so that the row object and contents can be freed.

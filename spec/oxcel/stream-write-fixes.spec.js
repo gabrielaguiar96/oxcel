@@ -58,4 +58,49 @@ describe('streaming writer, corrections', () => {
     });
     expect(book.getWorksheet('a').getSheetValues().slice(1).map(row => row.slice(1))).to.deep.equal([[1, 2], [5, 4], [6]]);
   });
+
+  describe('what is set after addWorksheet', () => {
+    const views = [{state: 'frozen', xSplit: 1, ySplit: 2}];
+
+    it('views', async () => {
+      const {book} = await write(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.addRow([1]);
+        ws.views = views;
+        expect(ws.views).to.equal(views);
+        ws.addRow([2]).commit();
+      });
+      expect(book.getWorksheet('a').views[0]).to.include({state: 'frozen', xSplit: 1, ySplit: 2});
+    });
+
+    it('views of a sheet without rows', async () => {
+      const {book, files} = await write(wb => {
+        wb.addWorksheet('a').views = views;
+      });
+      expect(book.getWorksheet('a').views[0]).to.include({state: 'frozen', ySplit: 2});
+      expect(files[SHEET].match(/<sheetViews>/g).length).to.equal(1);
+    });
+
+    it('properties and pageSetup', async () => {
+      const {files} = await write(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.properties.tabColor = {argb: 'FF00FF00'};
+        ws.properties.defaultRowHeight = 30;
+        ws.pageSetup.fitToPage = true;
+        ws.addRow([1]).commit();
+      });
+      expect(files[SHEET]).to.include('<tabColor rgb="FF00FF00"/>');
+      expect(files[SHEET]).to.include('defaultRowHeight="30"');
+      expect(files[SHEET]).to.include('fitToPage="1"');
+    });
+
+    it('keeps the order of the files', async () => {
+      const {files} = await write(wb => {
+        const [a, b] = [wb.addWorksheet('a'), wb.addWorksheet('b')];
+        b.addRow([1]).commit();
+        a.addRow([1]).commit();
+      });
+      expect(Object.keys(files).filter(name => /sheet\d/.test(name))).to.deep.equal([SHEET, 'xl/worksheets/sheet2.xml']);
+    });
+  });
 });
