@@ -1366,6 +1366,8 @@ On commit:
   `calculatedColumnFormula` of its column.
 * The formulas in the table that look at cells of the table follow them.
   Formulas in other places do not change, as with `worksheet.spliceRows`.
+* A new name for the table or a column goes to the header and the totals, but
+  not to the other formulas that use it, like `Sales[[#This Row],[Amount]]`.
 * If the table grows over cells that are not empty, there is an error and
   nothing changes. Excel moves those cells down.
 

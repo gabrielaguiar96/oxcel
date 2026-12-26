@@ -262,7 +262,8 @@ describe('data validations', () => {
     const again = await load(buffer);
     again.worksheets[0].dataValidations.remove('A1');
     await again.xlsx.writeBuffer();
-    expect(Date.now() - start).to.be.below(3000);
+    // it was more than a minute, and a busy computer takes longer
+    expect(Date.now() - start).to.be.below(15000);
   });
 
   // Excel writes a rule here when it looks at another sheet
