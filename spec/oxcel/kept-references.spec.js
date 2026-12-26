@@ -259,6 +259,40 @@ describe('a cell that something of a file names', function() {
     expect(linksOf('Copy')).to.deep.equal(['$C$2', '\'Copy\'!$C$4']);
   });
 
+  it('of a control of a dialog sheet goes with its sheet too', async () => {
+    const workbook = await loadAll(parts => {
+      replace(parts, 'xl/dialogsheets/sheet1.xml', '</dialogsheet>', '<legacyDrawing r:id="rId1"/></dialogsheet>');
+      parts['xl/dialogsheets/_rels/sheet1.xml.rels'] = rels({rId1: [`${REL}/vmlDrawing`, '../drawings/vmlDrawing9.vml']});
+      parts['xl/drawings/vmlDrawing9.vml'] =
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s5121"><x:ClientData ObjectType="Checkbox"><x:FmlaMacro>[0]!Hello</x:FmlaMacro><x:FmlaLink>Data!$C$3</x:FmlaLink><x:FmlaRange>$C$3</x:FmlaRange></x:ClientData></v:shape></xml>';
+    });
+    const worksheet = workbook.getWorksheet('Data');
+    worksheet.insertRow(3, []);
+    worksheet.name = 'New';
+    const file = await write(workbook);
+    const [text] = file.names.filter(name => /\.vml$/.test(name)).map(name => file.text(name)).filter(xml => /_s5121/.test(xml));
+    // that without a sheet is about no sheet with cells
+    expect(allOf(text, /<x:Fmla\w+>([^<]*)/g)).to.deep.equal(['[0]!Hello', '\'New\'!$C$4', '$C$3']);
+  });
+
+  it('of a pivot table that is gone does not make Excel read other cells', async () => {
+    const cacheOf = async (change, ref = 'ref="A1:D4"') => {
+      const workbook = await loadAll(parts => replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', 'ref="A1:D4"', ref));
+      const worksheet = workbook.getWorksheet('Data');
+      for (let row = 1; row <= 9; row++) worksheet.getCell(row, 16).value = row;
+      change(worksheet);
+      const file = await write(workbook);
+      const text = file.text(file.names.find(name => /pivotCacheDefinition\d+\.xml$/.test(name)));
+      return [/<worksheetSource [^>]*?ref="([^"]*)"/.exec(text)[1], / refreshOnLoad="1"/.test(text)];
+    };
+    expect(await cacheOf(() => {})).to.deep.equal(['A1:D4', false]);
+    expect(await cacheOf(worksheet => worksheet.spliceColumns(1, 4))).to.deep.equal(['A1:D4', false]);
+    expect(await cacheOf(worksheet => worksheet.spliceRows(1, 4))).to.deep.equal(['A1:D4', false]);
+    // with some of it left, and with whole columns, that oxcel does not read
+    expect(await cacheOf(worksheet => worksheet.spliceRows(3, 1))).to.deep.equal(['A1:D3', true]);
+    expect(await cacheOf(worksheet => worksheet.spliceRows(3, 1), 'ref="A:D"')).to.deep.equal(['A:D', true]);
+  });
+
   it('is not what only looks like one', async () => {
     const formulas = [
       ['IF($C$3="Wow! $C$3",$C$3,"it\'s")', 'IF($C$4="Wow! $C$3",$C$4,"it\'s")'],
