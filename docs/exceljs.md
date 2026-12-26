@@ -3029,7 +3029,7 @@ A good file can have items too. Only those with the feature `parts` say that the
 | Feature | What the file has |
 | ------- | ----------------- |
 | `parts` | A part that is missing or damaged. Some of the data may not be there |
-| `formulas` | Cells of this worksheet whose formula is `''`, because they share the formula of a cell that comes later or is not there, because it is a data table, or because the formula has more than 32,768 letters (or all those of the file together more than a billion). Their result is there. All other shared formulas have their text |
+| `formulas` | Cells of this worksheet whose formula is `''`, because they share the formula of a cell that comes later or is not there, because it is a data table, or because the formula has more than 32,768 letters (or those with more than 1,000 have together more than a billion in the file). Their result is there. All other shared formulas have their text |
 | `charts`, `images`, `diagrams` | Charts, images and SmartArt |
 | `shapes` | Drawings with none of the others in them. They may have shapes or text boxes |
 | `tables`, `pivotTables`, `queryTables`, `slicers` | Tables, pivot tables, queries or a data model, slicers and timelines. The cells are there |

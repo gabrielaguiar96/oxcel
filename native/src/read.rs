@@ -743,12 +743,18 @@ fn parse_cell(
             let shared = share
                 .as_ref()
                 .filter(|share| is_stream && share.kind.as_deref() == Some("shared"))
-                .filter(|share| text.is_empty() || share.reference.as_deref().is_some_and(|area| !area.is_empty()));
+                .filter(|share| {
+                    text.is_empty() || share.reference.as_deref().is_some_and(|area| !area.is_empty())
+                });
             let at = match shared {
                 Some(share) => {
                     let part = |text: &Option<String>| text.clone().unwrap_or_default();
                     // see lib/engine/types.js
-                    s.formulas.push(&format!("\0{}\0{}\0{text}", part(&share.si), part(&share.reference)))
+                    s.formulas.push(&format!(
+                        "\0{}\0{}\0{text}",
+                        part(&share.si),
+                        part(&share.reference)
+                    ))
                 }
                 None => s.formulas.push(text),
             } as u32;

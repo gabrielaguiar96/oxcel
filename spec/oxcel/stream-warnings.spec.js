@@ -176,6 +176,23 @@ describe('the warnings of a stream', () => {
       expect(formulasOf(warnings)).to.deep.equal([['formulas', 'S', 1]]);
     });
 
+    it('come if there are too many long ones, and never for short ones', async () => {
+      const [short, long] = [100, 500].map(n => `${'A2+'.repeat(n)}A2`);
+      const buffer = await file(
+        `<c r="A1"><f t="shared" ref="A1:C1" si="0">${short}</f></c><c r="B1"><f t="shared" si="0"/></c>` +
+          `<c r="D1"><f t="shared" ref="D1:F1" si="1">${long}</f></c><c r="E1"><f t="shared" si="1"/></c><c r="F1"><f t="shared" si="1"/></c>`
+      );
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), {});
+      // room for one more
+      reader._moved.count = 2 ** 30 - long.length;
+      const formulas = [];
+      for await (const sheet of reader) for await (const row of sheet) row.eachCell(cell => formulas.push(cell.value.formula, cell.value.formula));
+      const right = (text, letter) => text.replace(/A/g, letter);
+      expect(formulas.filter((text, i) => i % 2)).to.deep.equal([short, right(short, 'B'), long, right(long, 'B'), '']);
+      expect(formulas.filter((text, i) => !(i % 2))).to.deep.equal(formulas.filter((text, i) => i % 2));
+      expect(formulasOf(reader.warnings)).to.deep.equal([['formulas', 'S', 1]]);
+    });
+
     it('come if more than the memory for them is used', async () => {
       const long = `"${'x'.repeat(8000)}"&amp;`;
       const rows = [`<row r="1">${SHARED}</row>`];
