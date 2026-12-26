@@ -299,6 +299,63 @@ const expectSame = (bytes, expected) => {
     expect(parts['xl/activeX/activeX2.xml']).to.not.contain('license');
   });
 
+  describe('a picture of cells', () => {
+    const cameraOf = (id, ...tokens) => object(id, 0x81, formula(cat(...tokens)));
+    const area = [u8(0x3b), u16(0, 0, 9, 0, 2)];
+    const linksOf = all => Object.entries(all).filter(([name]) => /drawings\/drawing\d\.xml$/.test(name))
+      .flatMap(([, text]) => Array.from(text.matchAll(/<a14:cameraTool [^>]*cellRange="([^"]*)"/g), ([, cells]) => cells));
+    // one in the same sheet, one in another, and one with a name
+    const read = async (shapes, name) => {
+      const globals = [X.font('Arial'), X.xf(), pictures];
+      const book = X.record(0x1ae, u16(2, 0x401));
+      const places = X.record(0x17, u16(1, 0, 1, 1));
+      const sheets = [{name: 'Sheet1', records: [X.number(0, 0, 1), X.drawing(shapes)]}, {name: 'My data', records: [X.number(0, 0, 1)]}];
+      return save(X.container({Workbook: X.stream({sheets, globals, after: [book, places, ...(name || [])]})}));
+    };
+
+    it('shows the same cells, and is an image as before', async () => {
+      const shapes = [
+        {props: [...props, [258, 6554]], anchor, object: cameraOf(1, u8(0x25), u16(1, 3, 1, 2))},
+        {props, anchor, object: cameraOf(2, ...area)},
+      ];
+      const {workbook, parts, again, partsAgain} = await read(shapes);
+      expect(warningsOf(workbook)).to.deep.equal([]);
+      expect(warningsOf(again)).to.deep.equal([]);
+      const cells = ['$B$2:$C$4', "'My data'!$A$1:$C$10"].map(text => text.replace(/'/g, '&apos;'));
+      expect(linksOf(parts)).to.deep.equal(cells);
+      expect(linksOf(partsAgain)).to.deep.equal(cells);
+      expect(workbook.worksheets[0].getImages()).to.have.length(2);
+      expect(again.worksheets[0].getImages()).to.have.length(2);
+      expect(parts['xl/drawings/drawing1.xml']).to.contain('<a:srcRect l="10001"/>');
+    });
+
+    it('stays in its group', async () => {
+      const group = {
+        anchor: [2, 1, 0, 1, 0, 5, 0, 9, 0],
+        object: X.object(0, 1),
+        box: [0, 0, 1000, 1000],
+        children: [
+          {type: 1, child: [0, 0, 1000, 1000], object: X.object(2, 2)},
+          {type: 75, props, child: [0, 0, 500, 500], object: cameraOf(3, u8(0x24), u16(4, 0))},
+        ],
+      };
+      const {workbook, parts, partsAgain} = await read([group]);
+      expect(warningsOf(workbook)).to.deep.equal([]);
+      expect(linksOf(parts)).to.deep.equal(['$A$5']);
+      expect(linksOf(partsAgain)).to.deep.equal(['$A$5']);
+      expect(parts['xl/drawings/drawing1.xml']).to.match(/<xdr:grpSp>.*cameraTool.*<\/xdr:grpSp>/);
+    });
+
+    it('is only a picture if the cells are not known, with a warning', async () => {
+      const shapes = [[u8(0x3a), u16(9, 4, 0)], [], [u8(0x24, 1)]].map((tokens, i) => ({props, anchor, object: cameraOf(i + 1, ...tokens)}));
+      const {workbook, parts, again} = await read(shapes);
+      expect(warningsOf(workbook)).to.deep.equal([['embeddedObjects', 3]]);
+      expect(warningsOf(again)).to.deep.equal([]);
+      expect(linksOf(parts)).to.deep.equal([]);
+      expect(workbook.worksheets[0].getImages()).to.have.length(3);
+    });
+  });
+
   it('without a picture it is there too', async () => {
     const shape = {props: [], anchor, object: object(1, 1, placeOf('Word.Document.8', u32(1)))};
     const {workbook, parts, sheet, again} = await save(fileOf([shape], {MBD00000001: DOCUMENT}));

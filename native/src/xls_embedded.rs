@@ -60,7 +60,13 @@ enum Place {
     Controls(usize, usize),
 }
 
-pub struct Embedded {
+pub enum Embedded {
+    Data(Object),
+    /// the cells that a picture shows as they are now: a range or a name, or nothing if it is not known
+    Camera(Option<String>),
+}
+
+pub struct Object {
     flags: u16,
     /// of the picture
     format: u16,
@@ -98,7 +104,10 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
     // the formula is not one, if the object is here
     const IS_HERE: u8 = 0x02;
     let size = usize::from(record.u16(at).unwrap_or(0));
-    if flags & IS_CAMERA != 0 || record.u16(at + 2) != Some(5) || record.u8(at + 8) != Some(IS_HERE) {
+    if flags & IS_CAMERA != 0 {
+        return Ok(Some(Embedded::Camera(formula(context, record, at + 2, budget)?.filter(|cells| !cells.is_empty()))));
+    }
+    if record.u16(at + 2) != Some(5) || record.u8(at + 8) != Some(IS_HERE) {
         return Ok(None);
     }
     let mut class = String::new();
@@ -144,7 +153,7 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
     }
     budget.spend(class.len() + license.iter().flatten().map(String::len).sum::<usize>() + 200)?;
     let [cell, range] = references;
-    Ok(Some(Embedded {
+    Ok(Some(Embedded::Data(Object {
         flags,
         format,
         class,
@@ -152,7 +161,7 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
         cell,
         range,
         license,
-    }))
+    })))
 }
 
 /// The key that the control asks for before somebody may change it. The size is always even, because
@@ -172,8 +181,24 @@ fn license_of(record: &Record, at: usize, size: usize) -> Option<String> {
 }
 
 impl Embedded {
-    /// `,"data":{...}`, and the bytes go to `media`
     pub fn json(&self, stores: &Stores, out: &mut String, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
+        match self {
+            Embedded::Data(object) => object.json(stores, out, media, budget)?,
+            Embedded::Camera(cells) => {
+                out.push_str(",\"camera\":");
+                match cells {
+                    Some(cells) => quote(cells, out),
+                    None => out.push_str("null"),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Object {
+    /// `,"data":{...}`, and the bytes go to `media`
+    fn json(&self, stores: &Stores, out: &mut String, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         let file = self.data(stores, budget)?;
         let _ = write!(out, ",\"data\":{{\"flags\":{},\"format\":{},\"class\":", self.flags, self.format);
         if self.class.is_empty() && file.is_some() {
