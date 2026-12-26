@@ -15,12 +15,36 @@ exports.parts = async buffer => {
   return parts;
 };
 
+// The format fixes the order of the elements of a sheet
+exports.ORDER =
+  'sheetPr dimension sheetViews sheetFormatPr cols sheetData sheetProtection autoFilter mergeCells conditionalFormatting dataValidations hyperlinks printOptions pageMargins pageSetup headerFooter rowBreaks colBreaks drawing legacyDrawing picture tableParts extLst'.split(
+    ' '
+  );
+
+// ExcelJS breaks it at times, and Excel may refuse the file. This puts right what follows the rows
+const END = '</sheetData>';
+const inOrder = xml => {
+  const at = xml.lastIndexOf(END);
+  if (at < 0) return xml;
+  const place = element => exports.ORDER.indexOf(/\w+/.exec(element)[0]);
+  const rest = xml
+    .slice(at + END.length)
+    .replace(/(?:<(\w+)(?: [^>]*?)?(?:\/>|>[^]*?<\/\1>))+/, all =>
+      all
+        .match(/<(\w+)(?: [^>]*?)?(?:\/>|>[^]*?<\/\1>)/g)
+        .sort((x, y) => place(x) - place(y))
+        .join('')
+    );
+  return xml.slice(0, at + END.length) + rest;
+};
+
 exports.expectSameParts = (actual, expected) => {
   expect(Object.keys(actual)).to.deep.equal(Object.keys(expected));
   Object.keys(expected).forEach(name => {
     if (actual[name].equals(expected[name])) return;
     const a = actual[name].toString();
-    const b = expected[name].toString();
+    const b = /worksheets\/sheet\d+\.xml$/.test(name) ? inOrder(expected[name].toString()) : expected[name].toString();
+    if (a === b) return;
     let i = 0;
     while (a[i] === b[i]) i++;
     const from = Math.max(0, i - 120);

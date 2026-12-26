@@ -104,6 +104,7 @@ jobs:
           - {on: ubuntu-24.04-arm, node: 24}
           - {on: ubuntu-latest, node: 24, image: 'node:24-alpine'}
           - {on: macos-latest, node: 24, bun: true}
+          - {on: macos-15-intel, node: 24}
           - {on: windows-latest, node: 24, bun: true, suite: true}
     runs-on: ${{ matrix.on }}
     container: ${{ matrix.image }}
