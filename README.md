@@ -40,19 +40,19 @@ It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and mu
 <!-- table -->
 | | | ExcelJS → oxcel | Faster | First call in the process | Faster | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| Write plain values | Node 24 | 2.58 s → 0.16 s | **16×** | 2.96 s → 0.20 s | **15×** | 790 → 168 MB |
-| Write a formatted export | Node 24 | 2.67 s → 0.18 s | **15×** | 3.04 s → 0.28 s | **11×** | 795 → 200 MB |
-| Read every cell | Node 24 | 1.53 s → 0.19 s | **7.9×** | 1.72 s → 0.20 s | **8.6×** | 409 → 153 MB |
-| Write plain values | Bun 1.5 | 1.93 s → 0.10 s | **19×** | 2.34 s → 0.24 s | **9.9×** | 519 → 143 MB |
-| Write a formatted export | Bun 1.5 | 1.90 s → 0.15 s | **13×** | 2.36 s → 0.32 s | **7.4×** | 535 → 152 MB |
-| Read every cell | Bun 1.5 | 1.61 s → 0.10 s | **17×** | 1.87 s → 0.24 s | **7.9×** | 353 → 129 MB |
+| Write plain values | Node 24 | 1.88 s → 0.10 s | **18×** | 2.19 s → 0.15 s | **15×** | 791 → 157 MB |
+| Write a formatted export | Node 24 | 1.94 s → 0.14 s | **14×** | 2.18 s → 0.26 s | **8.4×** | 796 → 178 MB |
+| Read every cell | Node 24 | 1.13 s → 0.16 s | **7.0×** | 1.25 s → 0.17 s | **7.2×** | 417 → 155 MB |
+| Write plain values | Bun 1.5 | 1.44 s → 0.08 s | **19×** | 1.67 s → 0.20 s | **8.4×** | 517 → 148 MB |
+| Write a formatted export | Bun 1.5 | 1.38 s → 0.14 s | **10×** | 1.76 s → 0.29 s | **6.0×** | 530 → 157 MB |
+| Read every cell | Bun 1.5 | 1.32 s → 0.08 s | **16×** | 1.66 s → 0.22 s | **7.5×** | 340 → 134 MB |
 <!-- /table -->
 
 - *Write plain values* is `addRow` and `writeBuffer`, with the values ready. *Write a formatted export* starts from text: it also converts dates and money, and sets formats, widths, a header and a filter. *Read every cell* is `load` and a look at each cell.
-- The times are the median of separate processes, after a first call. The first call has its own column, because the runtime has yet to compile the code.
+- The times are the median of separate processes, after a first call. The first call has its own column, with the time that the library takes to load, because the runtime has yet to compile the code.
 - There is no database and no network in these numbers. If your export takes 5 s and 3 s of them are the query, oxcel can only help with the other 2.
 - The peak memory is that of a whole process that does the work once. About 100 MB of it (70 MB when reading) is Node and the input data, which are there before the work starts.
-- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/51897033204) did the same work, and the table is the one in the middle. With Node, the gains on the three were 14.9× to 16.4×, 14.9× to 15.5× and 7.8× to 8.2×. All the results are in [bench/results](bench/results).
+- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/51959075703) did the same work, and the table is the one in the middle. With Node, the gains on the three were 18.2× to 20.2×, 13.1× to 15.2× and 7.0× to 7.1×. All the results are in [bench/results](bench/results).
 - To run it yourself you need Rust, because it builds the engine. The work that is measured is in [bench/cases.js](bench/cases.js).
 
 ```sh
@@ -67,10 +67,10 @@ The same work on the same machine with Node 24, after a first call. Each library
 <!-- others -->
 | | Write plain values | Peak memory | Write a formatted export | Peak memory | Read every cell | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.58 s | 790 MB | 2.67 s | 795 MB | 1.53 s | 409 MB |
-| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.77 s | 320 MB | 0.92 s | 373 MB | 0.80 s | 387 MB |
-| [documonster](https://github.com/documonster/documonster) 0.36.0 | 1.39 s | 435 MB | 1.47 s | 439 MB | 1.39 s | 348 MB |
-| oxcel | 0.16 s | 168 MB | 0.18 s | 200 MB | 0.19 s | 153 MB |
+| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 1.88 s | 791 MB | 1.94 s | 796 MB | 1.13 s | 417 MB |
+| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.58 s | 319 MB | 0.69 s | 370 MB | 0.52 s | 388 MB |
+| [documonster](https://github.com/documonster/documonster) 0.36.0 | 0.93 s | 438 MB | 0.95 s | 439 MB | 0.97 s | 368 MB |
+| oxcel | 0.10 s | 157 MB | 0.14 s | 178 MB | 0.16 s | 155 MB |
 <!-- /others -->
 
 hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as ODS or PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
@@ -217,7 +217,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
 | `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for, or that sheet has no rows |
 | `OXCEL_PASSWORD` | It has a password |
-| `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word |
+| `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word. The message says if it is an .ods, an .xlsb, a web page with the name of an .xls, or a CSV without `format` |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
 | `OXCEL_BUSY` | There was no turn for it in `timeoutMs` |
 | `OXCEL_NOT_STARTED` | The process did not start, or [its file](#in-a-bundle) is not there |
@@ -241,7 +241,7 @@ The list has the sheets in the order of Excel, also those without rows: their `t
 - **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
 - **Damaged files.** `warnings` is the `workbook.warnings` of an ordinary read, the same list in each block. An item with the feature `parts` says that a part of the file is missing or damaged, and which one. If there is no data without that part, the read is an `OXCEL_INVALID_FILE`, and `error.part` is its name.
 - **Dates** of a CSV are in UTC, as those of an Excel file always are. `workbook.csv.read` uses the time zone of the server.
-- **Memory.** The process watches itself every 5 ms, and the system refuses it more than about 128 MB over the limit. Linux does it with `RLIMIT_DATA`, Windows with a job, macOS with `RLIMIT_AS`. With Bun on Linux and macOS, that second limit leaves about 1 GB more for the objects of JavaScript, and only the first one stops them earlier. Without the Rust engine there is only the first one. If a whole Linux machine has no memory left, the system ends this process before your server.
+- **Memory.** The process watches itself every 5 ms, and the system refuses it more than about 128 MB over the limit. Linux does it with `RLIMIT_DATA`, Windows with a job, macOS with `RLIMIT_AS`. With Bun on Linux and macOS, that second limit leaves about 1 GB more for the objects of JavaScript, and only the first one stops them earlier. Without the Rust engine there is only the first one. If the system refuses the second one, there is a warning with the feature `memory`, in `warnings` of each block and of `listSheets`. If a whole Linux machine has no memory left, the system ends this process before your server.
 - **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files. Your server does not trust it: what it sends is JSON, and the server checks its size, its order and each value, and counts your limits again.
 - **Time.** Each read has a new process, and nothing of a file is there for the next one. That costs 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
 - It is not in the browser. It is tested with Node 18, 20 and 24 and with Bun.
@@ -360,6 +360,7 @@ All are environment variables, and all are optional.
 - All the rules of conditional formatting that Excel makes are still there after you read a file and write it: duplicate and unique values, texts at the start or the end, and the ones that look at another sheet. ExcelJS loses some, makes an error for others, or writes a file that needs a repair. A format that takes something away from a cell, such as its bold or a border, does so in the new file too, until you change that style. A rule that begins with a text is `type: 'containsText'` with `operator: 'beginsWith'`, as the other texts.
 - A data bar that has no part for Excel 2010 in the file, as in Excel 2007, gets none, and keeps its `minLength` and `maxLength` (10 and 90 if the file does not say). ExcelJS adds one with 0 and 100, so the bars get another length.
 - A cell with a formula and a link keeps the formula in the file. `cell.value` is `{text, hyperlink}`, as in ExcelJS, which loses the formula. A new value takes the place of both.
+- A cell with a link and a number, a date, `true`, `false` or an error keeps that value in the file: `{text: 5, hyperlink}` is the number 5 with a link, and `SUM` counts it. In the file of ExcelJS it is a text, or the text of an object for `{text: 0, hyperlink}` and `{text: false, hyperlink}`. For a text, give one: `{text: '5', hyperlink}`.
 - A link of many cells is one link again in the file, and so are the links of formulas and of empty cells, which `cell.value` does not show. ExcelJS loses them.
 - A value in a cell that a merge covers is still in the file, and Excel shows it again when the merge goes away. ExcelJS loses it. `cell.value` is the one of the first cell, as in ExcelJS, and `null` after `unMergeCells`.
 - The same picture more than once in a sheet, or two sheets with different pictures, show the right ones. ExcelJS mixes them up. Pictures whose file has any name (`Image 1.png`) are read, and the types of `.emf`, `.svg` and `.wmf` are right. A file with an empty picture can be written, with the picture as it came. In ExcelJS that is an error.
