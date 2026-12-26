@@ -1,22 +1,37 @@
-const {slowSteps} = require('../../bench/speed');
+const {RULES, compare} = require('../../bench/speed');
 
 // one process: 3 calls that take this time each
 const run = time => ({load: [90], write: [time, time, time], read: [50, 50, 50], save: [20, 20, 20], cpu: [900]});
-const pairs = list => ({links: list.map(([base, head]) => ({base: run(base), head: run(head)}))});
+const slower = (list, [rule] = RULES.node) => {
+  const links = list.map(([base, head]) => ({base: run(base), head: run(head)}));
+  return compare({links}, rule).filter(row => row.slower);
+};
+// 8 pairs, with this change in each
+const pairs = changes => changes.map(change => [100, 100 + change]);
 
 describe('The speed check of a pull request', () => {
   it('finds the step that is slower, and only that one', () => {
-    const [slow, ...others] = slowSteps(pairs([[100, 130], [101, 128], [99, 131]]));
-    expect([slow.name, slow.step, Math.round(slow.slower * 10)]).to.deep.equal(['links', 'write', 3]);
+    const [slow, ...others] = slower(pairs([5, 6, 4, 5, 7, 5, 4, 5]));
+    expect([slow.name, slow.step, Math.round(slow.change * 100), slow.lost]).to.deep.equal(['links', 'write', 5, 8]);
     expect(others).to.deep.equal([]);
   });
 
-  it('does not mind a machine that gets slower for both, or one bad moment', () => {
-    expect(slowSteps(pairs([[100, 101], [200, 199], [150, 151]]))).to.deep.equal([]);
-    expect(slowSteps(pairs([[100, 101], [100, 400], [100, 99]]))).to.deep.equal([]);
+  it('does not mind a machine that gets slower for both, or some bad moments', () => {
+    expect(slower([100, 200, 150, 300, 100, 200, 150, 300].map((time, k) => [time, time + (k % 2)]))).to.deep.equal([]);
+    expect(slower(pairs([300, 200, 100, 0, 0, 0, -1, 1]))).to.deep.equal([]);
   });
 
-  it('does not mind a faster one', () => {
-    expect(slowSteps(pairs([[100, 50], [100, 51], [100, 49]]))).to.deep.equal([]);
+  it('does not take steps that go up and down for a loss', () => {
+    // the middle is over the limit, but head wins in 3 of the 8
+    expect(slower(pairs([20, 20, 10, 10, 10, -10, -20, -20]))).to.deep.equal([]);
+  });
+
+  it('does not mind a faster one, or one inside the limit', () => {
+    expect(slower(pairs([-50, -51, -49, -50, -50, -50, -50, -50]))).to.deep.equal([]);
+    expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]))).to.deep.equal([]);
+  });
+
+  it('finds a smaller loss before a release', () => {
+    expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]), RULES.release)).to.have.length(1);
   });
 });

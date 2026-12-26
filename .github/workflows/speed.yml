@@ -1,6 +1,7 @@
 # Is a pull request slower than main? Both do the same work on the same machine, by turns.
-# Before a release, run it by hand against the last one: many small losses do not show in any of the
-# pull requests.
+# Before each release it must run by hand against the last one, because many small losses do not show in
+# any of the pull requests: gh workflow run speed.yml -f base=v0.2.0
+# By hand it has more rounds and a lower limit (bench/speed.js).
 name: Speed
 on:
   pull_request:
@@ -32,7 +33,7 @@ jobs:
         runtime: [node, bun]
     name: speed (${{ matrix.runtime }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.base && 60 || 20 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,9 +45,10 @@ jobs:
         uses: oven-sh/setup-bun@v2
       - run: npm install --no-audit --no-fund
       # in a pull request, HEAD is the merge with main, and main is its first parent
-      - run: node bench/speed.js "$BASE" HEAD ${{ matrix.runtime }} speed.json
+      - run: node bench/speed.js "$BASE" HEAD ${{ matrix.runtime }} speed.json $RELEASE
         env:
           BASE: ${{ inputs.base || 'HEAD^1' }}
+          RELEASE: ${{ inputs.base && '--release' }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

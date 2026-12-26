@@ -1,8 +1,9 @@
 /* eslint-disable no-console, node/no-unsupported-features/es-builtins */
 // Is a commit slower than another one? Fails if it is:
-//   node bench/speed.js base head [node|bun] [results.json]
+//   node bench/speed.js base head [node|bun] [results.json] [--release]
 // base and head are commits, or folders that already have a binary. Both run the cases of this
 // folder, one process at a time, and change who goes first.
+// --release is for the last release against the next one: more rounds find smaller losses.
 // On Linux, BENCH_PREFIX="taskset -c 1" keeps it on one core.
 const {execFileSync} = require('child_process');
 const fs = require('fs');
@@ -54,77 +55,89 @@ const median = list => {
 const file = name => path.join(work, `${name}.xlsx`);
 const sum = list => list.reduce((a, b) => a + b, 0);
 
-// The steps of one process, in milliseconds
+const mean = list => sum(list) / list.length;
+
+// The steps of one process, in milliseconds. cpu is of the whole process
 const steps = ({load, call, write, read, save, cpu}) => {
   // the first call has the time to load the library
-  if (call) return {first: load[0] + call[0], warm: median(call.slice(1)), cpu: cpu[0]};
+  if (call) return {first: load[0] + call[0], warm: mean(call.slice(1)), cpu: cpu[0]};
   if (write.length === 1) return {first: sum([...load, ...write, ...read, ...save]), cpu: cpu[0]};
   return {write: sum(write), read: sum(read), save: sum(save), cpu: cpu[0]};
 };
 
-// How much slower head is: 0.1 is 10%. Each process of head is next to one of base, so a machine that
-// gets slower for a while changes both
-const compare = runs => {
-  const [bases, heads] = ['base', 'head'].map(side => runs.map(run => steps(run[side])));
-  return Object.keys(bases[0]).map(step => ({
-    step,
-    time: median(bases.map(times => times[step])),
-    slower: median(heads.map((times, k) => times[step] / bases[k][step])) - 1,
-  }));
+// What is noise: measured with the same commit on both sides, on 4 machines of GitHub for each
+// runtime. They do not count instructions, so all is time. A step is slower if the middle pair
+// is over the limit, and head loses in this many of the pairs. What looks slower is measured again,
+// with more pairs: of so many steps, some look slower by chance, but not two times.
+// With these numbers, less than 2 in 100 runs without a change fail.
+const RULES = {
+  node: [{limit: 0.03, pairs: 8, lost: 6}, {limit: 0.03, pairs: 20, lost: 16}],
+  bun: [{limit: 0.04, pairs: 8, lost: 6}, {limit: 0.04, pairs: 20, lost: 16}],
+  release: [{limit: 0.01, pairs: 10, lost: 7}, {limit: 0.01, pairs: 40, lost: 30}],
 };
 
-const LIMIT = 0.1;
-const slowSteps = (samples, print = () => {}) =>
-  Object.keys(samples).flatMap(name =>
-    compare(samples[name])
-      .map(row => ({name, ...row}))
-      .filter(row => {
-        print(row);
-        return row.slower > LIMIT;
-      })
-  );
+// How much slower head is: 0.1 is 10%. Each process of head is next to one of base, so a machine that
+// gets slower for a while changes both
+const compare = (samples, {limit, lost}) =>
+  Object.entries(samples).flatMap(([name, runs]) => {
+    const [bases, heads] = ['base', 'head'].map(side => runs.map(run => steps(run[side])));
+    return Object.keys(bases[0]).map(step => {
+      const changes = heads.map((times, k) => times[step] / bases[k][step] - 1);
+      const row = {name, step, time: median(bases.map(times => times[step])), change: median(changes)};
+      row.lost = changes.filter(change => change > 0).length;
+      return {...row, slower: row.change > limit && row.lost >= lost};
+    });
+  });
 
 const main = () => {
-  const [base, head, runtime = 'node', output] = process.argv.slice(2);
-  const {SPEED_CASES, SPEED_PAIRS = 10} = process.env;
+  const [base, head, runtime = 'node', output] = process.argv.slice(2).filter(arg => arg !== '--release');
+  const [quick, sure] = RULES[process.argv.includes('--release') ? 'release' : runtime];
+  const {SPEED_CASES} = process.env;
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
   const names = SPEED_CASES ? SPEED_CASES.split(',') : [...cases, ...many, 'small'];
   const sides = {base: checkout(base), head: checkout(head)};
-  const one = (side, name, laps, env) => {
+  const one = (side, name, laps) => {
     const args = [...prefix, runtime, path.join(__dirname, 'speed-one.js'), sides[side], name, file(name), laps].map(String);
-    const options = {env: {...process.env, NODE_ENV: 'production', ...env}, stdio: ['ignore', 'pipe', 'inherit']};
+    const options = {env: {...process.env, NODE_ENV: 'production'}, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
-  const line = ({name, step, time, slower}) =>
-    `${runtime} ${name.padEnd(15)}${step.padEnd(6)}${time.toFixed(1).padStart(8)} ms ${(slower * 100).toFixed(1).padStart(6)}%`;
-  const print = row => console.log(line(row));
   const pair = (name, k) => {
     const laps = {small: 1}[name] || (cases.includes(name) ? 5 : 3);
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
   };
   // all the cases in each round, so that a slow minute of the machine is not of one case
-  const measure = (list, pairs) => {
+  const measure = (list, rule) => {
     const samples = Object.fromEntries(list.map(name => [name, []]));
-    for (let k = 0; k < pairs; k++) list.forEach(name => samples[name].push(pair(name, k)));
-    return samples;
+    for (let k = 0; k < rule.pairs; k++) list.forEach(name => samples[name].push(pair(name, k)));
+    const rows = compare(samples, rule);
+    rows.forEach(({name, step, time, change, lost, slower}) =>
+      console.log(
+        `${runtime} ${name.padEnd(15)}${step.padEnd(6)}${time.toFixed(1).padStart(8)} ms`,
+        `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${rule.pairs}${slower ? '  <--' : ''}`
+      )
+    );
+    return {samples, slow: rows.filter(row => row.slower)};
   };
 
-  // the original code writes the files to read, the same for both
-  names.forEach(name => one('base', name, 0, {OXCEL_ENGINE: 'legacy'}));
-  const samples = measure(names, +SPEED_PAIRS);
-  const slow = slowSteps(samples, print);
-  // by chance, one step of so many can look slower. Not two times
-  const again = slow.length ? measure([...new Set(slow.map(({name}) => name))], 2 * SPEED_PAIRS) : {};
-  if (slow.length) console.log('\nThe slower ones again:');
-  const slower = slowSteps(again, print).filter(({name, step}) => slow.some(row => row.name === name && row.step === step));
+  // base writes the files to read, and both read the same ones
+  names.forEach(name => one('base', name, 0));
+  const results = [measure(names, quick)];
+  const {slow} = results[0];
+  let slower = [];
+  if (slow.length) {
+    console.log('\nThe slower ones again:');
+    results.push(measure([...new Set(slow.map(({name}) => name))], sure));
+    slower = results[1].slow.filter(({name, step}) => slow.some(row => row.name === name && row.step === step));
+  }
   if (output) {
     const cpu = os.cpus()[0].model.trim();
-    fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, samples, again}));
+    fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, results: results.map(({samples}) => samples)}));
   }
-  slower.forEach(row => console.log(`SLOWER ${line(row)}`));
-  if (slower.length) process.exitCode = 1;
+  slower.forEach(({name, step, change}) => console.log(`SLOWER: ${runtime} ${name} ${step}, ${(change * 100).toFixed(1)}%`));
+  if (!slower.length) console.log('\nNot slower');
+  process.exitCode = slower.length ? 1 : 0;
 };
 
 if (require.main === module) main();
-module.exports = {steps, compare, slowSteps};
+module.exports = {RULES, compare};
