@@ -24,6 +24,8 @@ pub struct Sheet<'a> {
 
 pub struct Strings<'a> {
     pub count: u32,
+    /// where the texts of the list are, in the same order
+    pub whole: &'a str,
     /// `list` may have a text more than once
     pub has_repeats: bool,
     pub list: Vec<&'a str>,
@@ -89,6 +91,60 @@ fn escape_text(out: &mut Vec<u8>, text: &str) {
     escape(out, &text[last..]);
 }
 
+/// Says of the parts of a long text, one after the other, if all their bytes are good. Most are, so to
+/// look at the long text is much faster than to look at each part
+pub struct Good<'a, F> {
+    text: &'a [u8],
+    is_good: F,
+    /// all is good from `start` to `end`
+    start: usize,
+    end: usize,
+    /// before this there is something else, or nobody knows
+    next: usize,
+}
+
+impl<'a, F: Fn(u8) -> bool> Good<'a, F> {
+    const STEP: usize = 64;
+
+    pub fn new(text: &'a str, is_good: F) -> Self {
+        let text = text.as_bytes();
+        Good {
+            text,
+            is_good,
+            start: 0,
+            end: 0,
+            next: 0,
+        }
+    }
+
+    /// false if it is not known
+    #[inline(always)]
+    pub fn has(&mut self, from: usize, to: usize) -> bool {
+        (self.start <= from && to <= self.end) || (from >= self.next && self.look(from, to))
+    }
+
+    fn look(&mut self, from: usize, to: usize) -> bool {
+        self.start = from;
+        self.end = from;
+        self.next = from + Self::STEP;
+        for bytes in self
+            .text
+            .get(from..)
+            .unwrap_or(&[])
+            .chunks_exact(Self::STEP)
+            .take(64)
+        {
+            // no early end, so the compiler can look at many bytes at a time
+            if !bytes.iter().fold(true, |good, byte| good & (self.is_good)(*byte)) {
+                break;
+            }
+            self.end += Self::STEP;
+            self.next = self.end;
+        }
+        to <= self.end
+    }
+}
+
 fn put_integer(out: &mut Vec<u8>, n: impl itoa::Integer) {
     out.extend_from_slice(itoa::Buffer::new().format(n).as_bytes());
 }
@@ -107,7 +163,7 @@ fn to_cents(n: f64) -> Option<u64> {
 
 /// as String(n) in JavaScript
 fn put_number(out: &mut Vec<u8>, n: f64) {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
+    if n.abs() < 1e15 && n as i64 as f64 == n {
         put_integer(out, n as i64);
     } else if let Some(cents) = to_cents(n) {
         if n.is_sign_negative() {
@@ -500,6 +556,7 @@ impl Strings<'_> {
                     packer.as_mut().map_or(&mut plain, |p| &mut p.xml).extend_from_slice(head.as_bytes());
                 }
                 let mut places = vec![];
+                let mut good = Good::new(self.whole, |byte| !is_special(byte) & (byte != b'_'));
                 let mut rich = self.rich.partition_point(|(index, _)| *index < range.start);
                 for i in range {
                     let out = packer.as_mut().map_or(&mut plain, |p| &mut p.xml);
@@ -509,10 +566,24 @@ impl Strings<'_> {
                         continue;
                     }
                     let text = self.list[i];
-                    let preserve = text.starts_with(is_js_space) || text.ends_with(is_js_space) || text.contains('\n');
+                    let from = (text.as_ptr() as usize).wrapping_sub(self.whole.as_ptr() as usize);
+                    let is_good = good.has(from, from.wrapping_add(text.len()));
+                    // a space of one byte that is good
+                    let has_space = |byte: Option<&u8>| byte.is_some_and(|byte| *byte == b' ');
+                    let is_ascii = |byte: Option<&u8>| byte.is_none_or(u8::is_ascii);
+                    let (first, end) = (text.as_bytes().first(), text.as_bytes().last());
+                    let preserve = if is_good && is_ascii(first) && is_ascii(end) {
+                        has_space(first) || has_space(end)
+                    } else {
+                        text.starts_with(is_js_space) || text.ends_with(is_js_space) || text.contains('\n')
+                    };
                     out.extend_from_slice(if preserve { b"<si><t xml:space=\"preserve\">" } else { b"<si><t>" });
                     let start = out.len();
-                    escape_text(out, text);
+                    if is_good {
+                        out.extend_from_slice(text.as_bytes());
+                    } else {
+                        escape_text(out, text);
+                    }
                     let end = out.len();
                     out.extend_from_slice(b"</t></si>");
                     if let Some(packer) = &mut packer {
@@ -630,6 +701,28 @@ mod tests {
         ] {
             // ryu_js says 0 for -0 too
             check(n);
+        }
+    }
+
+    /// It may say that it does not know, but never that a bad part is good
+    #[test]
+    fn good_parts_have_no_bad_bytes() {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        for rare in [2, 50, 400, 5000] {
+            let text: String = (0..40_000)
+                .map(|_| if random(&mut state) % rare == 0 { '&' } else { 'a' })
+                .collect();
+            let mut good = Good::new(&text, |byte| byte != b'&');
+            let (mut from, mut found) = (0, 0);
+            while from < text.len() {
+                let to = (from + random(&mut state) as usize % 30).min(text.len());
+                if good.has(from, to) {
+                    found += 1;
+                    assert!(!text[from..to].contains('&'));
+                }
+                from = to + 1;
+            }
+            assert!(rare < 5000 || found > 2000, "{found}");
         }
     }
 }

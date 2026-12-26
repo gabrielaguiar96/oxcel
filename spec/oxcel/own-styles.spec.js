@@ -3,7 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const {check} = require('./package');
-const {ExcelJS, load, texts, fileOf, stream, STYLES} = require('./files');
+const {ExcelJS, load, texts, fileOf, stream, SHEET, STYLES} = require('./files');
+const {patch} = require('./edit-xml');
 
 const {engine} = verquire('engine');
 
@@ -99,6 +100,30 @@ describe('the style of a file with `ownStyles`', () => {
     expect(rows[0].getCell(2).font).to.deep.equal({...FONT, italic: true});
     expect(rows[0].getCell(3).font).to.deep.equal(FONT);
     expect(rows[2].getCell(1).font).to.deep.equal(FONT);
+  });
+
+  // these values go to the row all at once, and are no cells yet
+  it('changes in one cell of a row that came as a list', async () => {
+    const wb = await loadOwn(await file());
+    const [ws] = wb.worksheets;
+    ws.addRow([1, 'b', null, 4, 5, 'f', 7]);
+    ws.addRow([1, 'b', null, 4, 5, 'f', 7]);
+    ws.getCell('F4').font.bold = true;
+    for (const sheet of [ws, await again(wb)]) {
+      expect(sheet.getCell('F4').font).to.deep.equal({...FONT, bold: true});
+      for (const cell of [sheet.getCell('F5'), sheet.getCell('F2'), sheet.getColumn(6)]) expect(cell.font).to.deep.equal(FONT);
+    }
+  });
+
+  it('changes in one cell of a stream that has the style of its row', async () => {
+    const buffer = await patch(
+      await fileOf(ws => Object.assign(ws.getRow(1), {style: STYLE, values: [1, 'b', 3]})),
+      {[SHEET]: xml => xml.replace(/(<c r="\w+") s="\d+"/g, '$1')}
+    );
+    const [[row]] = await stream(buffer, {ownStyles: true});
+    row.getCell(1).font.bold = true;
+    expect(row.getCell(1).font).to.deep.equal({...FONT, bold: true});
+    for (const {font} of [row.getCell(2), row.getCell(3), row]) expect(font).to.deep.equal(FONT);
   });
 
   it('is the same object each time, and it may change later', async () => {

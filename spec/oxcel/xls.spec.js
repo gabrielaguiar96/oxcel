@@ -1,5 +1,6 @@
 // The old .xls. Only the Rust engine reads it, and the others must say so
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const JSZip = require('jszip');
 const X = require('./xls-file');
@@ -154,7 +155,7 @@ describe('the .xls of Excel 97 to 2003', () => {
 
   describe('which files are an .xls', () => {
     it('an .xlsx with the name .xls is still an .xlsx', async () => {
-      const file = path.join(process.env.TMPDIR || '/tmp', `oxcel-${process.pid}.xls`);
+      const file = path.join(os.tmpdir(), `oxcel-${process.pid}.xls`);
       const workbook = new ExcelJS.Workbook();
       workbook.addWorksheet('new').getCell('A1').value = 'not old';
       await workbook.xlsx.writeFile(file);
@@ -569,6 +570,13 @@ describe('the .xls of Excel 97 to 2003', () => {
       const workbook = await load(X.file([X.number(0, 0, 1), merge([0, 2, 0, 2], [1, 5, 1, 5], [4, 3, 0, 0], [7, 7, 0, 1])]));
       expect(workbook.worksheets[0].model.merges).to.deep.equal(['A1:C3', 'A8:B8']);
       expect(workbook.warnings[0]).to.include({feature: 'mergedCells', count: 2});
+      // it knows them as the ones of any other sheet
+      const [worksheet] = workbook.worksheets;
+      expect(() => worksheet.mergeCells('C3:D4')).to.throw('already merged');
+      worksheet.unMergeCells('B2');
+      expect(worksheet.model.merges).to.deep.equal(['A8:B8']);
+      worksheet.mergeCells('C3:D4');
+      expect(worksheet.getCell('D4').master.address).to.equal('C3');
       await load(await workbook.xlsx.writeBuffer());
     });
 
@@ -739,6 +747,16 @@ describe('the .xls of Excel 97 to 2003', () => {
     it('731: a text of a formula with two bytes for each character', async () => {
       const sheet = await sheetOf([X.formula(0, 0, cat(u8(0x17), X.text8('日本 "x"')))]);
       expect(sheet.getCell('A1').formula).to.equal(['"日本 ', 'x', '"'].join('""'));
+    });
+
+    it('a formula with the number that its record had before Excel 5.0', async () => {
+      for (const kind of [0x206, 0x406]) {
+        const cell = X.formula(0, 1, u8(0x1e, 3, 0), {result: 3});
+        cell.writeUInt16LE(kind, 0);
+        const sheet = await sheetOf([X.number(0, 0, 1), cell, X.number(0, 2, 2)]);
+        expect(sheet.getRow(1).values.slice(1)).to.deep.equal([1, {formula: '3', result: 3}, 2]);
+        expect(sheet.workbook.warnings).to.deep.equal([]);
+      }
     });
 
     it('798: a format of the file counts more than the one Excel has with that number', async () => {

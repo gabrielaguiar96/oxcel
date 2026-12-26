@@ -200,6 +200,29 @@ describe('tables', () => {
       expect(sheet.getCell('C5').value.formula).to.equal('SUBTOTAL(109,New[b])');
     });
 
+    [true, false].forEach(totalsRow => it(`when others were there, have gone or have another name now, ${totalsRow ? 'with' : 'without'} totals`, () => {
+      const {workbook, sheet, table} = book({...totals, totalsRow});
+      const other = workbook.addWorksheet('Other');
+      const add = name => other.addTable({name, ref: 'A1', ...totals, totalsRow, rows: [[1, 2]]}).displayName;
+      expect(add('sales')).to.equal('sales2');
+      // the same sheet has one table with a name, and the last one stays
+      expect(add('sales')).to.equal('sales2');
+      table.name = 'Costs';
+      expect(add('costs')).to.equal('costs2');
+      table.displayName = 'Stock';
+      expect(add('stock')).to.equal('stock2');
+      expect(add('Sales')).to.equal('Sales');
+      other.removeTable('stock');
+      expect(add('STOCK')).to.equal('STOCK2');
+      workbook.removeWorksheet(sheet.id);
+      other.removeTable('STOCK');
+      expect(add('Stock')).to.equal('Stock');
+      const last = workbook.addWorksheet('Last');
+      last.model = {...other.model, id: last.id, name: 'Last'};
+      last.removeTable('Stock');
+      expect(last.addTable({name: 'costs', ref: 'H1', ...totals, rows: []}).displayName).to.equal('costs');
+    }));
+
     it('for the columns too', async () => {
       const foo = {name: 'foo'};
       const {workbook, sheet} = book({columns: [foo, foo, {name: 'Foo'}, {name: 'foo2'}], rows: [[1, 2, 3, 4]]});

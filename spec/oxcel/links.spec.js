@@ -107,6 +107,17 @@ describe('links', () => {
     expect(Date.now() - start).to.be.below(5000);
   });
 
+  it('reads many links to pages in little time', async () => {
+    const pages = Array.from({length: 40000}, (_k, i) => `http://a.b/${i}`);
+    const links = pages.map((_page, i) => `<hyperlink ref="A${i + 1}" r:id="rId${i + 1}"/>`).join('');
+    const bytes = await withLinks(links, [['x']], pages);
+    const start = Date.now();
+    const workbook = await load(bytes);
+    expect(Date.now() - start).to.be.below(3000);
+    expect(workbook.getWorksheet('S').getCell('A1').hyperlink).to.equal(pages[0]);
+    expect(linksOf(await partOf(workbook, SHEET))).to.contain('<hyperlink ref="A40000" ');
+  });
+
   it('streams the same', async () => {
     const stream = new PassThrough();
     const chunks = [];

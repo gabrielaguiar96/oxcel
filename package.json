@@ -1,6 +1,6 @@
 {
   "name": "@oxcel/exceljs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Drop-in replacement for ExcelJS with a Rust engine and a JavaScript fallback.",
   "private": true,
   "license": "MIT",
@@ -109,7 +109,7 @@
     "eslint-friendly-formatter": "^4.0.1",
     "eslint-plugin-import": "^2.22.0",
     "eslint-plugin-node": "^11.1.0",
-    "exceljs-original": "github:exceljs/exceljs#5bed18b45e824f409b08456b59b87430ded023ab",
+    "exceljs-original": "https://github.com/exceljs/exceljs/archive/5bed18b45e824f409b08456b59b87430ded023ab.tar.gz",
     "express": "^4.16.4",
     "got": "^9.0.0",
     "grunt": "^1.3.0",

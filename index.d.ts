@@ -255,6 +255,21 @@ export interface Color {
 	 * Choose a theme by index
 	 */
 	theme: number;
+
+	/**
+	 * How much lighter (up to 1) or darker (down to -1) the color is
+	 */
+	tint?: number;
+
+	/**
+	 * Number of a color in the palette of the file
+	 */
+	indexed?: number;
+
+	/**
+	 * The automatic color, such as that of the text of the system
+	 */
+	auto?: boolean;
 }
 
 export interface Border {
@@ -377,7 +392,8 @@ export interface CellRichTextValue {
 export interface CellHyperlinkValue {
 	/**
 	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
-	 * has more than one font. `cell.text` is a string always
+	 * has more than one font. Then `cell.text` is a string. It can also be a number, a date, a boolean or a
+	 * `CellErrorValue`, if that is what the cell has. The new file has the same
 	 */
 	text: string;
 	hyperlink: string;
@@ -2067,8 +2083,9 @@ export interface ReadRowsOptions {
 	signal?: AbortSignal;
 
 	/**
-	 * only the sheets with these names, or in these places. The first place is 1. The cells of the
-	 * others are not read, and `maxSheets` does not count them
+	 * only the sheets with these names, or in these places of `listSheets`. The first place is 1. The
+	 * cells of the others are not read, and `maxSheets` does not count them. A sheet that is no
+	 * worksheet has no rows, and is an error here
 	 */
 	sheets?: (string | number)[];
 	/** more sheets than these are an error */
@@ -2084,7 +2101,10 @@ export interface ReadRowsOptions {
 	values?: 'plain';
 	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
 	format?: 'excel' | 'csv';
-	/** for a CSV. No functions: they cannot go to another process */
+	/**
+	 * for a CSV. No functions: they cannot go to another process. Without a `delimiter`, the first line
+	 * says if it is a semicolon or a tab. `encoding` may be utf8, utf16le, utf16be, latin1 or windows-1252
+	 */
 	csv?: {
 		dateFormats?: string[];
 		sheetName?: string;
@@ -2097,6 +2117,8 @@ export interface SheetInfo {
 	id: number;
 	name: string;
 	state: WorksheetState;
+	/** only a `worksheet` has rows. `readRows` gives no other */
+	type: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet';
 }
 
 /** Some rows of a sheet */
@@ -2106,8 +2128,14 @@ export interface RowBlock<Value = CellValue> {
 	rows: {number: number; values: Value[]}[];
 	/** how many formulas of these rows have no result in the file. With `plain` their value is null */
 	formulasWithoutResult: number;
-	/** what the file has and the read does not, as in `Workbook.warnings`. The same list in each block */
+	/**
+	 * what the file has and the read does not, as in `Workbook.warnings`. The same list in each block.
+	 * The feature `encoding` is for a CSV whose letters are wrong, `delimiter` for one that may have other
+	 * columns, and `memory` for a system that refused the second limit of the memory
+	 */
 	warnings: WorkbookWarning[];
+	/** how a CSV was read. Not there for an Excel file */
+	csv?: {delimiter: string; encoding: 'utf8' | 'utf16le' | 'utf16be' | 'latin1' | 'windows-1252'};
 }
 
 /**
@@ -2127,7 +2155,12 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
 	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
-): Promise<{sheets: SheetInfo[]; hasMacros: boolean}>;
+): Promise<{
+	sheets: SheetInfo[];
+	hasMacros: boolean;
+	/** only those about the process. `readRows` has those about the file */
+	warnings: WorkbookWarning[];
+}>;
 
 /** The error of `readRows` and `listSheets`. A file that is not there has the code of the system, like ENOENT */
 export class IsolatedReadError extends Error {
