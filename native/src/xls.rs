@@ -61,6 +61,8 @@ pub struct Sheet {
     /// what can be long: the shapes and the comments
     pub more: String,
     pub background: Option<Medium>,
+    /// what Windows says about its printer
+    pub printer: Vec<u8>,
     /// the pictures of the shapes that Excel 2007 wrote once more
     pub media: Vec<Medium>,
     pub cells: read::Sheet,
@@ -1089,6 +1091,7 @@ fn sheet<'a>(
     let mut waits: Option<usize> = None;
     let mut drawing = Drawing::default();
     let mut background = None;
+    let mut printer = Vec::new();
     let mut notes = Notes::default();
     let mut rules = Rules::default();
     let mut filters = Filters::default();
@@ -1451,6 +1454,15 @@ fn sheet<'a>(
             }
             0x087b => rules.more(&r, budget)?,
             0x00b0 => not_read.add("pivotTables", 1),
+            0x004d => {
+                let bytes = r.whole(0);
+                budget.spend(bytes.len())?;
+                if is_printer(&bytes) {
+                    printer = bytes[2..].to_vec();
+                } else {
+                    not_read.add("printerSettings", 1);
+                }
+            }
             // how the sheet shows how to say its texts, and the cells that do it
             0x00ef => {
                 let count = usize::from(r.u16(4).unwrap_or(0));
@@ -1555,12 +1567,21 @@ fn sheet<'a>(
         meta,
         more,
         background,
+        printer,
         media,
         cells: out,
         rows: row_info,
         merges,
         links: places,
     })
+}
+
+/// Two bytes, and then a DEVMODEW: how big it is without the part of the driver, and with it. An
+/// .xlsx has the same. A Mac and Excel 5.0 have something else
+fn is_printer(bytes: &[u8]) -> bool {
+    let data = Record::of(bytes);
+    let sizes = data.u16(2 + 68).zip(data.u16(2 + 70));
+    data.u16(0) == Some(0) && sizes.is_some_and(|(own, driver)| usize::from(own) + usize::from(driver) + 2 == bytes.len())
 }
 
 fn number(cells: &mut Cells, strings: &mut Texts, at: (u16, u16), style: u16, value: f64, budget: &mut Budget) -> Result<()> {

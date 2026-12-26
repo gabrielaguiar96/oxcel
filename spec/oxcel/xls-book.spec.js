@@ -225,4 +225,50 @@ const CELL = X.number(0, 0, 1);
       }
     });
   });
+
+  describe('what Windows says about its printer', () => {
+    // the size of the first part and of that of the driver
+    const devmode = (name, driver, {size = 220, extra = driver.length} = {}) => {
+      const bytes = Buffer.alloc(220);
+      bytes.write(name, 'utf16le');
+      u16(0x401, 0, size, extra).copy(bytes, 64);
+      return cat(bytes, driver);
+    };
+    const PAPER = record(0xa1, u16(9, 100, 1, 1, 1, 2, 600, 600), X.f64(0.5), X.f64(0.5), u16(1));
+    const save = async sheets => {
+      const workbook = await load(X.container({Workbook: X.stream({sheets})}));
+      const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+      const text = name => zip.file(name).async('string');
+      const printerOf = async name => {
+        const [, id] = /<pageSetup[^>]* r:id="(\w+)"/.exec(await text(`xl/${name}`)) || [];
+        if (!id) return undefined;
+        const [folder, file] = name.split('/');
+        const rel = (await text(`xl/${folder}/_rels/${file}.rels`)).match(/<Relationship [^>]*>/g).find(one => one.includes(`"${id}"`));
+        expect(rel).to.include('/printerSettings"');
+        return zip.file(`xl/${/Target="\.\.\/([^"]*)"/.exec(rel)[1]}`).async('nodebuffer');
+      };
+      return {workbook, printerOf, types: await text('[Content_Types].xml'), text};
+    };
+
+    it('is in the new file, one for each sheet, also if it is long', async () => {
+      const list = [devmode('One', u8(1, 2, 3)), devmode('Two', Buffer.alloc(9000, 7))];
+      const pls = data => [record(0x4d, u16(0), data.subarray(0, 8000)), ...(data.length > 8000 ? [record(0x3c, data.subarray(8000))] : [])];
+      const {workbook, printerOf, types, text} = await save(list.map((data, i) => ({name: `S${i}`, records: [...pls(data), PAPER, CELL]})));
+      expect(workbook.warnings).to.deep.equal([]);
+      for (const i of [0, 1]) expect((await printerOf(`worksheets/sheet${i + 1}.xml`)).equals(list[i])).to.equal(true);
+      expect(types).to.include('spreadsheetml.printerSettings');
+      expect(await text('xl/worksheets/sheet1.xml')).to.match(/<pageSetup [^>]*paperSize="9" orientation="portrait"/);
+    });
+
+    it('is not, with a warning, if it is of a Mac, of Excel 5.0 or damaged', async () => {
+      const good = devmode('One', u8(1));
+      const bad = [cat(u16(1), good), cat(u16(0), good, u8(0)), cat(u16(0), good.subarray(0, 60)), u16(0), u16()];
+      for (const data of bad) {
+        const {workbook, printerOf} = await save([{name: 'a', records: [record(0x4d, data), PAPER, CELL]}]);
+        expect(warningsOf(workbook)).to.deep.equal([['printerSettings', 1]]);
+        expect(await printerOf('worksheets/sheet1.xml')).to.equal(undefined);
+        expect(workbook.worksheets[0].pageSetup.paperSize).to.equal(9);
+      }
+    });
+  });
 });
