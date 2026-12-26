@@ -7,6 +7,7 @@ use crate::kinds::*;
 use crate::xls::Budget;
 use crate::xls_cfb::{u16_at, Container};
 use crate::xls_formula::{self as formula, error_text, Context};
+use crate::xls_queries::Query;
 use crate::xls_records::{Bytes, Record, Records};
 use crate::xls_text::quote;
 use std::collections::HashMap;
@@ -120,16 +121,15 @@ fn or_null(text: &Option<String>) -> String {
 /// Where the data of the pivot tables comes from: a list in the globals of the workbook. A pivot table
 /// has the position of its own in it
 #[derive(Default)]
-pub struct Sources(Vec<Source>);
+pub struct Sources<'a>(Vec<Source<'a>>);
 
 #[derive(Default)]
-struct Source {
+struct Source<'a> {
     /// the number of the stream with the data
     id: u16,
     kind: u16,
-    /// `["ref",[top,bottom,left,right],"file"]` or `["name","name","file"]`
-    place: Option<String>,
-    is_twice: bool,
+    /// what says where the data is. The names and the sheets of the workbook come after it
+    records: Vec<Record<'a>>,
     /// how many old items to keep, and the versions of Excel that read it last, that can, and that made it
     keeps: i32,
     versions: [u8; 3],
@@ -139,8 +139,21 @@ struct Source {
     is_old: bool,
 }
 
-impl Sources {
-    pub fn add(&mut self, r: &Record, budget: &mut Budget) -> Result<()> {
+/// The kinds of a source
+const RANGE: u16 = 1;
+const OUTSIDE: u16 = 2;
+const RANGES: u16 = 4;
+
+/// More of them do not fit in a pivot table
+const MAX_PAGES: usize = 4;
+
+impl<'a> Sources<'a> {
+    /// The records of a source
+    pub fn is_part(kind: u16) -> bool {
+        matches!(kind, 0x00d5 | 0x00e3 | 0x0051 | 0x0052 | 0x01b5 | 0x00cd | 0x00dc | 0x00d0..=0x00d2 | 0x0864)
+    }
+
+    pub fn add(&mut self, r: Record<'a>, budget: &mut Budget) -> Result<()> {
         budget.spend(PART_SIZE + r.data.len() * 3)?;
         if r.kind == 0x00d5 {
             self.0.push(Source { id: r.u16(0).unwrap_or(0), keeps: -1, ..Source::default() });
@@ -153,7 +166,7 @@ impl Sources {
         Ok(())
     }
 
-    /// `[kind,place,keeps,[versions],real]` for each, and its data
+    /// `[kind,place,keeps,[versions],real,id]` for each, and its data
     pub fn read(self, context: &Context, container: Option<&Container>, budget: &mut Budget) -> Result<Vec<Cache>> {
         let mut streams = HashMap::new();
         let folder = container.and_then(|container| Some((container, container.find(FOLDER)?)));
@@ -175,14 +188,17 @@ impl Sources {
             }
             .unwrap_or_default();
             let [last, min, made] = source.versions;
+            let place = source.place(context);
+            budget.spend(place.as_ref().map_or(0, |place| place.len() * 3))?;
             let _ = write!(
                 cache.meta,
-                "{}\"source\":[{},{},{},[{last},{min},{made}],{}]}}",
+                "{}\"source\":[{},{},{},[{last},{min},{made}],{},{}]}}",
                 if cache.meta.is_empty() { "{\"isLost\":1," } else { "," },
                 source.kind,
-                source.place.as_deref().filter(|_| !source.is_twice).unwrap_or("null"),
+                place.as_deref().unwrap_or("null"),
                 source.keeps,
                 source.real.map_or("null".to_string(), |real| real.to_string()),
+                source.id,
             );
             caches.push(cache);
         }
@@ -190,24 +206,105 @@ impl Sources {
     }
 }
 
-impl Source {
-    fn add(&mut self, r: &Record) -> Option<()> {
+/// `["ref",[top,bottom,left,right],"file"]` or `["name","name","file"]`
+fn place_of(r: &Record) -> Option<String> {
+    let data = r.whole(0);
+    let mut bytes = Bytes(&data);
+    let place = match r.kind {
+        0x0051 => {
+            let (top, bottom, left, right) = (bytes.u16()?, bytes.u16()?, bytes.u8()?, bytes.u8()?);
+            format!("[\"ref\",[{top},{bottom},{left},{right}]")
+        }
+        0x0052 => {
+            let count = bytes.u16()?;
+            format!("[\"name\",{}", quoted(&characters(&mut bytes, count)??))
+        }
+        _ => {
+            let id = char::from(bytes.take(4)?[0]).to_string();
+            let name = formula::built_in_name(&id)?;
+            format!("[\"name\",{}", quoted(&format!("_xlnm.{name}")))
+        }
+    };
+    let count = bytes.u16()?;
+    let file = characters(&mut bytes, count)??;
+    Some(format!("{place},{}]", quoted(&file)))
+}
+
+impl<'a> Source<'a> {
+    /// Where the data is, as JSON. None if it is not known
+    fn place(&self, context: &Context) -> Option<String> {
+        match self.kind {
+            RANGE => match &self.records[..] {
+                [r] if matches!(r.kind, 0x0051 | 0x0052 | 0x01b5) => place_of(r),
+                _ => None,
+            },
+            RANGES => self.places(),
+            OUTSIDE => {
+                let (json, parts) = Query::of_pivot().source_of(context, &self.records)?;
+                Some(format!("[{json},{parts}]"))
+            }
+            _ => None,
+        }
+    }
+
+    /// `{"pages":[["item"...]...],"isAuto":0,"ranges":[[place,item of each page...]...]}`. An item is -1 if
+    /// the range has none
+    fn places(&self) -> Option<String> {
+        let mut records = self.records.iter();
+        let start = records.next().filter(|r| r.kind == 0x00d0)?;
+        let (count, pages) = (usize::from(start.u16(0)?), start.u16(4)?);
+        let mut next_of = |kinds: &[u16]| records.next().filter(|r| kinds.contains(&r.kind));
+        let mut places = Vec::new();
+        for _ in 0..count {
+            places.push(place_of(next_of(&[0x0051, 0x0052, 0x01b5])?)?);
+        }
+        let mut items = Vec::new();
+        for _ in 0..start.u16(2)? {
+            let data = next_of(&[0x00d2])?.whole(0);
+            items.push(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>());
+        }
+        let mut names = String::new();
+        let mut limits = Vec::new();
+        for _ in 0..pages & 0x7fff {
+            let limit = next_of(&[0x00d1])?.u16(0)?;
+            limits.push(limit);
+            let mut page = String::new();
+            for _ in 0..limit {
+                let r = next_of(&[0x00cd])?;
+                let text = characters(&mut Bytes(r.data.get(2..)?), r.u16(0)?)?.unwrap_or_default();
+                join(&mut page, &quoted(&text));
+            }
+            join(&mut names, &format!("[{page}]"));
+        }
+        let fits = |items: &Vec<i16>| {
+            items.len() == limits.len() && items.iter().zip(&limits).all(|(item, limit)| *item >= -1 && i32::from(*item) < i32::from(*limit))
+        };
+        if count == 0 || limits.len() > MAX_PAGES || items.len() != count || !items.iter().all(fits) || records.next().is_some() {
+            return None;
+        }
+        let mut ranges = String::new();
+        for (place, items) in places.iter().zip(items) {
+            let mut range = place.clone();
+            items.iter().for_each(|item| join(&mut range, &item.to_string()));
+            join(&mut ranges, &format!("[{range}]"));
+        }
+        Some(format!("{{\"pages\":[{names}],\"isAuto\":{},\"ranges\":[{ranges}]}}", pages >> 15))
+    }
+
+    fn add(&mut self, r: Record<'a>) -> Option<()> {
+        if !matches!(r.kind, 0x00e3 | 0x0864) {
+            self.records.push(r);
+            return Some(());
+        }
         let data = r.whole(0);
         let mut bytes = Bytes(&data);
         match r.kind {
             0x00e3 => self.kind = bytes.u16()?,
-            0x0051 | 0x0052 => {
-                let place = if r.kind == 0x0051 {
-                    let (top, bottom, left, right) = (bytes.u16()?, bytes.u16()?, bytes.u8()?, bytes.u8()?);
-                    format!("[\"ref\",[{top},{bottom},{left},{right}]")
-                } else {
-                    let count = bytes.u16()?;
-                    format!("[\"name\",{}", quoted(&characters(&mut bytes, count)??))
-                };
-                let count = bytes.u16()?;
-                let file = characters(&mut bytes, count)??;
-                self.is_twice = self.place.is_some();
-                self.place = Some(format!("{place},{}]", quoted(&file)));
+            // how to connect once more
+            0x0864 if bytes.0.get(4) == Some(&6) => {
+                if self.kind == OUTSIDE {
+                    self.records.push(r);
+                }
             }
             0x0864 if bytes.0.get(4) == Some(&3) => {
                 bytes.take(5)?;
@@ -816,6 +913,8 @@ struct View {
     has_end: bool,
     /// the records after it are of this pivot table
     is_more: bool,
+    /// more about a source that is a database
+    query: Query,
     parts: usize,
 }
 
@@ -846,7 +945,7 @@ pub fn is_part(kind: u16) -> bool {
     matches!(
         kind,
         0x00b1 | 0x00b2 | 0x00b4..=0x00b6 | 0x00c5 | 0x00f0..=0x00f2 | 0x00f4 | 0x00f5 | 0x00f7 | 0x00fb | 0x0100
-            | 0x0802 | 0x080c..=0x0810 | 0x0864
+            | 0x0802..=0x0805 | 0x080a | 0x080c..=0x0810 | 0x0864
     )
 }
 
@@ -866,7 +965,7 @@ impl Views {
     }
 
     /// False if the record is not of the last pivot table
-    pub fn go_on(&mut self, r: &Record, budget: &mut Budget) -> Result<bool> {
+    pub fn go_on(&mut self, context: &Context, r: &Record, budget: &mut Budget) -> Result<bool> {
         let Some(view) = &mut self.open else {
             return Ok(false);
         };
@@ -876,7 +975,9 @@ impl Views {
             return Ok(false);
         }
         budget.spend(PART_SIZE / 2 + r.data.len() * 16)?;
-        if !view.is_bad && view.add(r).is_none() {
+        if matches!(r.kind, 0x0803..=0x0805 | 0x080a) {
+            view.query.add(context, r);
+        } else if !view.is_bad && view.add(r).is_none() {
             view.is_bad = true;
         }
         Ok(true)
@@ -884,10 +985,12 @@ impl Views {
 
     /// No more records come for the last one
     pub fn finish(&mut self, budget: &mut Budget) -> Result<()> {
-        let Some(view) = self.open.take() else {
+        let Some(mut view) = self.open.take() else {
             return Ok(());
         };
-        let parts = view.parts;
+        let query = std::mem::take(&mut view.query);
+        let parts = view.parts + query.lost();
+        view.key("query", &query.finish());
         match view.finish() {
             Some(text) => {
                 budget.spend(text.len())?;

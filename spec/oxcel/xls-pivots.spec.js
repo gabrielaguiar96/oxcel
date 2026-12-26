@@ -54,7 +54,7 @@ const open = async (bytes, change = () => {}) => {
   const parts = await partsOf(saved);
   const again = await partsOf(await (await load(saved)).xlsx.writeBuffer());
   Object.keys(parts).filter(isPivot).forEach(name => expect(again[name], name).to.equal(parts[name]));
-  const warnings = workbook.warnings.filter(({feature}) => /pivot/.test(feature)).map(({feature, count}) => [feature, count]);
+  const warnings = workbook.warnings.filter(({feature}) => /pivot|external/.test(feature)).map(({feature, count}) => [feature, count]);
   return {workbook, parts, warnings};
 };
 const resolve = (from, target) => path.posix.join('/', path.posix.dirname(from), target).slice(1);
@@ -137,6 +137,30 @@ const named = (name, file = '') => record(0x52, text16(name), u16(file.length), 
 const sourceOf = ({id = 1, kind = 1, place = own('Sheet1', 0, 3, 0, 2), more = []} = {}) =>
   cat(record(0xd5, u16(id)), record(0xe3, u16(kind)), place, ...more);
 
+// a range in another workbook
+const outside = file => record(0x51, u16(0, 3), u8(0, 2), u16(file.length), characters(file));
+// ranges with the items that each of them has in the pages
+const several = ({places, pages = [], items = places.map(() => []), isAuto = 0, more = []}) =>
+  cat(
+    record(0xd0, u16(places.length, items.length, pages.length | (isAuto << 15))),
+    ...places,
+    ...items.map(list => record(0xd2, u16(...list.map(item => item & 0xffff)))),
+    ...pages.flatMap(names => [record(0xd1, u16(names.length)), ...names.map(value)]),
+    ...more
+  );
+const SEVERAL = {places: [own('Sheet1', 0, 3, 0, 2), outside('\u0001[a.xls]Data')], pages: [['One', 'Two']], items: [[0], [1]]};
+// a query, with its texts in records of a part each
+const database = ({kind = 1, connection = [], command = [], params = [], bits = 0}) =>
+  cat(
+    record(0xdc, u16(kind | (connection.length ? 8 : 0) | (command.length ? 16 : 0) | bits, params.length, command.length, 0, 0, connection.length)),
+    ...[...command, ...connection].map(value),
+    ...params.map(([name, cell]) => cat(value(name), record(0xdc, u16(4, 2, 0, 0), u16(cell.length), cell)))
+  );
+// what Excel 2000 and later say of it in the pivot table
+const extra = (kind, options, refreshed = 3) =>
+  record(0x803, u16(0x803, 0, kind, 0, options, 0), u8(3, refreshed, 0, 0), u16(0, 1, 0, 15, 1, 0));
+const ole = text => cat(record(0x80a, u16(0x80a, 0, 0, 1), u32(0)), record(0x804, u16(0x804, 0), text16(text)));
+
 // A field as a pivot table shows it: axis is 1 for the rows, 2 for the columns, 4 for the pages, 8 for values
 const shown = ({axis = 0, totals = 1, items = [], name, more = {}}) => {
   const {flags = 0x0a00141e, sort = NONE, show = NONE, format = 0, caption} = more || {};
@@ -172,6 +196,7 @@ const view = ({
   texts = [],
   tag = [1, 0, 3, 0],
   grand = '',
+  inside = [],
   more = [],
 }) =>
   cat(
@@ -183,6 +208,7 @@ const view = ({
     ...(rowLines.length || colLines.length ? [lines(rows.length, rowLines), lines(cols.length, colLines)] : []),
     record(0xf1, u16(...end), ...texts.map(characters)),
     record(0x802, u16(0x802, 0, 1, tag[0]), u32(tag[1]), u8(tag[2], tag[3], 16, 0), text16(name), u16(0)),
+    ...inside,
     record(0x810, u16(0x810, 0), u32(0, 0x20), u16(1), text16(grand)),
     ...more
   );
@@ -487,6 +513,108 @@ const one = async (book, change) => {
       expect(placeOf(await one(bookOf({sources: [sourceOf({place: own('Sheet1', 0, 16383, 0, 2)})]})))).to.deep.equal({ref: 'A:C', sheet: 'Sheet1'});
     });
 
+    const sourceIn = async (book, warnings = []) => {
+      const {parts, warnings: found} = await open(book);
+      expect(found).to.deep.equal(warnings);
+      const [{file, table}] = Object.values(pivotsOf(parts));
+      const rels = parts[file.replace(/([^/]*)$/, '_rels/$1.rels')];
+      const targets = (rels.match(/<Relationship [^>]*TargetMode="External"[^>]*>/g) || [])
+        .map(rel => [/Id="(\w+)"/.exec(rel)[1], /Type="[^"]*\/(\w+)"/.exec(rel)[1], /Target="([^"]*)"/.exec(rel)[1]]);
+      return {xml: /<cacheSource.*(?:<\/cacheSource>|<cacheSource[^>]*\/>)|<cacheSource[^>]*\/>/.exec(parts[file])[0], targets, table, parts};
+    };
+
+    it('a source in another workbook', async () => {
+      const cases = [
+        ['\u0001[a b.xls]Data & more', 'a%20b.xls', 'Data &amp; more'],
+        ['\u0001\u0001CMy files\u0003[a.xls]Data', 'file:///C:\\My%20files\\a.xls', 'Data'],
+        ['\u0001\u0002One[1]\u0003[a.xls]Data', '/One[1]/a.xls', 'Data'],
+        ['\u0001\u0004[a.xls]Data', '../a.xls', 'Data'],
+        ['\u0001\u0005\u001ahttp://x.test/[a.xls]Data', 'http://x.test/a.xls', 'Data'],
+      ];
+      for (const [file, target, sheet] of cases) {
+        const {xml, targets, table} = await sourceIn(bookOf({sources: [sourceOf({place: outside(file)})]}));
+        expect(xml).to.equal(`<cacheSource type="worksheet"><worksheetSource ref="A1:C4" sheet="${sheet}" r:id="rId2"/></cacheSource>`);
+        expect(targets).to.deep.equal([['rId2', 'externalLinkPath', target]]);
+        expect(table.attributes.name).to.equal('Pivot');
+      }
+      const book = await sourceIn(bookOf({sources: [sourceOf({place: named('Sales', '\u0001a.xls')})]}));
+      expect(book.xml).to.contain('<worksheetSource name="Sales" r:id="rId2"/>');
+      expect(book.targets[0][2]).to.equal('a.xls');
+      const sheet = await sourceIn(bookOf({sources: [sourceOf({place: named('Sales', '\u0001[a.xls]Data')})]}));
+      expect(sheet.xml).to.contain('<worksheetSource name="Sales" sheet="Data" r:id="rId2"/>');
+      const nowhere = bookOf({sources: [sourceOf({place: outside('\u0001\u0005\u0001[a.xls]Data'.replace('a.xls', '\u0002'))})]});
+      expect((await sourceIn(nowhere, [['externalPlaces', 1]])).targets[0][2]).to.equal('unknown');
+    });
+
+    it('a source with a name that Excel gives', async () => {
+      const place = (file = '') => record(0x1b5, u8(4, 0, 0, 0), u16(file.length), file ? characters(file) : Buffer.alloc(0));
+      expect((await sourceIn(bookOf({sources: [sourceOf({place: place()})]}))).xml).to.contain('<worksheetSource name="_xlnm.Database"/>');
+      const {xml} = await sourceIn(bookOf({sources: [sourceOf({place: place('\u0002Sheet1')})]}));
+      expect(xml).to.contain('<worksheetSource name="_xlnm.Database" sheet="Sheet1"/>');
+    });
+
+    it('a source of several ranges', async () => {
+      const {xml, targets} = await sourceIn(bookOf({sources: [sourceOf({kind: 4, place: several(SEVERAL)})]}));
+      expect(xml).to.equal(
+        '<cacheSource type="consolidation"><consolidation autoPage="0"><pages count="1"><page count="2"><pageItem name="One"/><pageItem name="Two"/></page></pages>' +
+          '<rangeSets count="2"><rangeSet i1="0" ref="A1:C4" sheet="Sheet1"/><rangeSet i1="1" ref="A1:C4" sheet="Data" r:id="rId2"/></rangeSets></consolidation></cacheSource>'
+      );
+      expect(targets.map(([, , target]) => target)).to.deep.equal(['a.xls']);
+      const place = several({places: [own('Sheet1', 0, 3, 0, 2), named('Sales')], pages: [['Item1', ''], ['x']], items: [[0, -1], [1, 0]], isAuto: 1});
+      expect((await sourceIn(bookOf({sources: [sourceOf({kind: 4, place})]}))).xml).to.contain(
+        '<consolidation><pages count="2"><page count="2"><pageItem name="Item1"/><pageItem name=""/></page><page count="1"><pageItem name="x"/></page></pages>' +
+          '<rangeSets count="2"><rangeSet i1="0" ref="A1:C4" sheet="Sheet1"/><rangeSet i1="1" i2="0" name="Sales"/></rangeSets></consolidation>'
+      );
+    });
+
+    it('a source in a database', async () => {
+      const connectionsOf = parts => /<connections[^>]*>(.*)<\/connections>/.exec(parts['xl/connections.xml'])[1];
+      const place = database({connection: ['DSN=mine;', 'UID=me'], command: ['SELECT a ', 'FROM b'], bits: 0x80});
+      const old = await sourceIn(bookOf({sources: [sourceOf({kind: 2, place})]}));
+      expect(old.xml).to.equal('<cacheSource type="external" connectionId="1"/>');
+      expect(connectionsOf(old.parts)).to.equal(
+        '<connection id="1" name="Connection" type="1" refreshedVersion="0" savePassword="1" saveData="1"><dbPr connection="DSN=mine;UID=me" command="SELECT a FROM b"/></connection>'
+      );
+      expect(old.parts['xl/_rels/workbook.xml.rels']).to.contain('connections.xml');
+      // the place of an OLE DB source is in the pivot table
+      const inside = [extra(5, 3), ole('Provider=x')];
+      const other = database({kind: 5, command: ['Sales']});
+      const newer = await sourceIn(bookOf({sources: [sourceOf({kind: 2, place: other})], views: [view({...VIEW, inside})]}));
+      expect(connectionsOf(newer.parts)).to.equal(
+        '<connection id="1" interval="15" name="Connection" type="5" refreshedVersion="3" saveData="1"><dbPr connection="Provider=x" command="Sales" commandType="3"/></connection>'
+      );
+      expect(newer.table.attributes.name).to.equal('Pivot');
+    });
+
+    it('two sources in a database, with the names that Excel 2007 gives them', async () => {
+      const long = text => cat(u32(text.length), text.length ? text16(text) : Buffer.alloc(0));
+      const known = (name, id) =>
+        record(
+          0x876, u16(0x876, 0, 1, 0x140, 0, 0, 0, 0), u8(4, 4, 1), u16(0, 1), u32(1), u8(0, 0), long(''), long(''), long(name), long(''), long(''),
+          long('DSN=mine'), u16(0), u16(0), u16(0), u8(2), u16(id)
+        );
+      const place = database({connection: ['DSN=mine'], command: ['SELECT 1']});
+      const {parts, warnings} = await open(
+        bookOf({
+          caches: {'0002': cacheOf({fields: FIELDS, rows: ROWS, id: 2})},
+          sources: [sourceOf({kind: 2, place}), sourceOf({kind: 2, id: 2, place}), known('Second', 2), known('First', 1), known('Gone', 9)],
+          views: [view({...VIEW, cache: 1})],
+        })
+      );
+      expect(warnings).to.deep.equal([]);
+      const names = [...parts['xl/connections.xml'].matchAll(/<connection id="(\d)"[^>]* name="(\w+)"/g)].map(([, id, name]) => [id, name]);
+      expect(names).to.deep.equal([['1', 'Second'], ['2', 'First']]);
+      expect(pivotsOf(parts).Pivot.cache.children[0].attributes).to.deep.equal({type: 'external', connectionId: '1'});
+      expect(parts['xl/pivotCache/pivotCacheDefinition1.xml']).to.contain('connectionId="2"');
+    });
+
+    it('a parameter of a query with a cell of a sheet that is not known', async () => {
+      const cell = cat(u8(0x44), u16(1, 0));
+      const place = database({connection: ['DSN=x'], command: ['SELECT ?'], params: [['Which', cell]]});
+      const {parts} = await sourceIn(bookOf({sources: [sourceOf({kind: 2, place})]}), [['pivotParts', 1]]);
+      expect(parts['xl/connections.xml']).not.to.contain('<parameter');
+    });
+
     it('its versions, and whether it can be refreshed', async () => {
       const about = [
         addl(3, 0, u32(1)),
@@ -725,8 +853,22 @@ const one = async (book, change) => {
       await isLost({sources: [sourceOf({place: Buffer.alloc(0)})]});
       await isLost({sources: [sourceOf({place: own('Other', 0, 3, 0, 2)})]});
       await isLost({sources: [sourceOf({place: cat(own('Sheet1', 0, 3, 0, 2), own('Sheet1', 5, 6, 0, 2))})]});
-      const other = record(0x51, u16(0, 3), u8(0, 2), u16(12), characters('\u0001[a.xls]Data'));
-      await isLost({sources: [sourceOf({place: other})]});
+      // in another workbook, but nobody knows in which sheet
+      await isLost({sources: [sourceOf({place: outside('\u0001a.xls')})]});
+      await isLost({sources: [sourceOf({kind: 0x10, place: Buffer.alloc(0)})]});
+      const ranges = (change = {}) => isLost({sources: [sourceOf({kind: 4, place: several({...SEVERAL, ...change})})]});
+      await ranges({items: [[0], [2]]});
+      await ranges({items: [[0], [-2]]});
+      await ranges({items: [[0]]});
+      await ranges({items: [[0], [0, 0]]});
+      await ranges({places: []});
+      await ranges({places: [own('Sheet1', 0, 3, 0, 2), own('Other', 0, 3, 0, 2)]});
+      await ranges({pages: Array(5).fill(['a']), items: [Array(5).fill(0), Array(5).fill(0)]});
+      await ranges({more: [own('Sheet1', 0, 3, 0, 2)]});
+      // a cube
+      const place = database({kind: 5});
+      await isLost({sources: [sourceOf({kind: 2, place})], views: [view({...VIEW, inside: [extra(5, 1), ole('Provider=x')]})]});
+      await isLost({sources: [sourceOf({kind: 2, place: record(0xdc, u16(9, 0, 0, 0, 0, 1))})]});
     });
 
     it('the table', async () => {

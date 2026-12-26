@@ -194,7 +194,7 @@ struct Globals<'a> {
     drawings: Vec<u8>,
     /// a package with the theme of Excel 2007
     theme: Vec<u8>,
-    pivots: Sources,
+    pivots: Sources<'a>,
     meta: String,
 }
 
@@ -583,7 +583,10 @@ fn globals<'a>(
                 continue;
             }
             0x00fc => strings(&mut g, &r, budget)?,
-            0x00d5 | 0x00e3 | 0x0051 | 0x0052 | 0x01b5 | 0x0864 if is_biff8 => g.pivots.add(&r, budget)?,
+            kind if is_biff8 && Sources::is_part(kind) => {
+                g.pivots.add(r, budget)?;
+                continue;
+            }
             0x088f => g.not_read.add("tableStyles", 1),
             0x0876 => {
                 match queries::connection(&r, budget)? {
@@ -1321,7 +1324,7 @@ fn sheet<'a>(
                 pivots.start(&r, budget)?;
             }
             0x00b0 => not_read.add("pivotTables", 1),
-            kind if pivots.is_open() && xls_pivots::is_part(kind) && pivots.go_on(&r, budget)? => {}
+            kind if pivots.is_open() && xls_pivots::is_part(kind) && pivots.go_on(&g.context, &r, budget)? => {}
             0x01ad if g.context.is_biff8 => {
                 pivots.finish(budget)?;
                 queries.start(&g.context, &r, budget)?;

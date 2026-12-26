@@ -55,7 +55,7 @@ pub struct Queries {
 }
 
 #[derive(Default)]
-struct Query {
+pub struct Query {
     /// `"key":value` for what is in one place
     json: List,
     name: String,
@@ -143,12 +143,30 @@ impl Queries {
 }
 
 impl Query {
-    fn finish(self) -> String {
+    /// One that a pivot table has, without a place in a sheet
+    pub fn of_pivot() -> Self {
+        Query { is_more: true, ..Query::default() }
+    }
+
+    /// Where the data of a pivot table is, and how many parts of it are not read. None if it is damaged
+    pub fn source_of(mut self, context: &Context, records: &[Record]) -> Option<(String, usize)> {
+        records.iter().for_each(|r| self.add(context, r));
+        let is_good = self.has_source && !self.is_bad && self.waits.is_empty();
+        let parts = self.parts + usize::from(self.params_left > 0);
+        is_good.then(|| (self.finish(), parts))
+    }
+
+    pub fn lost(&self) -> usize {
+        self.parts
+    }
+
+    pub fn finish(self) -> String {
         let mut ole = List::default();
         self.ole
             .iter()
             .for_each(|(flags, text)| ole.add(&format!("[{},{}]", flags >> 1 & 1, quoted(text))));
-        let mut out = self.json;
+        // a pivot table has only what comes after the start
+        let mut out = List(self.json.0.trim_start_matches(',').to_string());
         out.add(&format!(
             "\"name\":{},\"texts\":[{}],\"params\":[{}],\"ole\":[{}],\"places\":[{}]",
             quoted(&self.name),
@@ -164,7 +182,7 @@ impl Query {
     }
 
     /// The query is there if its source is, and the rest is worth less
-    fn add(&mut self, context: &Context, r: &Record) {
+    pub fn add(&mut self, context: &Context, r: &Record) {
         let is_source = r.kind == 0x00cd || r.kind == 0x00dc && !self.has_source;
         if self.read(context, r).is_some() {
             return;
@@ -495,6 +513,8 @@ fn read_connection(bytes: &mut Bytes) -> Option<String> {
     (texts[0], texts[SAVED], places[0]) = (long_texts(bytes)?, long_texts(bytes)?, long_texts(bytes)?);
     let target = match bytes.u8()? {
         1 => quoted(&long_text(bytes)?),
+        // the data of a pivot table has a number
+        2 => format!("[{}]", bytes.u16()?),
         kind => u8::from(kind != 0).to_string(),
     };
     out.add(&format!(
