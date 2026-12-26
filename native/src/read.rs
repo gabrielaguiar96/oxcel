@@ -663,7 +663,8 @@ fn parse_cell(
                     return refuse("cut string");
                 };
                 let content = &bytes[i + 4..i + at];
-                match simple_text(content) {
+                // _x000D_ is one character
+                match simple_text(content).filter(|text| memmem::find(text, b"_x").is_none()) {
                     Some(text) => inline = Some(decode(text)?),
                     None => known = false,
                 }
@@ -705,7 +706,8 @@ fn parse_cell(
                     kind = if t == T::Str { RESULT } else { ERROR };
                     Some(s.strings.push(&decode(text)?) as f64)
                 }
-                T::Inline | T::Date => None,
+                // a shared string may be the result of a formula too
+                T::Inline | T::Date | T::Shared => None,
                 _ => {
                     kind = NUMBER;
                     to_number(text)

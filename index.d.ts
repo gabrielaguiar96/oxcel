@@ -332,6 +332,8 @@ export interface Style {
 	pivotButton?: boolean;
 	/** The text was typed with an apostrophe before it, so Excel does not make a number or a formula of it */
 	quotePrefix?: boolean;
+	/** The checkbox of a cell with `true` or `false`, as a number in a part of the file that it came from. Another workbook has no such part, and there it is left out */
+	complement?: string;
 }
 
 export type DataValidationOperator =

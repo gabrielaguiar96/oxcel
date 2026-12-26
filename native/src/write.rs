@@ -43,6 +43,12 @@ fn is_special(byte: u8) -> bool {
 }
 
 fn escape(out: &mut Vec<u8>, text: &str) {
+    escape_with::<false>(out, text);
+}
+
+/// XML has no place for some characters. They are written as `_x0001_` with `CODES`, and not at all
+/// without: only a `<t>` has these codes
+fn escape_with<const CODES: bool>(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
     // no early end, so the compiler can look at many bytes at a time
     if !bytes.iter().fold(false, |found, byte| found | is_special(*byte)) {
@@ -50,6 +56,7 @@ fn escape(out: &mut Vec<u8>, text: &str) {
     }
     let mut last = 0;
     for (i, byte) in bytes.iter().enumerate() {
+        let mut size = 1;
         let new: &[u8] = match byte {
             b'"' => b"&quot;",
             b'&' => b"&amp;",
@@ -59,20 +66,26 @@ fn escape(out: &mut Vec<u8>, text: &str) {
             0..=8 | 11 | 12 | 14..=31 | 127 => b"",
             // U+FFFE and U+FFFF
             0xef if bytes[i + 1] == 0xbf && bytes[i + 2] >= 0xbe => {
-                out.extend_from_slice(&bytes[last..i]);
-                last = i + 3;
-                continue;
+                size = 3;
+                b""
             }
             _ => continue,
         };
         out.extend_from_slice(&bytes[last..i]);
         out.extend_from_slice(new);
-        last = i + 1;
+        if CODES && new.is_empty() {
+            let code = match size {
+                3 => 0xff40 + u32::from(bytes[i + 2]),
+                _ => u32::from(*byte),
+            };
+            out.extend_from_slice(format!("_x{code:04X}_").as_bytes());
+        }
+        last = i + size;
     }
     out.extend_from_slice(&bytes[last..]);
 }
 
-/// In a `<t>`, `_x000D_` is the character with that number. A text that looks like that needs another
+/// In a `<t>`, `_x0001_` is the character with that number. A text that looks like that needs another
 /// escape for its first character
 fn escape_text(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
@@ -80,13 +93,13 @@ fn escape_text(out: &mut Vec<u8>, text: &str) {
     for at in memchr::memchr_iter(b'_', bytes) {
         if let [b'_', b'x', digits @ .., b'_'] = &bytes[at..bytes.len().min(at + 7)] {
             if digits.len() == 4 && digits.iter().all(u8::is_ascii_hexdigit) {
-                escape(out, &text[last..at]);
+                escape_with::<true>(out, &text[last..at]);
                 out.extend_from_slice(b"_x005F_");
                 last = at + 1;
             }
         }
     }
-    escape(out, &text[last..]);
+    escape_with::<true>(out, &text[last..]);
 }
 
 fn put_integer(out: &mut Vec<u8>, n: impl itoa::Integer) {
