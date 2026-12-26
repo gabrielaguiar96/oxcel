@@ -246,6 +246,26 @@ describe('splice', () => {
     expect(worksheet.model.merges).to.include('B6:C6').and.not.include('A5:B6');
   });
 
+  it('leaves nothing in the rows that somebody still has', () => {
+    const worksheet = sheet([['a'], ['b'], ['c'], ['d'], ['e']]);
+    const all = [1, 2, 3, 4, 5].map(row => worksheet.getRow(row));
+    worksheet.spliceRows(2, 2);
+    expect(all.map(row => row.getCell(1).value)).to.deep.equal(['a', 'd', 'e', null, null]);
+    all[3].getCell(1).value = 'x';
+    all[4].getCell(2).value = 'y';
+    expect(worksheet.getColumn(1).values.slice(1)).to.deep.equal(['a', 'd', 'e']);
+    // with a hole among them
+    const other = sheet([['a'], ['b']]);
+    other.getRow(5).getCell(1).value = 'e';
+    const [second, fifth] = [other.getRow(2), other.getRow(5)];
+    other.spliceRows(1, 1);
+    second.getCell(1).value = 'x';
+    fifth.getCell(1).value = 'y';
+    expect([1, 2, 3, 4].map(row => other.getCell(row, 1).value)).to.deep.equal(['b', null, null, 'e']);
+    other.insertRows(1, [['n'], ['m']]);
+    expect([1, 2, 3, 4, 5, 6].map(row => other.getCell(row, 1).value)).to.deep.equal(['n', 'm', 'b', null, null, 'e']);
+  });
+
   it('leaves no height in the rows that come in', () => {
     const worksheet = sheet([['a'], ['b'], ['c']]);
     worksheet.getRow(1).height = 40;
