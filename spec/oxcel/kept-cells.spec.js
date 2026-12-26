@@ -321,3 +321,19 @@ describe('a table that never had a row of totals', () => {
     expect(await shownIn(read)).to.equal(' totalsRowCount="1"');
   });
 });
+
+describe('the names of who made a file', () => {
+  const CORE = 'docProps/core.xml';
+  const empty = async () => patch(await fileOf([[1]]), {[CORE]: xml => xml.replace(/<dc:creator>.*?<\/dc:creator>/, '<dc:creator></dc:creator>').replace(/<cp:lastModifiedBy>.*?<\/cp:lastModifiedBy>/, '<cp:lastModifiedBy></cp:lastModifiedBy>')});
+  const coreOf = async workbook => (await check(await workbook.xlsx.writeBuffer())).text(CORE);
+
+  it('stay empty if they were', async () => {
+    const workbook = await load(await empty());
+    expect(workbook.model.creator).to.equal('Unknown'); // as in ExcelJS
+    expect(await coreOf(workbook)).not.to.match(/Unknown|ExcelJS/);
+    workbook.creator = 'Ana';
+    expect(await coreOf(workbook)).to.include('<dc:creator>Ana</dc:creator>');
+    expect(await coreOf(new ExcelJS.Workbook().addWorksheet('S').workbook)).to.include('<dc:creator>Unknown</dc:creator>');
+  });
+});
+

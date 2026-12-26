@@ -69,6 +69,7 @@ exports.expectSameParts = (actual, expected) => {
 // ExcelJS loses what it does not know. To give the same file as it, forget what came with the file
 exports.forget = wb => {
   delete wb._preserved;
+  delete wb._nameless;
   wb.worksheets.forEach(ws => {
     delete ws._preserved;
     Object.values(ws.tables).forEach(({table}) => {
