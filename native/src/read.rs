@@ -508,7 +508,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
 fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut Sheet) -> Result<usize> {
     let close = tag_end(bytes, start)?;
     let tag = &bytes[start + 2..close];
-    let (mut col, mut style, mut t) = (0u32, 0, T::Number);
+    let (mut col, mut style, mut t, mut has_metadata) = (0u32, 0, T::Number, false);
     attributes(tag, |name, value| {
         match name {
             b"r" => {
@@ -534,6 +534,7 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut She
                     _ => T::Number,
                 }
             }
+            b"cm" => has_metadata = true,
             _ => {}
         }
         Ok(())
@@ -691,6 +692,10 @@ fn parse_cell(bytes: &[u8], start: usize, row: u32, is_stream: bool, s: &mut She
 
         // attributes that a cell without a formula keeps
         known &= share.is_none() || has_formula;
+        // more attributes than a Share has: a data table, or an array that may be dynamic
+        if let (false, Some(kind)) = (is_stream, share.as_ref().and_then(|share| share.kind.as_deref())) {
+            known &= kind != "dataTable" && !(has_metadata && kind == "array");
+        }
 
         if !known {
             kind = XML;

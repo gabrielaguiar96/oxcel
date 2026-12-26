@@ -100,14 +100,21 @@ const breakPart = async (bytes, next) => {
 };
 
 // the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there. And it
-// gives other values for the header and the filters of a table
-const OTHERS = ['preserved', 'headerRow', 'filterButton', 'filter', 'customFilters'];
+// gives other values for the header and the filters of a table, and forgets the results that are 0,
+// false or ''
+const OTHERS = ['preserved', 'headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
 const sorted = (key, value) => {
-  if (OTHERS.includes(key)) return undefined;
+  if (OTHERS.includes(key) || (key === 'result' && !value)) return undefined;
   return value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
     : value;
 };
+
+// ExcelJS drops the names that are not a list of ranges, and which sheet knows a name
+const known = ({definedNames = [], ...model}) => ({
+  ...model,
+  definedNames: definedNames.filter(({formula}) => !formula).map(({name, ranges}) => ({name, ranges})),
+});
 
 const see = async (lib, bytes) => {
   let timer;
@@ -118,7 +125,7 @@ const see = async (lib, bytes) => {
     const wb = new lib.Workbook();
     try {
       await wb.xlsx.load(bytes);
-      return JSON.stringify([wb.model, wb.worksheets.map(ws => [ws.getSheetValues(), ws.dimensions.model])], sorted);
+      return JSON.stringify([known(wb.model), wb.worksheets.map(ws => [ws.getSheetValues(), ws.dimensions.model])], sorted);
     } catch (error) {
       return `error: ${error.message}`;
     }

@@ -48,8 +48,8 @@ const ALLOWED = [
   [/^worksheet .*\/pivotSelection/, 'a place in a pivot table may be gone'],
   [/^worksheet .*\/hyperlinks\/hyperlink@(display|location)=/, 'the cell has the text'],
   [/^workbook workbook\/(AlternateContent|revisionPtr)/, 'where the file was, and its version in the cloud'],
+  [/^workbook workbook\/definedNames$/, 'an empty list'],
   [/^workbook workbook\/calcPr@calcId=/, 'with an old number Excel calculates all formulas again, as it must'],
-  [/^workbook workbook\/definedNames/, 'in the model, and tested elsewhere'],
 
   [/^styles styleSheet\/(fonts|fills|borders|cellXfs|cellStyleXfs|cellStyles|numFmts)\b/, 'the lists of the formats are new ones, and tested elsewhere'],
   [/@count=/, 'counted again'],
@@ -77,8 +77,11 @@ const factsOf = (xml, rels) => {
   const path = [];
   let text = '';
   let hasCells = false;
+  let address;
   const flush = () => {
-    if (text.trim()) facts.push(`${path.join('/')}#${text.replace(/\r\n/g, '\n')}`);
+    // 'Sheet'!A1 and Sheet!A1 are the same name
+    const plain = path[path.length - 1] === 'definedName' ? text.replace(/'([^']+)'!/g, '$1!') : text;
+    if (text.trim()) facts.push(`${path.join('/')}#${plain.replace(/\r\n/g, '\n')}`);
     text = '';
   };
   parser.on('error', error => {
@@ -87,6 +90,9 @@ const factsOf = (xml, rels) => {
   parser.on('opentag', ({local, attributes}) => {
     flush();
     path.push(local);
+    if (local === 'c') address = (attributes.r || {}).value;
+    // the values are tested elsewhere, but each one must be there
+    if (local === 'v' && path.includes('sheetData')) facts.push(`value of ${address}`);
     let hasAny = false;
     Object.values(attributes).forEach(({name, local: own, uri, value}) => {
       if (uri === XMLNS || name === 'xmlns') return;

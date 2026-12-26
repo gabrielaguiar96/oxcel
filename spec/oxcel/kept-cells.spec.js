@@ -1,0 +1,196 @@
+// What a file says of a cell and `cell.value` does not: the formula of a cell with a link, and the
+// value of a cell that a merge covers.
+const {check} = require('./package');
+const {load, patch, fileOf, SHEET} = require('./edit-xml');
+
+const ExcelJS = verquire('exceljs');
+
+const RELS = 'xl/worksheets/_rels/sheet1.xml.rels';
+const PAGE = 'https://a.b/';
+
+// `cells` is {address: XML}, `merges` a list of ranges and `links` a list of addresses
+const file = async (cells, {merges = [], links = []} = {}) => {
+  const rows = [1, 2, 3, 4, 5, 6].map(row => {
+    const own = Object.keys(cells).filter(address => +address.replace(/\D/g, '') === row);
+    return `<row r="${row}">${own.map(address => cells[address]).join('')}</row>`;
+  });
+  const merged = merges.map(ref => `<mergeCell ref="${ref}"/>`).join('');
+  const linked = links.map(ref => `<hyperlink ref="${ref}" r:id="rId1"/>`).join('');
+  return patch(await fileOf([[1]]), {
+    [SHEET]: xml =>
+      xml
+        .replace(/<sheetData>.*<\/sheetData>/, () => `<sheetData>${rows.join('')}</sheetData>${merges.length ? `<mergeCells>${merged}</mergeCells>` : ''}`)
+        .replace('<pageMargins', () => `${links.length ? `<hyperlinks>${linked}</hyperlinks>` : ''}<pageMargins`),
+    ...(links.length && {
+      [RELS]: `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${PAGE}" TargetMode="External"/></Relationships>`,
+    }),
+  });
+};
+const number = (address, value) => `<c r="${address}"><v>${value}</v></c>`;
+const formula = (address, text, value, attributes = '') => `<c r="${address}"><f${attributes}>${text}</f><v>${value}</v></c>`;
+const text = (address, value) => `<c r="${address}" t="inlineStr"><is><t>${value}</t></is></c>`;
+
+const write = async workbook => (await check(await workbook.xlsx.writeBuffer())).text(SHEET);
+const cellOf = (xml, address) => (new RegExp(`<c r="${address}"[^>]*?(?:/>|>.*?</c>)`).exec(xml) || [])[0];
+const reopen = async workbook => load(await workbook.xlsx.writeBuffer());
+
+describe('a cell with a formula and a link', () => {
+  it('has both in the file that is written, and the value of ExcelJS', async () => {
+    const cells = {
+      A1: number('A1', 2),
+      B1: formula('B1', 'A1*2', 4),
+      C1: '<c r="C1" t="str"><f>LOWER(A1)</f><v>a2</v></c>',
+      D1: '<c r="D1" t="b"><f>A1=2</f><v>1</v></c>',
+      E1: '<c r="E1"><f>A9</f></c>',
+    };
+    let workbook = await load(await file(cells, {links: ['B1', 'C1', 'D1', 'E1']}));
+    for (let i = 0; i < 2; i++) {
+      const row = workbook.getWorksheet('S').getRow(1);
+      expect(row.getCell(2).value).to.deep.equal({text: 4, hyperlink: PAGE});
+      expect(row.getCell(3).value).to.deep.equal({text: 'a2', hyperlink: PAGE});
+      const xml = await write(workbook);
+      Object.keys(cells).forEach(address => expect(cellOf(xml, address)).to.equal(cells[address]));
+      expect(xml.match(/<hyperlink ref="[B-E]1"/g)).to.have.length(4);
+      workbook = await reopen(workbook);
+    }
+  });
+
+  it('has only the new value after a change', async () => {
+    const workbook = await load(await file({B1: formula('B1', 'A1*2', 4)}, {links: ['B1']}));
+    workbook.getWorksheet('S').getCell('B1').value = {text: 'new', hyperlink: PAGE};
+    expect(cellOf(await write(workbook), 'B1')).to.match(/<c r="B1" t="s"><v>\d+<\/v><\/c>/);
+  });
+
+  const shared = () => ({
+    B1: formula('B1', 'A1*2', 4, ' t="shared" ref="B1:B3" si="0"'),
+    B2: formula('B2', '', 6, ' t="shared" si="0"'),
+    B3: formula('B3', '', 8, ' t="shared" si="0"'),
+  });
+
+  it('can be the first of a shared formula, or another one', async () => {
+    const workbook = await load(await file(shared(), {links: ['B1', 'B3']}));
+    const worksheet = workbook.getWorksheet('S');
+    expect(worksheet.getCell('B2').formula).to.equal('A2*2');
+    const again = await reopen(workbook);
+    expect(again.getWorksheet('S').getCell('B2').formula).to.equal('A2*2');
+    const xml = await write(again);
+    expect(cellOf(xml, 'B1')).to.include('>A1*2</f><v>4</v>');
+    expect(cellOf(xml, 'B3')).to.match(/<f t="shared" si="0"(?:\/>|><\/f>)<v>8<\/v>/);
+
+    // the first one goes away, and the others keep their formulas
+    worksheet.getCell('B1').value = 1;
+    const plain = await write(workbook);
+    expect(cellOf(plain, 'B2')).to.include('<f>A2*2</f>');
+    expect(cellOf(plain, 'B3')).to.include('<f>A3*2</f>');
+  });
+
+  it('moves with its row, and with its worksheet', async () => {
+    const workbook = await load(await file(shared(), {links: ['B1', 'B3']}));
+    const worksheet = workbook.getWorksheet('S');
+    worksheet.spliceRows(1, 0, []);
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('S').model = worksheet.model;
+    for (const wb of [workbook, other]) {
+      const xml = await write(wb);
+      expect(cellOf(xml, 'B2')).to.include('>A1*2</f><v>4</v>');
+      expect(cellOf(xml, 'B4')).to.match(/<f t="shared" si="0"(?:\/>|><\/f>)<v>8<\/v>/);
+    }
+    worksheet.spliceRows(2, 1);
+    const xml = await write(workbook);
+    expect(cellOf(xml, 'B2') + cellOf(xml, 'B3')).to.match(/<f>[^<]*<\/f><v>6<\/v>.*<f>[^<]*<\/f><v>8<\/v>/);
+  });
+});
+
+describe('a value that a merge covers', () => {
+  const cells = {
+    A1: text('A1', 'title'),
+    B1: number('B1', 5),
+    C1: text('C1', 'under'),
+    A2: formula('A2', 'B1+1', 6),
+    B2: '<c r="B2" t="b"><v>1</v></c>',
+    C2: '<c r="C2" t="e"><v>#N/A</v></c>',
+  };
+  const inFile = async wb => {
+    const zip = await check(await wb.xlsx.writeBuffer());
+    const xml = zip.text(SHEET);
+    const strings = zip.text('xl/sharedStrings.xml').match(/<si>.*?<\/si>/g);
+    return address => (cellOf(xml, address) || '').replace(/ s="\d+"/, '').replace(/ t="s"><v>(\d+)<\/v>/, (_all, i) => `>${/<t[^>]*>(.*?)<\/t>/.exec(strings[i])[1]}`);
+  };
+
+  it('is still in the file, and nobody sees it', async () => {
+    let workbook = await load(await file(cells, {merges: ['A1:C2'], links: ['C1']}));
+    for (let i = 0; i < 2; i++) {
+      const worksheet = workbook.getWorksheet('S');
+      expect(worksheet.getCell('B1').value).to.equal('title');
+      expect(worksheet.getCell('B1').type).to.equal(ExcelJS.ValueType.Merge);
+      const cell = await inFile(workbook);
+      expect(cell('A1')).to.equal('<c r="A1">title</c>');
+      expect(cell('B1')).to.equal(cells.B1);
+      expect(cell('C1')).to.equal('<c r="C1">under</c>');
+      expect(cell('A2')).to.equal(cells.A2);
+      expect(cell('B2')).to.equal(cells.B2);
+      expect(cell('C2')).to.equal(cells.C2);
+      workbook = i ? workbook : await reopen(workbook);
+    }
+  });
+
+  it('goes with its row and its worksheet, and away with the merge', async () => {
+    const workbook = await load(await file(cells, {merges: ['A1:C2']}));
+    const worksheet = workbook.getWorksheet('S');
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('S').model = JSON.parse(JSON.stringify(worksheet.model));
+    expect((await inFile(other))('B1')).to.equal(cells.B1);
+
+    worksheet.spliceRows(1, 0, []); // all of it moves
+    expect((await inFile(workbook))('B2')).to.equal(number('B2', 5));
+    worksheet.spliceRows(3, 0, []); // a new row comes in the middle
+    let cell = await inFile(workbook);
+    expect(cell('B2')).to.equal(number('B2', 5));
+    expect(cell('A4')).to.equal(formula('A4', 'B1+1', 6));
+    expect(cell('B3')).not.to.include('<v>');
+
+    worksheet.unMergeCells('A2');
+    expect(worksheet.getCell('B2').value).to.equal(null);
+    worksheet.mergeCells('A2:C4');
+    cell = await inFile(workbook);
+    expect(cell('B2') + cell('A4')).not.to.match(/<[vf]>/);
+  });
+
+  it('can have a part of a shared formula', async () => {
+    const workbook = await load(
+      await file(
+        {
+          A1: formula('A1', 'D1*2', 1),
+          B1: formula('B1', 'E1*2', 4, ' t="shared" ref="B1:B4" si="0"'),
+          B2: formula('B2', '', 6, ' t="shared" si="0"'),
+          A3: number('A3', 3),
+          B3: formula('B3', '', 8, ' t="shared" si="0"'),
+          B4: formula('B4', '', 9, ' t="shared" si="0"'),
+        },
+        {merges: ['A1:B1', 'A3:B3']}
+      )
+    );
+    const worksheet = workbook.getWorksheet('S');
+    expect(worksheet.getCell('B4').formula).to.equal('E4*2');
+    worksheet.spliceRows(1, 0, []);
+    const xml = await write(workbook);
+    expect(cellOf(xml, 'B2')).to.include('<f>E1*2</f><v>4</v>');
+    expect(cellOf(xml, 'B4')).to.include('<f>E3*2</f><v>8</v>');
+  });
+
+  it('is there in a merge of a whole column too', async () => {
+    const workbook = await load(await file(cells, {merges: ['A1:C1048576']}));
+    expect(workbook.getWorksheet('S').getCell('B1').value).to.equal('title');
+    const cell = await inFile(workbook);
+    expect(cell('B1')).to.equal(cells.B1);
+    expect(cell('C2')).to.equal(cells.C2);
+  });
+
+  it('goes away when the program merges the cells, as in Excel', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('S');
+    worksheet.addRow([1, 2]);
+    worksheet.mergeCells('A1:B1');
+    expect(cellOf(await write(workbook), 'B1')).to.equal('<c r="B1"/>');
+  });
+});

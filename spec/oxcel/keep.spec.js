@@ -289,8 +289,40 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
     const other = new ExcelJS.Workbook();
     other.addWorksheet('Data').model = {...wb.getWorksheet('Data').model, media: []};
     const file = await write(other, {});
-    expect(sheetText(file, 'Data')).not.to.match(/ [cv]m="/);
-    expect(byType(file, /sheetMetadata/)).to.deep.equal([]);
+    // a dynamic array is in the model, so it gets a number of the new workbook
+    expect(sheetText(file, 'Data').match(/ [cv]m="\d+"/g)).to.deep.equal([' cm="1"']);
+    expect(only(file, /sheetMetadata/)).not.to.include('XLRICHVALUE');
+  });
+
+  it('go together with a dynamic array that is new', async () => {
+    const value = {formula: '_xlfn.UNIQUE(A2:A9)', result: 1, shareType: 'array', ref: 'P2:P3', isDynamic: true};
+    const cellOf = (file, address) => new RegExp(`<c r="${address}"[^>]*>`).exec(sheetText(file, 'Data'))[0];
+    const wb = await loadAll();
+    wb.getWorksheet('Data').getCell('P2').value = value;
+    const file = await write(wb);
+    expect(cellOf(file, 'P2')).to.include(' cm="1"');
+    expect(cellOf(file, 'N2')).to.include(' vm="1"');
+
+    // the list of the file has pictures only
+    const other = await loadAll(parts => {
+      parts['xl/metadata.xml'][0] = parts['xl/metadata.xml'][0]
+        .replace(/<metadataType name="XLDAPR".*?\/>/, '')
+        .replace('metadataTypes count="2"', 'metadataTypes count="1"')
+        .replace(/<futureMetadata name="XLDAPR".*?<\/futureMetadata>/, '')
+        .replace(/<cellMetadata.*?<\/cellMetadata>/, '')
+        .replace('<rc t="2"', '<rc t="1"');
+    });
+    expect(other.getWorksheet('Data').getCell('M2').value.isDynamic).to.equal(undefined);
+    other.getWorksheet('Data').getCell('M2').value = 1;
+    other.getWorksheet('Data').getCell('P2').value = value;
+    const written = await write(other);
+    expect(cellOf(written, 'P2')).to.include(' cm="1"');
+    expect(cellOf(written, 'N2')).to.include(' vm="1"');
+    const list = only(written, /sheetMetadata/);
+    expect(list).to.match(/<metadataTypes count="2">.*XLRICHVALUE.*XLDAPR.*<\/metadataTypes>/s);
+    expect(list).to.include('<cellMetadata count="1"><bk><rc t="2" v="0"/></bk></cellMetadata><valueMetadata');
+    const again = await load(await other.xlsx.writeBuffer());
+    expect(again.getWorksheet('Data').getCell('P2').value.isDynamic).to.equal(true);
   });
 
   it('keep the reading of a text', async () => {

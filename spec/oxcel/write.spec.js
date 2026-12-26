@@ -276,8 +276,9 @@ describe('writing', function() {
     }
   });
 
-  // files with tables that lose the header, the filters or the buttons in ExcelJS
-  const TABLES = {
+  // ExcelJS loses the header, the filters or the buttons of tables, and the formula of a cell with a link
+  const DIFFERENT = {
+    'formulas.xlsx': /^xl\/(worksheets\/sheet1|sharedStrings)\.xml$/,
     'test-issue-988.xlsx': /^xl\/tables\//,
     'test-issue-1669.xlsx': /^xl\/tables\//,
   };
@@ -293,7 +294,7 @@ describe('writing', function() {
       }
       const actual = new ExcelJS.Workbook();
       await actual.xlsx.load(buffer);
-      await compare(forget(actual), expected, undefined, TABLES[name]);
+      await compare(forget(actual), expected, undefined, DIFFERENT[name]);
     });
   });
 
@@ -302,6 +303,9 @@ describe('writing', function() {
     const [actual, expected] = [new ExcelJS.Workbook(), new Original.Workbook()];
     await actual.xlsx.load(buffer);
     await expected.xlsx.load(buffer);
+    // ExcelJS does not read the tooltip
+    const cell = expected.worksheets[0].getCell('A42');
+    cell.value = {...cell.value, tooltip: 'dica'};
     await compare(actual, expected);
   });
 
@@ -313,7 +317,7 @@ describe('writing', function() {
       ws.getCell('B2').value = 'editada';
       ws.getColumn(1).numFmt = '0.0';
       ws.addRow([9, 'nova']);
-      ws.spliceRows(5, 2);
+      ws.spliceRows(20, 1, [1, 'x']);
     });
     await compare(actual, expected);
   });

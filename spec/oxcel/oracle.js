@@ -39,12 +39,25 @@ const inOrder = xml => {
   return xml.slice(0, at + END.length) + rest;
 };
 
+// ExcelJS drops names that are not a list of ranges, and the sheet of the others. The rest is the same
+const NAMES = /<definedNames>(.*)<\/definedNames>/s;
+const withNamesOf = (xml, mine) => {
+  const name = text => /name="[^"]*"/.exec(text)[0];
+  const all = text => ((NAMES.exec(text) || [])[1] || '').split(/(?<=<\/definedName>)/).filter(Boolean);
+  const left = all(mine).map(name);
+  all(xml).forEach(text => expect(left).to.include(name(text)));
+  const [names = ''] = NAMES.exec(mine) || [];
+  return xml.replace(NAMES, '').replace('</sheets>', () => `</sheets>${names}`);
+};
+
 exports.expectSameParts = (actual, expected) => {
   expect(Object.keys(actual)).to.deep.equal(Object.keys(expected));
   Object.keys(expected).forEach(name => {
     if (actual[name].equals(expected[name])) return;
     const a = actual[name].toString();
-    const b = /worksheets\/sheet\d+\.xml$/.test(name) ? inOrder(expected[name].toString()) : expected[name].toString();
+    let b = expected[name].toString();
+    if (/worksheets\/sheet\d+\.xml$/.test(name)) b = inOrder(b);
+    if (name === 'xl/workbook.xml') b = withNamesOf(b, a);
     if (a === b) return;
     let i = 0;
     while (a[i] === b[i]) i++;
