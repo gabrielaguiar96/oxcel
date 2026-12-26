@@ -15,7 +15,7 @@ pub struct Texts {
 }
 
 impl Texts {
-    fn push(&mut self, text: &str) -> usize {
+    pub fn push(&mut self, text: &str) -> usize {
         self.at += if text.is_ascii() {
             text.len()
         } else {

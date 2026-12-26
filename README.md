@@ -105,6 +105,24 @@ await workbook.xlsx.writeBuffer({macros: true}); // send it as .xlsm
 - `stream.xlsx.WorkbookWriter` and `WorkbookReader` use the engine too, piece by piece.
 - Everything else (styles, images, tables, validations, formulas, comments...) is still ExcelJS code. If a file is unusual, the original ExcelJS path handles it.
 
+## Old .xls files
+
+`workbook.xlsx.readFile`, `read` and `load` also open an `.xls` of Excel 97 to 2003, and most of those of Excel 5.0 and 95. You get a normal workbook, to look at, to change and to save as an `.xlsx`:
+
+```js
+await workbook.xlsx.readFile('old.xls');
+workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, message));
+await workbook.xlsx.writeFile('new.xlsx');
+```
+
+The content of the file decides, not its name: an `.xlsx` with the name `.xls` opens as always.
+
+- **It reads** the values, dates and texts with more than one font, formulas with their results, number formats, fonts, colors, fills, borders, alignment, widths and heights, merged cells, frozen panes, what is hidden, links, names of cells, the setup of the paper and the protection of the sheets.
+- **It does not read** charts, images, comments, data validations, conditional formattings, pivot tables and macros. A formula that uses another workbook becomes its last value. What the file has and the workbook does not is in `workbook.warnings`.
+- As with an `.xlsx`, the saved file has Calibri 11 as its default font, and Excel measures the columns with that font. So if the default font of the old file is wider, its columns come out narrower.
+- A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
+- Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
+
 ## Options
 
 All are environment variables, and all are optional.
@@ -114,10 +132,11 @@ All are environment variables, and all are optional.
 | `OXCEL_ENGINE` | `rust`, `js` or `legacy` (the original ExcelJS code). Forces one and disables the fallback. | Rust if its binary loads, else JavaScript |
 | `OXCEL_BINARY` | Path of the Rust binary (`oxcel.node` of the package `oxcel-<system>`). Set it when a bundler puts your server in one file and there is no `node_modules` next to it. If it does not load, that is an error. | The one that npm installed |
 | `OXCEL_THREADS` | Threads of the Rust engine. | The cores the process may use, at most 8 |
-| `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
+| `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped, or when an `.xls` becomes a workbook. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
 
 ## Known differences from ExcelJS
 
+- An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`, which is empty after an `.xlsx`.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.
 - A change made inside a rich text object while a write is still running is not in the file.
@@ -130,6 +149,12 @@ All are environment variables, and all are optional.
 - `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.
 - When it reads a stream (`WorkbookReader`), ExcelJS breaks some characters like `é` in a large file, can lose the shared strings, and waits for ever if the input closes too early. oxcel gives the right text and an error.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
+- If the destination of `WorkbookWriter` fails or closes too early, `workbook.commit()` rejects. With ExcelJS it can wait for ever, and a path that cannot be opened ends the process. An error of the stream you give is in that promise too, also when nobody else listens to it.
+- `WorkbookWriter` keeps some things that ExcelJS loses: the rich texts with `useSharedStrings` (there they all become the first one), the clones of a shared formula in later rows, icon sets with mixed icons, and `views`, `properties` or `pageSetup` that you change after `addWorksheet` and before the first committed row.
+- `useSharedStrings: false` works in `xlsx.writeFile`, `write` and `writeBuffer`: the texts are in the sheets.
+- `WorkbookReader` gives what ExcelJS loses: the names of the sheets in files of openpyxl, the dates (with `styles: 'cache'`) if the styles come after the sheets, `hidden` of rows and columns, `worksheet.columns`, and the result of a formula that is an error or `true`/`false` (there it is `NaN`, 1 or 0).
+- In CSV, `parserOptions.headers` works (there it is an error), a field with nothing but spaces stays a text (there it is 0), and `encoding` can be `latin1` or `utf16le` in all three ways to write (there it is always UTF-8).
+- In the clones of a shared formula, ExcelJS also changes what only looks like a cell: `'Q1 2024'!A1` becomes `'Q2 2024'!A2`, and so do texts and names of table columns. oxcel changes only the cells, and a cell out of the sheet is `#REF!`. It also moves whole columns and rows (`B:C` becomes `C:D`), which ExcelJS leaves as they are.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
@@ -138,4 +163,4 @@ The API reference is the [ExcelJS documentation](docs/exceljs.md).
 
 ## License
 
-MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).
+MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).

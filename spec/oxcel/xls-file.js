@@ -1,0 +1,109 @@
+// Writes a small .xls, only for the tests: records of BIFF8 or BIFF5 in a compound file.
+// Every part can be wrong on purpose.
+const u8 = (...list) => Buffer.from(list.map(n => n & 255));
+const u16 = (...list) => Buffer.concat(list.map(n => u8(n, n >> 8)));
+const u32 = (...list) => Buffer.concat(list.map(n => u8(n, n >> 8, n >> 16, n >>> 24)));
+const f64 = value => {
+  const buffer = Buffer.alloc(8);
+  buffer.writeDoubleLE(value);
+  return buffer;
+};
+const cat = (...parts) => Buffer.concat(parts);
+
+const record = (kind, ...parts) => {
+  const data = cat(...parts);
+  return cat(u16(kind, data.length), data);
+};
+
+// texts of BIFF8, with one or two bytes for the length
+const isLatin = text => /^[\0-\xff]*$/.test(text);
+const characters = text => cat(u8(isLatin(text) ? 0 : 1), Buffer.from(text, isLatin(text) ? 'latin1' : 'utf16le'));
+const text8 = text => cat(u8(text.length), characters(text));
+const text16 = text => cat(u16(text.length), characters(text));
+
+const BOF = (kind, version = 0x600) => record(0x809, u16(version, kind, 0x1faa, 0x7cd), u32(0, 6));
+const EOF = record(0x0a);
+
+const font = (name, {height = 200, flags = 0, color = 0x7fff, weight = 400, underline = 0} = {}) =>
+  record(0x31, u16(height, flags, color, weight, 0), u8(underline, 0, 0, 0), text8(name));
+const format = (id, text) => record(0x41e, u16(id), text16(text));
+const xf = ({font: id = 0, format: number = 0, align = 0x20, indent = 0, lines = [0, 0, 0]} = {}) =>
+  record(0xe0, u16(id, number, 1), u16(align), u8(indent, 0), u32(lines[0], lines[1]), u16(lines[2]));
+
+const cell = (row, col, style = 0) => u16(row, col, style);
+const number = (row, col, value, style) => record(0x203, cell(row, col, style), f64(value));
+const label = (row, col, text, style) => record(0x204, cell(row, col, style), text16(text));
+const shared = (row, col, index, style) => record(0xfd, cell(row, col, style), u32(index));
+// `result` is a number, or the eight bytes of another one
+const formula = (row, col, tokens, {result = 0, style, extra = Buffer.alloc(0)} = {}) =>
+  record(0x06, cell(row, col, style), typeof result === 'number' ? f64(result) : result, u16(0), u32(0), u16(tokens.length), tokens, extra);
+
+// A compound file, with these streams: {Workbook: bytes}
+const SECTOR = 512;
+const FREE = 0xffffffff;
+const END = 0xfffffffe;
+
+const container = streams => {
+  const names = Object.keys(streams);
+  const fat = [];
+  const sectors = [];
+  // a stream that is shorter would be in another place
+  const add = (data, least) => {
+    const padded = Buffer.alloc(Math.ceil(Math.max(data.length, least) / SECTOR) * SECTOR);
+    data.copy(padded);
+    const start = sectors.length;
+    for (let at = 0; at < padded.length; at += SECTOR) {
+      sectors.push(padded.subarray(at, at + SECTOR));
+      fat.push(sectors.length);
+    }
+    fat[fat.length - 1] = END;
+    return start;
+  };
+  const entry = (name, kind, {child = FREE, right = FREE, start = 0, size = 0}) => {
+    const bytes = Buffer.alloc(128);
+    bytes.write(name, 'utf16le');
+    u16(name.length * 2 + 2).copy(bytes, 64);
+    u8(kind, 1).copy(bytes, 66);
+    u32(FREE, right, child).copy(bytes, 68);
+    u32(start, size).copy(bytes, 116);
+    return bytes;
+  };
+  const entries = names.map((name, i) => {
+    const data = streams[name];
+    const right = i + 1 < names.length ? i + 2 : FREE;
+    if (!data) return entry(name, 1, {right});
+    return entry(name, 2, {right, start: add(data, 4096), size: Math.max(data.length, 4096)});
+  });
+  const directory = add(cat(entry('Root Entry', 5, {child: 1, start: END}), ...entries), 0);
+  const tables = [];
+  while (tables.length * 128 < fat.length + tables.length) tables.push(fat.length + tables.length);
+  tables.forEach(() => fat.push(0xfffffffd));
+  while (fat.length % 128) fat.push(FREE);
+  const head = Buffer.alloc(SECTOR, 255);
+  cat(Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(16), u16(0x3e, 3, 0xfffe, 9, 6), Buffer.alloc(10)).copy(head);
+  u32(tables.length, directory, 0, 4096, END, 0, END, 0, ...tables).copy(head, 44);
+  return cat(head, ...sectors, u32(...fat));
+};
+
+// The stream of a workbook. `sheets` is a list of {name, records, state, kind, bof}, and `globals`
+// the records between the start and the list of the sheets
+const stream = ({sheets, globals = [font('Arial'), xf()], after = [], version}) => {
+  const start = cat(BOF(5, version), ...globals);
+  const name = sheet => (version === 0x500 ? cat(u8(sheet.name.length), Buffer.from(sheet.name, 'latin1')) : text8(sheet.name));
+  const bounds = at => sheets.map((sheet, i) => record(0x85, u32(at ? at[i] : 0), u8(sheet.state || 0, sheet.kind || 0), name(sheet)));
+  const end = cat(...after, EOF);
+  let size = start.length + cat(...bounds()).length + end.length;
+  const at = [];
+  const bodies = sheets.map(sheet => {
+    const body = cat(BOF(sheet.bof || 0x10, version), ...sheet.records, EOF);
+    at.push(sheet.at === undefined ? size : sheet.at);
+    size += body.length;
+    return body;
+  });
+  return cat(start, ...bounds(at), end, ...bodies);
+};
+
+// one sheet with these records
+const file = (records, more = {}) => container({Workbook: stream({sheets: [{name: 'Sheet1', records}], ...more})});
+
+module.exports = {u8, u16, u32, f64, cat, record, characters, text8, text16, BOF, EOF, font, format, xf, number, label, shared, formula, container, stream, file};
