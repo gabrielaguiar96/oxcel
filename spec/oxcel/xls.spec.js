@@ -693,6 +693,32 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(workbook.warnings).to.deep.equal([]);
     });
 
+    it('names that are a cell in an .xlsx, that has more columns, get a line before them as in Excel', async () => {
+      const name = (flags, sheet, text, tokens) => record(0x18, u16(flags), u8(0, text.length), u16(tokens.length, 0, sheet), u8(0, 0, 0, 0), X.characters(text), tokens);
+      const place = row => cat(u8(0x3a), u16(0, row, 0));
+      const own = ['TAX2010', '_tax2010', 'Pod0001', 'R1C300', 'r70000c', 'xfd1048576', 'XFE1', 'A1048577', 'ABCD1', 'TAX', 'TAX2010x', 'Racer'];
+      const after = [
+        record(0x1ae, u16(1, 0x401)),
+        record(0x17, u16(1, 0, 0, 0)),
+        ...own.map((text, i) => name(0, 0, text, place(i))),
+        // the same name in a sheet, one of VBA, and one that has nothing
+        name(0, 1, 'tax2010', place(20)),
+        name(0xe, 0, 'MAC1', u8()),
+        name(0, 0, 'NOT1', u8()),
+      ];
+      const use = (row, number) => X.formula(row, 0, cat(u8(0x43), u16(number, 0)));
+      // a link to a name
+      const link = (col, to) => record(0x1b8, u16(0, 0, col, col), Buffer.alloc(16), u32(2, 8, to.length + 1), Buffer.from(`${to}\0`, 'utf16le'));
+      const links = [link(3, 'tax2010'), link(4, 'Sheet1!TAX2010'), link(5, 'TAX2010!A1')];
+      const records = [use(0, 1), use(1, 2), use(2, own.length + 1), use(3, own.length + 3), ...[3, 4, 5].map(col => X.number(0, col, 1)), ...links];
+      const workbook = await load(X.file(records, {after}));
+      const news = ['__TAX2010', '_tax2010', '_Pod0001', '_R1C300', '_r70000c', '_xfd1048576', ...own.slice(6), '__TAX2010'];
+      expect(workbook.model.definedNames.map(({name: text}) => text)).to.deep.equal(news);
+      const [sheet] = workbook.worksheets;
+      expect([1, 2, 3, 4].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['__TAX2010', '_tax2010', '__TAX2010', '_NOT1']);
+      expect(['D1', 'E1', 'F1'].map(cell => sheet.getCell(cell).hyperlink)).to.deep.equal(['#__TAX2010', '#Sheet1!__TAX2010', '#TAX2010!A1']);
+    });
+
     it('merges with a wrong count, or without one', async () => {
       const wrong = await sheetOf([record(0xe5, u16(9000, 0, 1, 0, 1)), record(0xe5)]);
       expect(wrong.model.merges).to.deep.equal(['A1:B2']);
