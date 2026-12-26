@@ -91,7 +91,15 @@ describe('what an .xls has around its cells', () => {
       const {size: small} = files.workbook.getWorksheet('Notes').getCell('B2').note;
       expect(size.width / small.width).to.be.closeTo(3, 0.1);
       expect(size.height / small.height).to.be.closeTo(2, 0.1);
-      expect(files.workbook.getWorksheet('Notes').getCell('D4').note.visible).to.equal(true);
+      // the comment that is always there, in the .xls, in what comes of it and in the original
+      [files.workbook, files.saved, files.original].forEach(workbook => {
+        const always = ['B2', 'D4'].map(address => !!workbook.getWorksheet('Notes').getCell(address).note.visible);
+        expect(always).to.deep.equal([false, true]);
+      });
+      const [shapes] = Object.keys(files.parts).filter(name => /vmlDrawing\d+\.vml$/.test(name));
+      const visible = files.parts[shapes].split('<v:shape ').filter(shape => shape.includes('<x:Visible'));
+      expect(visible).to.have.length(1);
+      expect(visible[0]).to.include('visibility:visible').and.to.include('<x:Row>3</x:Row><x:Column>3</x:Column>');
     });
 
     it('pictures have their bytes and their place', () => {
@@ -177,6 +185,16 @@ describe('what an .xls has around its cells', () => {
     const withPictures = list => ({globals: [...globals, X.pictures(list)]});
     const png = {kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(16), u8(255), PNG)};
     const anchor = [2, 1, 512, 2, 128, 3, 0, 6, 0];
+
+    it('a picture without bytes', async () => {
+      const {workbook, sheet, parts} = await save(
+        [X.drawing([{props: [[260, 1]], flags: 0xa00, anchor, object: X.object(8, 1)}])],
+        withPictures([{...png, data: png.data.subarray(0, 17)}])
+      );
+      expect(sheet.getImages()).to.have.length(1);
+      expect(workbook.getImage(0).buffer).to.have.length(0);
+      expect(parts).to.include.keys('xl/media/image1.png');
+    });
 
     it('a picture that is cut, turned, with a line and a text for who does not see it', async () => {
       const text = Buffer.from('What it shows\0', 'utf16le');

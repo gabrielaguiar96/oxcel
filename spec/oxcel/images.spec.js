@@ -88,6 +88,56 @@ describe('the picture of each place', () => {
   });
 });
 
+describe('a file with an odd picture', () => {
+  const NAME = 'xl/media/image1.png';
+  // in a sheet twice, behind a sheet, in a cell, and one that no sheet has
+  const file = async () => {
+    const {wb, ws, add} = create();
+    const id = add(PNG);
+    ws.addImage(id, 'B2:C3');
+    ws.addImage(id, {tl: {col: 4, row: 4}, ext: {width: 9, height: 9}});
+    const other = wb.addWorksheet('b');
+    other.addBackgroundImage(id);
+    other.getCell('A1').value = {error: '#VALUE!', imageId: id};
+    return wb.xlsx.writeBuffer();
+  };
+
+  it('can be written with an empty picture as it came', async () => {
+    const buffer = await patchFile(await file(), {[NAME]: Buffer.alloc(0), 'xl/media/image2.png': Buffer.alloc(0)});
+    const wb = await load(buffer);
+    wb.worksheets[0].getCell('A1').value = 'new';
+    // and once more
+    for (const book of [wb, await load(await wb.xlsx.writeBuffer())]) {
+      const written = await write(book);
+      expect(written.parts[NAME]).to.have.length(0);
+      expect(written.parts['xl/media/image2.png']).to.have.length(0);
+      expect(shown(written).map(({length}) => length)).to.deep.equal([0, 0]);
+      expect(book.worksheets[0].getImages()).to.have.length(2);
+      expect(book.worksheets[1].getBackgroundImageId()).to.equal(0);
+      expect(book.worksheets[1].getCell('A1').value.imageId).to.equal(0);
+      expect(book.getImage(0).buffer).to.have.length(0);
+    }
+  });
+
+  it('has one type for each extension if a picture has that of another part', async () => {
+    for (const extension of ['xml', 'rels', 'vml']) {
+      const name = NAME.replace('png', extension);
+      const rename = text => text.replace('image1.png', `image1.${extension}`);
+      const buffer = await patchFile(await file(), {
+        [NAME]: null,
+        [name]: PNG,
+        'xl/drawings/_rels/drawing1.xml.rels': rename,
+        'xl/worksheets/_rels/sheet2.xml.rels': rename,
+      });
+      const wb = await load(buffer);
+      wb.worksheets[0].getCell('A1').note = 'a note has a .vml';
+      const written = await write(wb);
+      expect(written.typeOf(name)).to.match(/^image\//);
+      expect(shown(written).every(data => data.equals(PNG))).to.equal(true);
+    }
+  });
+});
+
 describe('the place of a picture', () => {
   it('does not make rows or columns', () => {
     const {ws, add} = create();

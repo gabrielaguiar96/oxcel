@@ -110,8 +110,9 @@ describe('pictures in cells', () => {
       const buffer = await wb.xlsx.writeBuffer();
       const file = await check(buffer);
       const sheet = file.text('xl/worksheets/sheet1.xml');
-      expect(sheet.match(/ vm="\d+"/g)).to.deep.equal([' vm="1"', ' vm="2"']);
-      expect(sheet).to.match(/<c r="B1" s="\d+" t="e" vm="1"><v>#VALUE!<\/v><\/c>/);
+      // the stock is still there, and a number that is not in the list is gone
+      expect(sheet.match(/ vm="\d+"/g)).to.deep.equal([' vm="2"', ' vm="3"', ' vm="1"']);
+      expect(sheet).to.match(/<c r="B1" s="\d+" vm="2" t="e"><v>#VALUE!<\/v><\/c>/);
       expect(file.text('xl/richData/rdrichvalue.xml')).to.include('<v>a &amp; b</v>');
       const again = await load(buffer);
       expect(valuesOf(again.worksheets[0])).to.deep.equal(VALUES);
@@ -126,10 +127,11 @@ describe('pictures in cells', () => {
     ws.spliceRows(3, 0, [], []);
     ws.getCell('B1').value = 'text';
     const file = await check(await wb.xlsx.writeBuffer());
-    expect(file.text('xl/worksheets/sheet1.xml').match(/<c r="\w+"[^>]* vm="\d+"/g)).to.have.length(1);
-    expect(file.text('xl/worksheets/sheet1.xml')).to.match(/<c r="A7"[^>]* vm="1"/);
+    expect(file.text('xl/worksheets/sheet1.xml').match(/<c r="\w+"[^>]* vm="\d+"/g)).to.have.length(2);
+    expect(file.text('xl/worksheets/sheet1.xml')).to.match(/<c r="A7"[^>]* vm="3"/);
 
     ws.getCell('A7').value = null;
+    ws.getCell('C7').value = null;
     const {parts} = await check(await wb.xlsx.writeBuffer());
     expect(Object.keys(parts).filter(name => /metadata|richData/.test(name))).to.deep.equal([]);
   });
@@ -168,16 +170,41 @@ describe('pictures in cells', () => {
       const file = await check(buffer);
       const sheet = file.text('xl/worksheets/sheet1.xml');
       expect(sheet).to.match(/<c r="A1"[^>]* cm="1"/);
-      expect(sheet).to.match(/<c r="B1"[^>]* vm="1"/);
+      expect(sheet).to.match(/<c r="B1"[^>]* vm="2"/);
       const metadata = file.text('xl/metadata.xml');
       expect(metadata.match(/metadataType name="\w+"/g)).to.deep.equal(['metadataType name="XLDAPR"', 'metadataType name="XLRICHVALUE"']);
       expect(metadata).to.include('<cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata>');
-      expect(metadata).to.include('<valueMetadata count="1"><bk><rc t="2" v="0"/></bk></valueMetadata>');
       expect(file.text('xl/_rels/workbook.xml.rels').match(/sheetMetadata"/g)).to.have.length(1);
       expect(file.text('[Content_Types].xml').match(/"\/xl\/metadata\.xml"/g)).to.have.length(1);
       const ws = (await load(buffer)).worksheets[0];
       expect(ws.getCell('B1').value).to.deep.equal(VALUES.B1);
       expect(ws.getCell('A1').model.isDynamic).to.equal(true);
+    }
+  });
+
+  it('can be new in a file that has some', async () => {
+    const wb = await load(await withPictures());
+    const [ws] = wb.worksheets;
+    const buffer = Buffer.concat([PNG, Buffer.from('3')]);
+    const imageId = wb.addImage({buffer, extension: 'png'});
+    ws.getCell('E5').value = {error: '#VALUE!', imageId, altText: 'new'};
+    ws.getCell('E6').value = {error: '#VALUE!', imageId: 0};
+    ws.getCell('G6').value = {formula: '_xlfn.UNIQUE(A2:A9)', result: 1, shareType: 'array', ref: 'G6:G7', isDynamic: true};
+    let written;
+    for (const book of [wb, wb, null]) {
+      const file = await check((written = await (book || (await load(written))).xlsx.writeBuffer()));
+      const sheet = file.text('xl/worksheets/sheet1.xml');
+      expect(sheet.match(/ [cv]m="\d+"/g)).to.deep.equal([2, 3, 1, 4, 5].map(vm => ` vm="${vm}"`).concat(' cm="1"'));
+      // the stock is as it was
+      expect(file.text('xl/richData/rdrichvalue.xml')).to.include('<rv s="0"><v>1</v><v>0</v></rv>').and.to.include('count="5"');
+      const again = await load(written);
+      const pictureOf = address => {
+        const {imageId: id, altText} = again.worksheets[0].getCell(address).value;
+        return [again.getImage(id).buffer.toString('base64'), altText];
+      };
+      expect(pictureOf('E5')).to.deep.equal([buffer.toString('base64'), 'new']);
+      expect(pictureOf('E6')).to.deep.equal([PNG.toString('base64'), undefined]);
+      expect(pictureOf('A5')).to.deep.equal([PNG2.toString('base64'), undefined]);
     }
   });
 

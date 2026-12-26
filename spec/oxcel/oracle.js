@@ -20,7 +20,7 @@ exports.parts = async buffer => {
 
 // The format fixes the order of the elements of a sheet
 exports.ORDER =
-  'sheetPr dimension sheetViews sheetFormatPr cols sheetData sheetProtection autoFilter mergeCells conditionalFormatting dataValidations hyperlinks printOptions pageMargins pageSetup headerFooter rowBreaks colBreaks drawing legacyDrawing picture tableParts extLst'.split(
+  'sheetPr dimension sheetViews sheetFormatPr cols sheetData sheetCalcPr sheetProtection protectedRanges scenarios autoFilter sortState dataConsolidate customSheetViews mergeCells phoneticPr conditionalFormatting dataValidations hyperlinks printOptions pageMargins pageSetup headerFooter rowBreaks colBreaks customProperties cellWatches ignoredErrors smartTags drawing legacyDrawing legacyDrawingHF drawingHF picture oleObjects controls webPublishItems tableParts extLst'.split(
     ' '
   );
 
@@ -66,6 +66,20 @@ exports.expectSameParts = (actual, expected) => {
     const from = Math.max(0, i - 120);
     expect(a.slice(from, i + 80), `${name} at ${i}`).to.equal(b.slice(from, i + 80));
   });
+};
+
+// ExcelJS loses what it does not know. To give the same file as it, forget what came with the file
+exports.forget = wb => {
+  delete wb._preserved;
+  delete wb._nameless;
+  wb.worksheets.forEach(ws => {
+    delete ws._preserved;
+    Object.values(ws.tables).forEach(({table}) => {
+      delete table.preserved;
+      table.columns.forEach(column => delete column.preserved);
+    });
+  });
+  return wb;
 };
 
 // files too slow for the original to be in every run

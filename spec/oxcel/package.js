@@ -209,7 +209,7 @@ const check = async buffer => {
   const allRels = {};
   const reached = new Set(['[Content_Types].xml']);
   names
-    .filter(name => name.endsWith('.rels'))
+    .filter(name => /(^|\/)_rels\/[^/]*\.rels$/.test(name))
     .forEach(name => {
       const source = name.replace(/(^|\/)_rels\/([^/]*)\.rels$/, '$1$2');
       if (source) expect(names, `the part of ${name}`).to.include(source);
@@ -233,7 +233,7 @@ const check = async buffer => {
     expect(typeOf(name), `content type of ${name}`).to.be.a('string');
     // ExcelJS writes all the pictures of a workbook, used or not
     if (!/^xl\/media\/image\d+\./.test(name)) expect(reached.has(name), `somebody uses ${name}`).to.equal(true);
-    if (!/xml$/.test(typeOf(name)) || name.endsWith('.rels')) return;
+    if (!/xml$/.test(typeOf(name)) || name.endsWith('.rels') || /^image\/xml$/.test(typeOf(name))) return;
     // each r:id is in the rels of the part
     const isDrawing = typeOf(name) === types.drawing;
     const ids = [];
@@ -252,6 +252,12 @@ const check = async buffer => {
       });
     }
     if (/^xl\/worksheets\//.test(name)) {
+      // it goes where its content goes
+      top.forEach((tag, i) => {
+        if (tag !== 'AlternateContent') return;
+        const own = ORDER.filter(slot => found[name].includes(`<${slot}>`) && !top.includes(slot));
+        top[i] = own.find(slot => slot === 'controls' || slot === 'oleObjects') || tag;
+      });
       expect(top).to.deep.equal(ORDER.filter(tag => top.includes(tag)).flatMap(tag => top.filter(t => t === tag)));
     }
   });
