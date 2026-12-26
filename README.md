@@ -119,6 +119,8 @@ All are environment variables, and all are optional.
 - `cell.text` is a string for a link with rich text, and for the empty cells of a merge. ExcelJS gives an object or fails. In TypeScript, the `text` of a `CellHyperlinkValue` can be a `CellRichTextValue`, as it always was in the values.
 - `copy.model = worksheet.model` copies the merges too, and the borders of all their cells. `mergeCells` is not needed any more.
 - A row that is hidden or in a group is in the file even if it has no cells. ExcelJS shows it again.
+- A column with a width of 9 has it in the file, and a column with only a style has `defaultColWidth`. In ExcelJS the first one is lost, because 9 is what a column without a width says, and the second one gets 9. A width that Excel cannot read (`'20px'`, or more than 255) is left out or made smaller.
+- `worksheet.columns.push({...})` works like `worksheet.columns = [...]`.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
