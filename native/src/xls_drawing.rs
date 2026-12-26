@@ -362,6 +362,14 @@ impl Drawing {
         self.go_on(&record.more()[used..], budget)
     }
 
+    /// If there is something, and it is not a whole drawing of a sheet. For the pictures of a header, that
+    /// have no other record
+    pub fn is_damaged(&self) -> bool {
+        let is_sheet = |atom: &Atom| atom.kind == 0xf002 && Atoms::inside(atom).any(|atom| atom.kind == 0xf003);
+        let is_cut = u32_at(&self.bytes, 4).is_none_or(|size| (size as usize) > self.bytes.len() - 8);
+        !self.bytes.is_empty() && (is_cut || !Atoms::of(&self.bytes).any(|atom| is_sheet(&atom)))
+    }
+
     /// The shapes as JSON. The pictures in what Excel 2007 says about them go to `media`
     pub fn json(&mut self, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
         let mut out = String::from("[");

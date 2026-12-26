@@ -186,11 +186,16 @@ struct Globals<'a> {
     not_read: NotRead,
     styles: u32,
     drawings: Vec<u8>,
+    /// the same for the pictures of the headers, that have numbers of their own
+    header_drawings: Vec<u8>,
     /// a package with the theme of Excel 2007
     theme: Vec<u8>,
     meta: String,
 }
 
+/// a picture of a header or footer: MS-XLS 2.4.138
+const HEADER_PICTURE: u16 = 0x0866;
+const HEADER_START: usize = 14;
 const NO_TABLE: &str = "The .xls file is from a Chinese, Japanese or Korean Excel 5.0 or 95, and oxcel does not know its characters. Save it with a newer program and try again";
 
 impl Context {
@@ -348,7 +353,11 @@ fn workbook(
         return error("The .xls file has no worksheet");
     }
 
+    let mut media = drawing::media(&globals.drawings, budget)?;
     let mut meta = std::mem::take(&mut globals.meta);
+    // the pictures of the headers come after the others
+    let _ = write!(meta, ",\"pictures\":{}", media.len());
+    media.append(&mut drawing::media(&globals.header_drawings, budget)?);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
     meta.push_str(",\"usualShape\":");
@@ -364,7 +373,7 @@ fn workbook(
         strings: globals.strings,
         runs: globals.runs,
         sheets,
-        media: drawing::media(&globals.drawings, budget)?,
+        media,
         theme: globals.theme,
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
@@ -421,6 +430,7 @@ fn globals<'a>(
         not_read: NotRead::default(),
         styles: 0,
         drawings: Vec::new(),
+        header_drawings: Vec::new(),
         theme: Vec::new(),
         meta: format!("{{\"biff8\":{is_biff8}"),
     };
@@ -581,6 +591,12 @@ fn globals<'a>(
                 budget.spend(bytes.len())?;
                 g.drawings.extend_from_slice(&bytes);
                 // the pictures are counted when they come out
+                continue;
+            }
+            HEADER_PICTURE => {
+                let bytes = r.whole(HEADER_START);
+                budget.spend(bytes.len())?;
+                g.header_drawings.extend_from_slice(&bytes);
                 continue;
             }
             0x00fc => strings(&mut g, &r, budget)?,
@@ -959,6 +975,7 @@ fn sheet<'a>(
     // the formula whose text comes in the next record
     let mut waits: Option<usize> = None;
     let mut drawing = Drawing::default();
+    let mut header = Drawing::default();
     let mut background = None;
     let mut notes = Notes::default();
     let mut rules = Rules::default();
@@ -1233,7 +1250,8 @@ fn sheet<'a>(
                 }
                 meta.push(']');
             }
-            0x0866 if r.data.len() > 14 => not_read.add("headerImages", 1),
+            // each record says again what it is, also if it only goes on
+            HEADER_PICTURE => header.go_on(&[&r.whole(HEADER_START)], budget)?,
             0x0083 => list(&mut meta, "centerX", words(&r, 1)),
             0x0084 => list(&mut meta, "centerY", words(&r, 1)),
             0x002a => list(&mut meta, "headings", words(&r, 1)),
@@ -1398,11 +1416,15 @@ fn sheet<'a>(
         not_read.add("conditionalFormattings", rules.missing);
     }
     drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
+    if header.is_damaged() {
+        not_read.add("headerImages", 1);
+    }
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"headers\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
+        header.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
         rules.validations,
