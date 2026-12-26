@@ -101,7 +101,7 @@ workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, messa
   - table styles, the colors of the workbook, custom properties, custom XML, printer settings, and what a newer Excel adds to the parts that oxcel writes itself.
 - **Pivot tables.** oxcel does not calculate them. If the cells that one is about have changed, Excel refreshes it when it opens the file.
 - **Sheets.** What is in a sheet goes where the sheet goes: away with `removeWorksheet`, and to a copy with `sheet.model = otherSheet.model`. If a sheet has a new name, the charts and pivot tables follow it. If it is gone, the charts say `#REF!`, as in Excel, and a pivot table keeps the data that it has. A chart in a copy is about the cells of the copy if it was about its own sheet. A slicer is only in the first of the copies.
-- **Rows and columns.** With `spliceRows`, `insertRow`, `spliceColumns` and the others, all this moves with the cells: the place of a chart and the cells that it is about, sparklines, pivot tables and ranges. The pictures of `addImage()` stay where they are, as in ExcelJS.
+- **Rows and columns.** With `spliceRows`, `insertRow`, `spliceColumns` and the others, all this moves with the cells: the place of a chart and the cells that it is about, sparklines, pivot tables, ranges and the criteria of a filter. The pictures of `addImage()` stay where they are, as in ExcelJS.
 - **What is still lost,** because it would be wrong in the new file or has no meaning there:
   - a digital signature of the file: any change makes it invalid. The one of the macros stays;
   - the history of a shared workbook: it does not have the new changes;
@@ -183,6 +183,8 @@ All are environment variables, and all are optional.
 - `cell.text` is a string for a link with rich text, and for the empty cells of a merge. ExcelJS gives an object or fails.
 - `copy.model = worksheet.model` copies the merges too, and the borders of all their cells. `mergeCells` is not needed any more.
 - A row that is hidden or in a group is in the file even if it has no cells. ExcelJS shows it again.
+- The groups of rows and columns of a file stay open or closed as they are there. ExcelJS makes `collapsed` up from the levels, and oxcel does so only for a level that you set. In the model of a row, `collapsed` is what the file says.
+- An empty name of the author, or of who changed the file last, stays empty in the new file. ExcelJS writes "Unknown".
 - A column with a width of 9 has it in the file, and a column with only a style has `defaultColWidth`. In ExcelJS the first one is lost, because 9 is what a column without a width says, and the second one gets 9. A width that Excel cannot read (`'20px'`, or more than 255) is left out or made smaller.
 - `worksheet.columns.push({...})` works like `worksheet.columns = [...]`.
 - Dynamic array formulas (`FILTER`, `SORT`, `UNIQUE`...) are still dynamic after you read a file and write it, with `isDynamic: true` in their value. ExcelJS makes them array formulas that fill only the cells of last time. The what-if data tables of a file stay too.
