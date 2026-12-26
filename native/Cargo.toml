@@ -20,6 +20,9 @@ napi-derive = "3"
 rayon = "1"
 ryu-js = "1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 napi-build = "2"
 

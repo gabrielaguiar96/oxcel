@@ -49,6 +49,7 @@ const LIMITS: Limits = Limits {
     max_rows: 0,
     max_cols: 0,
     max_total: 0,
+    filled: None,
     max_file: 0,
     is_stream: true,
     after: 0,
