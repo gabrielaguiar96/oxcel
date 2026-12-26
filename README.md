@@ -152,11 +152,18 @@ const {readRows} = require('@oxcel/exceljs');
 
 const app = express();
 const answers = {
-  OXCEL_PASSWORD: 'Remove the password of the file and try again',
-  OXCEL_INVALID_FILE: 'This is not an Excel file',
+  OXCEL_MEMORY: [422, 'The file is too big'],
+  OXCEL_TIMEOUT: [422, 'The file is too big'],
+  OXCEL_LIMIT: [422, 'The file has too many sheets, rows or columns'],
+  OXCEL_PASSWORD: [422, 'Remove the password of the file and try again'],
+  OXCEL_INVALID_FILE: [422, 'This is not an Excel file'],
+  OXCEL_CRASHED: [422, 'The file cannot be read'],
+  OXCEL_BUSY: [503, 'Try again in a minute'],
 };
 
-app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (request, response) => {
+app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (request, response, next) => {
+  // without a body, Express gives an object
+  if (!Buffer.isBuffer(request.body)) return response.status(400).send('Send a file');
   const rows = [];
   try {
     const options = {values: 'plain', maxSheets: 5, maxRows: 20000, maxCols: 50, memoryMB: 256, timeoutMs: 20000};
@@ -164,11 +171,13 @@ app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (reque
       if (block.formulasWithoutResult) return response.status(422).send('Open the file in Excel, save it and try again');
       for (const {number, values} of block.rows) rows.push({line: number, client: values[1], total: values[2]});
     }
+    response.send(`${rows.length} rows`);
   } catch (error) {
-    if (!error.code) throw error;
-    return response.status(422).send(answers[error.code] || 'The file is too big');
+    const [status, text] = answers[error.code] || [];
+    // not the fault of the file. Express 4 does not see an error that an async function throws
+    if (!status) return next(error);
+    response.status(status).send(text);
   }
-  response.send(`${rows.length} rows`);
 });
 ```
 
@@ -179,8 +188,8 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `memoryMB` | The memory for the file, more than the 40 to 70 MB that an empty process needs. | 1/4 of the memory (of the container, if it has a limit), from 64 to 512 |
 | `timeoutMs` | How long you wait for the rows. The time that you take between two blocks does not count. | 30000 |
 | `maxProcesses` | How many files are read at the same time. The others wait for their turn, for `timeoutMs` at most. | 2 |
-| `maxResultMB` | How much all the rows may have. A small file can repeat a long text in millions of cells. | `memoryMB` |
-| `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. | No limit |
+| `maxResultMB` | About how much memory all the rows may need in your server, if you keep them. A small file can repeat a long text in millions of cells. | `memoryMB` |
+| `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. In merged cells each one has the value of the first. | No limit |
 | `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. | |
 | `format` | `'csv'` or `'excel'`. Only the name of a path that ends with `.csv` says that it is a CSV, so a `Buffer` with one needs this. | `'excel'` |
 | `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`. No functions: they cannot go to another process. | |
@@ -193,7 +202,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
 | `OXCEL_PASSWORD` | It has a password |
 | `OXCEL_INVALID_FILE` | It cannot be read. The message is that of an ordinary read |
-| `OXCEL_CRASHED` | The process broke. Your server did not |
+| `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
 | `OXCEL_BUSY` | There was no turn for it in `timeoutMs` |
 | `OXCEL_NOT_STARTED` | The process did not start, or [its file](#in-a-bundle) is not there |
 
@@ -202,7 +211,7 @@ A path that cannot be opened has the code of the system, like `ENOENT`. An abort
 - **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
 - **Dates** of a CSV are in UTC, as those of an Excel file always are. `workbook.csv.read` uses the time zone of the server.
 - **Memory.** The process watches itself every 5 ms, and the system refuses it more than about 128 MB over the limit. Linux does it with `RLIMIT_DATA`, Windows with a job, macOS with `RLIMIT_AS`. With Bun on Linux and macOS, that second limit leaves about 1 GB more for the objects of JavaScript, and only the first one stops them earlier. Without the Rust engine there is only the first one. If a whole Linux machine has no memory left, the system ends this process before your server.
-- **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files.
+- **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files. Your server does not trust it: what it sends is JSON, and the server checks its size, its order and each value, and counts your limits again.
 - **Time.** Each read has a new process, and nothing of a file is there for the next one. That costs 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
 - It is not in the browser. It is tested with Node 18, 20 and 24 and with Bun.
 

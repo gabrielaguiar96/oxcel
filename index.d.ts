@@ -1748,7 +1748,7 @@ export interface ReadRowsOptions {
 	timeoutMs?: number;
 	/** how many files are read at the same time. Others wait, for `timeoutMs` at most. The default is 2 */
 	maxProcesses?: number;
-	/** how much all the rows may have, in MB. The default is `memoryMB` */
+	/** about how much memory all the rows may need here if you keep them, in MB. The default is `memoryMB` */
 	maxResultMB?: number;
 	/** stops the read. The error is the reason of the signal */
 	signal?: AbortSignal;
@@ -1787,7 +1787,10 @@ export interface RowBlock<Value = CellValue> {
  * Reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and
  * its time. For files that come from people you do not know. Only on a server.
  */
+// It needs `es2018` in the `lib` of the project. Without it the rest works
+// @ts-ignore
 export function readRows(source: string | ArrayBuffer | Uint8Array, options: ReadRowsOptions & {values: 'plain'}): AsyncGenerator<RowBlock<PlainValue>, void, undefined>;
+// @ts-ignore
 export function readRows(source: string | ArrayBuffer | Uint8Array, options?: ReadRowsOptions): AsyncGenerator<RowBlock, void, undefined>;
 
 /** The error of `readRows`. A file that is not there has the code of the system, like ENOENT */
