@@ -297,6 +297,8 @@ export interface Alignment {
 	indent: number;
 	readingOrder: 'rtl' | 'ltr';
 	textRotation: number | 'vertical';
+	/** With `horizontal: 'distributed'`: the last line is as wide as the others */
+	justifyLastLine?: boolean;
 }
 
 export interface Protection {

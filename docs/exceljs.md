@@ -1633,6 +1633,8 @@ ws.getCell('H1').alignment = { textRotation: 'vertical' };
 | centerContinuous |             |          |             |         |              |              |
 | distributed      |             |          |             |         |              |              |
 
+`justifyLastLine: true` goes with `horizontal: 'distributed'`: the last line is as wide as the others.
+
 
 ### Borders[⬆](#contents)<!-- Link generated with jump2header -->
 

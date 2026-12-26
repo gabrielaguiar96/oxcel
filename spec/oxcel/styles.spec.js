@@ -366,6 +366,21 @@ describe('styles', () => {
     });
   });
 
+  it('keep a last line that is justified', async () => {
+    const alignment = {horizontal: 'distributed', justifyLastLine: true};
+    const buffer = await patch(await fileOf(ws => Object.assign(ws.getCell('A1'), {value: 'x y', alignment: {horizontal: 'distributed'}})), {
+      [STYLES]: xml => xml.replace('<alignment ', '<alignment justifyLastLine="1" '),
+    });
+    const wb = await load(buffer);
+    expect(wb.worksheets[0].getCell('A1').alignment).to.deep.equal(alignment);
+    expect((await stream(buffer))[0][0].getCell(1).alignment).to.deep.equal(alignment);
+    const written = await wb.xlsx.writeBuffer();
+    await check(written);
+    expect((await texts(written))[STYLES]).to.contain('<alignment horizontal="distributed" justifyLastLine="1"/>');
+    const off = await patch(buffer, {[STYLES]: xml => xml.replace('justifyLastLine="1"', 'justifyLastLine="0"')});
+    expect((await load(off)).worksheets[0].getCell('A1').alignment).to.deep.equal({horizontal: 'distributed'});
+  });
+
   describe('and the theme', () => {
     const withoutTheme = async () =>
       patch(await fileOf(ws => ws.addRow([1])), {
