@@ -200,12 +200,15 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
       box(OVAL, 3, {frame: 3}),
       box(RECTANGLE, 4, {frame: 1 | (255 << 2)}),
       box(RECTANGLE, 5, {frame: 1}),
+      text(6, 'round', {frame: 1 | (17 << 2)}),
     ]);
     expect(warnings).to.deep.equal([]);
     const all = shapesOf(xml);
-    expect(all.map(formOf)).to.deep.equal(['roundRect', 'rect', 'ellipse', 'roundRect', 'roundRect']);
-    expect(all.map(one => attributeOf(one, 'a:gd', 'fmla'))).to.deep.equal(['val 16667', undefined, undefined, 'val 50000', 'val 16667']);
-    expect(all.map(one => /<a:outerShdw[^>]*><a:srgbClr val="(\w+)"/.exec(one)).map(found => found && found[1])).to.deep.equal([null, '000000', '000000', null, null]);
+    expect(all.map(formOf)).to.deep.equal(['roundRect', 'rect', 'ellipse', 'roundRect', 'roundRect', 'roundRect']);
+    expect(all.map(one => attributeOf(one, 'a:gd', 'fmla'))).to.deep.equal(['val 16667', undefined, undefined, 'val 50000', 'val 16667', 'val 16667']);
+    expect(attributeOf(all[5], 'xdr:cNvSpPr', 'txBox')).to.equal('1');
+    expect(all[5]).to.include('<a:t>round</a:t>');
+    expect(all.map(one => /<a:outerShdw[^>]*><a:srgbClr val="(\w+)"/.exec(one)).map(found => found && found[1])).to.deep.equal([null, '000000', '000000', null, null, null]);
   });
 
   it('have the points that the user drew', async () => {
@@ -255,6 +258,19 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
     expect(attributeOf(all[1], 'xdr:sp', 'textlink')).to.equal('$B$3');
     expect(attributeOf(all[1], 'xdr:sp', 'fLocksText')).to.equal('0');
     expect(attributeOf(all[4], 'a:rPr', 'sz')).to.equal('1400');
+  });
+
+  it('have a turned text at the same side of the box', async () => {
+    // to the left and up, and to the right and down
+    const flags = [0x212, 0x236];
+    const {xml} = await read([0, 1, 2, 3].flatMap(turn => flags.map((flag, i) => text(turn * 2 + i + 1, 'side', {turn, flags: flag}))));
+    const placed = shapesOf(xml).map(one => [attributeOf(one, 'a:pPr', 'algn'), attributeOf(one, 'a:bodyPr', 'anchor')]);
+    expect(placed).to.deep.equal([
+      ['l', 't'], ['r', 'b'],
+      ['l', 't'], ['r', 'b'],
+      ['r', 't'], ['l', 'b'],
+      ['l', 'b'], ['r', 't'],
+    ]);
   });
 
   it('have a text that goes on in another record, with its fonts at the end of the first one or after it', async () => {
