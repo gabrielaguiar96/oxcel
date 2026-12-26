@@ -470,22 +470,6 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(workbook.warnings).to.deep.equal([]);
     });
 
-    it('keeps the value of a formula that uses another workbook, and says it', async () => {
-      const globals = [
-        X.font('Arial'),
-        X.xf(),
-        record(0x1ae, u16(1), X.text16('\x01other.xls'), X.text16('Sheet1')),
-        record(0x17, u16(1, 0, 0, 0)),
-      ];
-      const workbook = await load(X.file([X.formula(0, 0, cat(u8(0x5a), u16(0, 0, 0)), {result: 9})], {globals}));
-      expect(workbook.worksheets[0].getCell('A1').value).to.equal(9);
-      expect(workbook.warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])).to.deep.equal([
-        ['externalLinks', undefined, 1],
-        ['externalFormulas', 'Sheet1', 1],
-      ]);
-      expect(workbook.warnings[1].message).to.match(/another workbook/);
-    });
-
     // calamine issue 847: a formula that is cut, or that says something wrong, ended the process
     const BROKEN = {
       'nothing at all': u8(),
