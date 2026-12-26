@@ -2129,7 +2129,8 @@ export interface RowBlock<Value = CellValue> {
 	formulasWithoutResult: number;
 	/**
 	 * what the file has and the read does not, as in `Workbook.warnings`. The same list in each block.
-	 * The feature `encoding` is for a CSV whose letters are wrong
+	 * The feature `encoding` is for a CSV whose letters are wrong, and `delimiter` for one that may have
+	 * other columns
 	 */
 	warnings: WorkbookWarning[];
 	/** how a CSV was read. Not there for an Excel file */

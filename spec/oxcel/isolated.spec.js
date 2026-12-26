@@ -627,6 +627,47 @@ describe('Reading in another process', () => {
       expect([own.rows, own.csv.delimiter]).to.deep.equal([[[1, 'a;b']], ',']);
     });
 
+    it('has a warning if its first line may be wrong about the delimiter', async () => {
+      const quiet = {
+        'a normal file': 'id,text\n1,a\n2,b\n',
+        'one semicolon in a text': 'id,text\n1,a; b\n2,c\n',
+        'semicolons in many texts': 'id,text\n1,a; b\n2,c; d\n3,e; f\n',
+        'semicolons in some texts, without a header': '1,a; b\n2,c\n3,d; e\n',
+        'semicolons in quotes': 'title\n"a;b"\n"c;d"\n',
+        'one line': '10,5;20\n',
+        'one semicolon after a title': 'title\na;b\nend\n',
+        'another count in each line': 'title\na;b\na;b;c\n',
+        'nothing to doubt': 'a;b\n1,5;2\n1,5;3\n',
+      };
+      for (const [name, text] of Object.entries(quiet)) expect((await read(Buffer.from(text))).warnings, name).to.deep.equal([]);
+
+      const doubtful = [
+        ['10,5;20\n11,5;30\n', ';', [[1, 10, '5;20'], [2, 11, '5;30']]],
+        ['Relatório\nNome;Total\na;1\n', ';', [[1, 'Relatório'], [2, 'Nome;Total'], [3, 'a;1']]],
+        ['Vendas, 2026\n\nNome;Total\na;1,5\nfim\n', ';'],
+        ['10,5\t20\n11,5\t30\n', '\\t'],
+      ];
+      for (const [text, sign, wanted] of doubtful) {
+        const {rows, csv, warnings: [{feature, count, message}, ...others]} = await read(Buffer.from(text));
+        expect([feature, count, others, csv.delimiter]).to.deep.equal(['delimiter', 1, [], ',']);
+        expect(message).to.include(`csv: {parserOptions: {delimiter: '${sign}'}}`);
+        if (wanted) expect(rows).to.deep.equal(wanted);
+        for (const delimiter of [',', ';', '\t']) expect((await read(Buffer.from(text), parser({delimiter}))).warnings).to.deep.equal([]);
+      }
+      expect((await read(Buffer.from('sep=,\n10,5;20\n11,5;30\n'))).warnings).to.deep.equal([]);
+      expect((await read(Buffer.from('Vendas\nNome;Total\na;1\n'), parser({skipLines: 1}))).warnings).to.deep.equal([]);
+      // only the first lines count
+      expect((await read(Buffer.from(`${'x\n'.repeat(20)}a;b\na;b\n`))).warnings).to.deep.equal([]);
+    });
+
+    it('has the dates of Brazil with their formats', async () => {
+      const text = Buffer.from('a;05-03-2026;05/03/2026;2026-03-05\n');
+      const day = new Date(Date.UTC(2026, 2, 5));
+      const {rows} = await read(text, {dateFormats: ['DD/MM/YYYY', 'DD-MM-YYYY', 'YYYY-MM-DD']});
+      expect(rows).to.deep.equal([[1, 'a', day, day, day]]);
+      expect((await read(text)).rows).to.deep.equal([[1, 'a', new Date(Date.UTC(2026, 4, 3)), '05/03/2026', day]]);
+    });
+
     it('may say its delimiter in a line for Excel, that is no row', async () => {
       for (const text of ['sep=;\r\na,b;c\r\n', '"sep=;"\na,b;c\n', '\ufeffSEP=;\na,b;c\n']) {
         for (const bytes of [Buffer.from(text), Buffer.from(`\ufeff${text.replace('\ufeff', '')}`, 'utf16le')]) {
