@@ -495,13 +495,43 @@ describe('more charts by code', () => {
       expect(found.slice(-2).map(({title}) => title)).to.deep.equal(['Two\nlines', undefined]);
     });
 
-    it('stay the same in the file, asked or not', async () => {
-      const [asked, silent] = [await open(usual), await open(usual)];
-      const [chart] = asked.getWorksheet('Data').getCharts();
-      expect([chart.type, chart.series.length, !!chart.range]).to.deep.equal(['column', 1, true]);
-      const [one, two] = [await checked(await asked.xlsx.writeBuffer()), await checked(await silent.xlsx.writeBuffer())];
-      expect(one.text('xl/charts/chart1.xml')).to.equal(two.text('xl/charts/chart1.xml'));
-      expect(one.text(one.drawingOf('Data'))).to.equal(two.text(two.drawingOf('Data')));
+    it('are byte for byte as they were, also with what nobody knows here, after they are read', async () => {
+      const inner = {
+        before: '<!-- mine --><c:date1904   val="0"/>',
+        after: '<c:extLst><c:ext uri="{1}" xmlns:new="urn:new"><new:thing a=\'1\'>&#233; é</new:thing></c:ext></c:extLst>',
+      };
+      const given = {
+        'xl/charts/chart1.xml': [x.chart({inner}), x.types.chart],
+        'xl/charts/_rels/chart1.xml.rels': x.rels({rId1: ['style', 'style1.xml'], rId2: ['colors', 'colors1.xml']}),
+        'xl/charts/style1.xml': ['<cs:chartStyle xmlns:cs="urn:style" id="201"  />', x.types.style],
+        'xl/charts/colors1.xml': ['<cs:colorStyle xmlns:cs="urn:style" meth="cycle"  />', x.types.colors],
+        'xl/charts/chartEx1.xml': [x.chartEx(), x.types.chartEx],
+      };
+      const anchors = [usual, x.anchor([0, 20], x.chartExFrame(4, 'rId2'))];
+      const drawingRels = {rId1: ['chart', '../charts/chart1.xml'], rId2: ['chartEx', '../charts/chartEx1.xml']};
+      const write = async use => {
+        const workbook = await open(anchors.join(''), {parts: given, drawingRels});
+        use(workbook.getWorksheet('Data'));
+        return checked(await workbook.xlsx.writeBuffer());
+      };
+      const silent = await write(() => {});
+      const asked = await write(sheet => {
+        const charts = sheet.getCharts();
+        expect(charts.map(({type}) => type)).to.deep.equal(['column', 'waterfall']);
+        charts.forEach(chart => {
+          expect([chart.name, chart.title, chart.series, chart.range].length).to.equal(4);
+          // new options would lose what this API does not know, so there are none
+          expect(() => (chart.options = {type: 'line', data: 'A1:B4'})).to.throw('it can only be read');
+        });
+      });
+      [silent, asked].forEach(file => {
+        Object.keys(given)
+          .filter(name => !name.endsWith('.rels'))
+          .forEach(name => expect(file.text(name), name).to.equal(given[name][0]));
+        anchors.forEach(anchor => expect(file.text(file.drawingOf('Data'))).to.contain(anchor));
+      });
+      expect(asked.names).to.deep.equal(silent.names);
+      asked.names.forEach(name => expect(asked.text(name), name).to.equal(silent.text(name)));
     });
   });
 });
