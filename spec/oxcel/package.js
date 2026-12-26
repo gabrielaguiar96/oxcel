@@ -252,6 +252,12 @@ const check = async buffer => {
       });
     }
     if (/^xl\/worksheets\//.test(name)) {
+      // it goes where its content goes
+      top.forEach((tag, i) => {
+        if (tag !== 'AlternateContent') return;
+        const own = ORDER.filter(slot => found[name].includes(`<${slot}>`) && !top.includes(slot));
+        top[i] = own.find(slot => slot === 'controls' || slot === 'oleObjects') || tag;
+      });
       expect(top).to.deep.equal(ORDER.filter(tag => top.includes(tag)).flatMap(tag => top.filter(t => t === tag)));
     }
   });

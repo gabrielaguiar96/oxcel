@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const Original = require('exceljs-original');
 const {operations, apply} = require('./random-sheet');
-const {parts, expectSameParts, corpus} = require('./oracle');
+const {parts, expectSameParts, corpus, forget} = require('./oracle');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
@@ -276,13 +276,6 @@ describe('writing', function() {
     }
   });
 
-  // files with shapes or a chart sheet, that ExcelJS loses, and the parts that say so
-  const PRESERVED = {
-    '1519293514-KRISHNAPATNAM_LINE_UP.xlsx': /^xl\/drawings\//,
-    'test-issue-880.xlsx': /^xl\/drawings\/(_rels\/)?drawing/,
-    'chart-sheet.xlsx': /^xl\/(charts|chartsheets|drawings|workbook|_rels)|Content_Types/,
-  };
-
   corpus().forEach(({name, buffer}) => {
     it(`gives the same parts for ${name}`, async () => {
       const expected = new Original.Workbook();
@@ -294,8 +287,16 @@ describe('writing', function() {
       }
       const actual = new ExcelJS.Workbook();
       await actual.xlsx.load(buffer);
-      await compare(actual, expected, undefined, PRESERVED[name]);
+      await compare(forget(actual), expected);
     });
+  });
+
+  it('gives the same parts for its own file, with nothing to keep', async () => {
+    const buffer = await everything(ExcelJS, {conditional: false}).xlsx.writeBuffer();
+    const [actual, expected] = [new ExcelJS.Workbook(), new Original.Workbook()];
+    await actual.xlsx.load(buffer);
+    await expected.xlsx.load(buffer);
+    await compare(actual, expected);
   });
 
   it('writes the edits made after the first write', async () => {
