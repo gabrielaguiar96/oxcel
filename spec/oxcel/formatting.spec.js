@@ -65,11 +65,55 @@ describe('conditional formatting', () => {
       });
     });
 
-    it('a bar without its number', async () => {
-      const bar = '<dataBar showValue="0"><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar>';
-      const xml = await xmlOf(await load(await file(`<cfRule type="dataBar" priority="1">${bar}</cfRule>`)));
-      expect(xml).to.contain(bar);
-      expect(extRulesOf(xml)[0]).to.contain(' showValue="0"');
+    describe('a bar of Excel 2007, without extensions', () => {
+      const bar = attributes =>
+        `<cfRule type="dataBar" priority="1"><dataBar${attributes}><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule>`;
+
+      ['', ' minLength="5" maxLength="70"', ' showValue="0"', ' minLength="0" maxLength="100" showValue="0"'].forEach(attributes => {
+        it(`with${attributes || ' nothing else'}`, async () => {
+          const workbook = await load(await file(bar(attributes)));
+          const xml = await xmlOf(workbook);
+          expect(xml).to.contain(bar(attributes));
+          expect(xml).not.to.contain('<x14:');
+          // a copy in another sheet
+          const [cf] = workbook.worksheets[0].conditionalFormattings;
+          workbook.addWorksheet('copy').addConditionalFormatting({ref: cf.ref, rules: cf.rules.map(rule => ({...rule}))});
+          const copy = await xmlOf(workbook, 'xl/worksheets/sheet2.xml');
+          expect(copy).to.contain(bar(attributes));
+          expect(copy).not.to.contain('<x14:');
+        });
+      });
+
+      it('gets one for what only the extensions know', async () => {
+        const changes = [
+          {gradient: false},
+          {border: true, borderColor: {argb: 'FF00FF00'}},
+          {direction: 'rightToLeft'},
+          {cfvo: [{type: 'autoMin'}, {type: 'autoMax'}]},
+        ];
+        await Promise.all(
+          changes.map(async change => {
+            const workbook = await load(await file(bar(' minLength="5" maxLength="70"')));
+            Object.assign(firstRule(workbook), change);
+            const [rule] = extRulesOf(await xmlOf(workbook));
+            expect(rule).to.contain('minLength="5" maxLength="70"');
+          })
+        );
+      });
+
+      it('keeps the lengths of Excel when it gets one', async () => {
+        const workbook = await load(await file(bar('')));
+        firstRule(workbook).gradient = false;
+        expect(extRulesOf(await xmlOf(workbook))[0]).to.contain('minLength="10" maxLength="90"');
+      });
+
+      it('also with an id for a part that is not there', async () => {
+        const rule = bar('').replace(
+          '</cfRule>',
+          `<extLst><ext xmlns:x14="${X14}" uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><x14:id>{A}</x14:id></ext></extLst></cfRule>`
+        );
+        expect(await xmlOf(await load(await file(rule)))).to.contain(bar(''));
+      });
     });
 
     it('with its values in the model', async () => {
