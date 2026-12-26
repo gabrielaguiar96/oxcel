@@ -759,6 +759,16 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(sheet.getCell('A1').formula).to.equal(['"日本 ', 'x', '"'].join('""'));
     });
 
+    it('a formula with the number that its record had before Excel 5.0', async () => {
+      for (const kind of [0x206, 0x406]) {
+        const cell = X.formula(0, 1, u8(0x1e, 3, 0), {result: 3});
+        cell.writeUInt16LE(kind, 0);
+        const sheet = await sheetOf([X.number(0, 0, 1), cell, X.number(0, 2, 2)]);
+        expect(sheet.getRow(1).values.slice(1)).to.deep.equal([1, {formula: '3', result: 3}, 2]);
+        expect(sheet.workbook.warnings).to.deep.equal([]);
+      }
+    });
+
     it('798: a format of the file counts more than the one Excel has with that number', async () => {
       const globals = [X.font('Arial'), X.format(55, '0.00'), X.xf({format: 55}), X.xf({format: 57})];
       const sheet = await sheetOf([X.number(0, 0, 40000), X.number(0, 1, 40000, 1)], {globals});

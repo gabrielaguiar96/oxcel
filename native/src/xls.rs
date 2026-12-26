@@ -1100,7 +1100,8 @@ fn sheet<'a>(
                     cells.add(at, style, ERROR, index, budget)?;
                 }
             }
-            0x0006 => {
+            // the last two are the numbers from before Excel 5.0, which some programs still write
+            0x0006 | 0x0206 | 0x0406 => {
                 let (at, style) = place(&r)?;
                 let result = need(r.data.get(6..14), CUT_CELL)?;
                 let (mut kind, mut value) = (EMPTY, 0.0);
