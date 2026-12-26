@@ -143,3 +143,46 @@ describe('headers and footers', () => {
     expect(xml).to.include(`${text.replace('&#233;', 'é')}</oddHeader><firstHeader>f</firstHeader>`);
   });
 });
+
+describe('page breaks', () => {
+  it('are the same after load and write', async () => {
+    const {wb, ws} = create();
+    for (let i = 2; i < 30; i++) ws.addRow([i]);
+    ws.getRow(5).addPageBreak();
+    ws.getRow(9).addPageBreak(2, 4);
+    const {rowBreaks} = ws;
+    const file = await write(wb);
+    const again = await load(await wb.xlsx.writeBuffer());
+    expect(again.worksheets[0].rowBreaks).to.deep.equal(rowBreaks);
+    again.worksheets[0].getRow(12).addPageBreak();
+    const xml = (await write(again)).text(SHEET);
+    const breaks = '<rowBreaks count="2" manualBreakCount="2"><brk id="5" max="16838" man="1"/><brk id="9" max="3" man="1" min="1"/></rowBreaks>';
+    expect(file.text(SHEET)).to.include(breaks);
+    expect(xml).to.include('<rowBreaks count="3" manualBreakCount="3">');
+    // a model has them too
+    const copy = new ExcelJS.Workbook();
+    copy.model = wb.model;
+    expect((await write(copy)).text(SHEET)).to.include(breaks);
+  });
+
+  it('of columns are kept, and those that Excel made are not manual', async () => {
+    const {wb, ws} = create();
+    ws.getRow(1).addPageBreak();
+    const rows = '<rowBreaks count="2" manualBreakCount="1"><brk id="1" max="16383" man="1"/><brk id="7" max="16383"/></rowBreaks>';
+    const columns = '<colBreaks count="1" manualBreakCount="1"><brk id="3" max="1048575" man="1" min="2"/></colBreaks>';
+    const buffer = await patchFile(await wb.xlsx.writeBuffer(), {
+      [SHEET]: xml => xml.replace(/<rowBreaks.*<\/rowBreaks>/, rows.replace('"16383"/><', '"16383" man="0"/><') + columns),
+    });
+    const xml = (await write(await load(buffer))).text(SHEET);
+    expect(xml).to.include(rows + columns);
+  });
+
+  it('that make no sense are left out', async () => {
+    const {wb, ws} = create();
+    ws.getRow(1).addPageBreak();
+    const buffer = await patchFile(await wb.xlsx.writeBuffer(), {
+      [SHEET]: xml => xml.replace(/<brk.*?>/, '<brk/><brk id="x" man="1"/><brk id="2" min="-1" max="zz" man="true"/>'),
+    });
+    expect((await load(buffer)).worksheets[0].rowBreaks).to.deep.equal([{id: 2, man: 1}]);
+  });
+});
