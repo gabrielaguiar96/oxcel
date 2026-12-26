@@ -1048,7 +1048,7 @@ fn is_used(name: &str) -> bool {
         "xl/workbook.xml",
         "xl/styles.xml",
     ];
-    const FOLDERS: [&str; 7] = [
+    const FOLDERS: [&str; 8] = [
         "xl/_rels/",
         "xl/worksheets/",
         "xl/theme/",
@@ -1056,6 +1056,7 @@ fn is_used(name: &str) -> bool {
         "xl/drawings/",
         "xl/comments",
         "xl/tables/",
+        "xl/richData/_rels/",
     ];
     FILES.contains(&name) || FOLDERS.iter().any(|folder| name.contains(folder))
 }
