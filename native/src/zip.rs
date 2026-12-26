@@ -5,6 +5,7 @@ use memchr::memmem;
 pub struct Entry<'a> {
     pub name: String,
     pub size: usize,
+    crc: usize,
     stored: bool,
     data: &'a [u8],
 }
@@ -72,6 +73,7 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
         }
         let flags = u16_at(bytes, p + 8);
         let method = u16_at(bytes, p + 10);
+        let crc = u32_at(bytes, p + 16);
         let packed = u32_at(bytes, p + 20);
         let size = u32_at(bytes, p + 24);
         let name_end = p + 46 + u16_at(bytes, p + 28);
@@ -114,6 +116,7 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
             entries.push(Entry {
                 name,
                 size,
+                crc,
                 stored: method == 0,
                 data: &bytes[start..start + packed],
             });
@@ -126,6 +129,11 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
 }
 
 impl Entry<'_> {
+    /// if `content` is what was packed
+    pub fn is_same(&self, content: &[u8]) -> bool {
+        crc32fast::hash(content) as usize == self.crc
+    }
+
     pub fn unpack(&self) -> Result<Vec<u8>> {
         if self.stored {
             return Ok(self.data.to_vec());
