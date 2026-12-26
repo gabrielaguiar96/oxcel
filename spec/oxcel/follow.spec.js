@@ -555,9 +555,9 @@ describe('what follows the cells', () => {
         ['inside', [7, 0, [], []], [4, 50, 10, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
         ['below', [10, 0, []], [4, 50, 8, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
         ['less inside', [6, 2], [4, 50, 6, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
-        ['less at the start', [4, 3], [3, 0, 5, 60], [3, 0, 7, 60], [3, 0], [3, 0, 7, 0]],
+        ['less at the start', [4, 3], [3, 0, 5, 60], [3, 0, 7, 10], [3, 0], [3, 0, 7, 0]],
         ['less at the end', [8, 5], [4, 50, 7, 0], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
-        ['none', [3, 9], [2, 0, 2, 0], [2, 0, 6, 60], [2, 0], [2, 0, 6, 0]],
+        ['none', [3, 9], [2, 0, 2, 0], [2, 0, 6, 10], [2, 0], [2, 0, 6, 0]],
         ['other values', [5, 1, ['x']], [4, 50, 8, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
       ];
       for (const [name, change, twoCell, oneCell, sized, area] of cases) {
@@ -569,6 +569,55 @@ describe('what follows the cells', () => {
         const again = await load(await workbook.xlsx.writeBuffer());
         expect(again.getWorksheet('S').getImages().map(place), name).to.deep.equal(all);
       }
+    });
+
+    // the rows have 15 points, that is 20 pixels, or 60, that is 80
+    const PIXEL = 9525;
+    const tall = tallRows => {
+      const {workbook, worksheet} = start();
+      worksheet._media = [];
+      tallRows.forEach(row => (worksheet.getRow(row).height = 60));
+      const id = workbook.addImage({base64: PNG, extension: 'png'});
+      const add = area => worksheet.addImage(id, area);
+      const area = {tl: corner(3, 0), br: corner(6, 10 * PIXEL)};
+      ['twoCell', 'oneCell', 'absolute'].forEach(editAs => add({...area, editAs}));
+      return {workbook, worksheet, add, area, places: () => worksheet.getImages().map(place)};
+    };
+    const pixels = (...values) => values.map((value, i) => (i % 2 ? value * PIXEL : value));
+
+    it('and keeps their size and place if the rows are not all the same', async () => {
+      const cases = [
+        [[1], worksheet => worksheet.insertRow(1, []), pixels(4, 0, 7, 10), pixels(4, 0, 7, 10), pixels(3, 0, 6, 10)],
+        [[1, 2], worksheet => worksheet.spliceRows(1, 1), pixels(2, 0, 5, 10), pixels(2, 0, 5, 10), pixels(6, 0, 9, 10)],
+        [[5], worksheet => worksheet.insertRow(5, []), pixels(3, 0, 7, 10), pixels(3, 0, 6, 10), pixels(3, 0, 6, 10)],
+        [[5], worksheet => worksheet.spliceRows(5, 1), pixels(3, 0, 5, 10), pixels(3, 0, 9, 10), pixels(3, 0, 9, 10)],
+        // the copy is tall too
+        [[5], worksheet => worksheet.duplicateRow(5, 1, true), pixels(3, 0, 7, 10), pixels(3, 0, 5, 30), pixels(3, 0, 5, 30)],
+      ];
+      for (const [rows, change, ...expected] of cases) {
+        const {workbook, worksheet, places} = tall(rows);
+        change(worksheet);
+        expect(places(), `${change}`).to.deep.equal(expected);
+        // eslint-disable-next-line no-await-in-loop
+        const again = await load(await workbook.xlsx.writeBuffer());
+        expect(again.getWorksheet('S').getImages().map(place), `${change}`).to.deep.equal(expected);
+      }
+    });
+
+    it('that have a size and no end', () => {
+      const {worksheet, add} = tall([1]);
+      worksheet._media = [];
+      const ext = {width: 100, height: 70};
+      ['twoCell', 'oneCell', 'absolute'].forEach(editAs => add({tl: corner(3, 0), ext, editAs}));
+      const now = () => worksheet.getImages().map(({range: {tl, ext: size}}) => [tl.nativeRow, tl.nativeRowOff, size]);
+      worksheet.insertRow(5, []);
+      expect(now()).to.deep.equal([[3, 0, {width: 100, height: 90}], [3, 0, ext], [3, 0, ext]]);
+      worksheet.insertRow(1, []);
+      expect(now()).to.deep.equal([[4, 0, {width: 100, height: 90}], [4, 0, ext], [3, 0, ext]]);
+      worksheet.spliceRows(2, 1);
+      expect(now()).to.deep.equal([[3, 0, {width: 100, height: 90}], [3, 0, ext], [6, 0, ext]]);
+      worksheet.spliceColumns(2, 0, []);
+      expect(ext).to.deep.equal({width: 100, height: 70});
     });
 
     it('and their columns', () => {

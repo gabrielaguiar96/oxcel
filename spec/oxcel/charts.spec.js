@@ -613,15 +613,85 @@ describe('charts by code', () => {
         expect(about(sheet.getCharts()[0])[0]).to.deep.equal([['B1', 'A2:A4', 'B2:B4']]);
       });
 
-      it('are where editAs says', () => {
-        const {sheet} = sample();
-        const [fixed, moved, sized] = ['absolute', 'oneCell', 'twoCell'].map(editAs =>
-          sheet.addChart({type: 'column', data: 'A1:B4'}, {tl: {col: 0, row: 1}, br: {col: 2, row: 3}, editAs})
-        );
-        sheet.insertRow(1, []);
-        sheet.insertRow(4, []);
-        expect([fixed, moved, sized].map(({range}) => [range.tl.nativeRow, range.br.nativeRow])).to.deep.equal([[1, 3], [2, 4], [2, 5]]);
-      });
+      // rows of 20 pixels, and one of 80 that comes or goes. The chart starts in the middle of row 4
+      const start = {nativeCol: 5, nativeColOff: 0, nativeRow: 3, nativeRowOff: 95250};
+      const PLACES = {
+        br: {tl: start, br: {nativeCol: 9, nativeColOff: 0, nativeRow: 8, nativeRowOff: 95250}},
+        ext: {tl: start, ext: {width: 256, height: 100}},
+      };
+      const CHANGES = {
+        'a row that comes above it': sheet => sheet.insertRow(2, ['New', 1]),
+        'a row that comes in it': sheet => sheet.insertRow(6, ['New', 1]),
+        'a tall row that is copied above it': sheet => sheet.duplicateRow(2, 1, true),
+        'a tall row that goes above it': sheet => sheet.spliceRows(2, 1),
+        'the row that it starts in': sheet => sheet.spliceRows(4, 1),
+        'two rows in it': sheet => sheet.spliceRows(6, 2),
+      };
+      // [first row, pixels in it, last row, pixels in it] in the file. An anchor of one cell has no end
+      const EXPECTED = {
+        'a row that comes above it': {
+          twoCell: {br: [4, 10, 9, 10], ext: [4, 10, 9, 10]},
+          oneCell: {br: [4, 10, 9, 10], ext: [4, 10]},
+          absolute: {br: [3, 10, 8, 10], ext: [3, 10, 8, 10]},
+        },
+        'a tall row that is copied above it': {
+          twoCell: {br: [4, 10, 9, 10], ext: [4, 10, 9, 10]},
+          oneCell: {br: [4, 10, 9, 10], ext: [4, 10]},
+          absolute: {br: [2, 30, 5, 10], ext: [2, 30, 5, 10]},
+        },
+        'a row that comes in it': {
+          twoCell: {br: [3, 10, 9, 10], ext: [3, 10, 9, 10]},
+          oneCell: {br: [3, 10, 8, 10], ext: [3, 10]},
+          absolute: {br: [3, 10, 8, 10], ext: [3, 10, 8, 10]},
+        },
+        'a tall row that goes above it': {
+          twoCell: {br: [2, 10, 7, 10], ext: [2, 10, 7, 10]},
+          oneCell: {br: [2, 10, 7, 10], ext: [2, 10]},
+          absolute: {br: [6, 10, 11, 10], ext: [6, 10, 11, 10]},
+        },
+        'the row that it starts in': {
+          twoCell: {br: [3, 0, 7, 10], ext: [3, 0, 7, 10]},
+          oneCell: {br: [3, 0, 8, 0], ext: [3, 0]},
+          absolute: {br: [3, 10, 8, 10], ext: [3, 10, 8, 10]},
+        },
+        'two rows in it': {
+          twoCell: {br: [3, 10, 6, 10], ext: [3, 10, 6, 10]},
+          oneCell: {br: [3, 10, 8, 10], ext: [3, 10]},
+          absolute: {br: [3, 10, 8, 10], ext: [3, 10, 8, 10]},
+        },
+      };
+      Object.keys(CHANGES).forEach(name =>
+        ['twoCell', 'oneCell', 'absolute'].forEach(editAs =>
+          Object.keys(PLACES).forEach(end =>
+            it(`are where ${editAs} says, with ${end}, after ${name}`, async () => {
+              const range = {...PLACES[end], editAs};
+              const {workbook, sheet} = sample();
+              for (let i = 5; i <= 14; i++) sheet.addRow([`Day ${i}`, i]);
+              if (name.startsWith('a tall')) sheet.getRow(2).height = 60;
+              const chart = sheet.addChart({type: 'column', data: 'A1:B14'}, range);
+              sheet.addImage(workbook.addImage({buffer: x.PNG, extension: 'png'}), range);
+              CHANGES[name](sheet);
+              // the same as a picture in the same place
+              const [picture] = sheet.getImages();
+              const place = ({tl, br, ext}) => [tl.model, br && br.model, ext];
+              expect(place(chart.range)).to.deep.equal(place(picture.range));
+
+              const file = await save(workbook);
+              const anchors = parse(file.text(file.drawingOf('Data'))).children;
+              const found = anchors.map(anchor =>
+                ['xdr:from', 'xdr:to'].flatMap(corner =>
+                  own(anchor, corner).flatMap(node => [
+                    Number(own(node, 'xdr:row')[0].text),
+                    Number(own(node, 'xdr:rowOff')[0].text) / 9525,
+                  ])
+                )
+              );
+              const expected = EXPECTED[name][editAs][end];
+              expect(found).to.deep.equal([expected, expected]);
+            })
+          )
+        )
+      );
     });
 
     it('leave a file without charts as it was', async () => {
