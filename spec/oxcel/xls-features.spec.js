@@ -707,7 +707,35 @@ describe('what an .xls has around its cells', () => {
           expect(other.parts['xl/theme/theme1.xml']).to.include('name="Paper"').and.to.include('<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>');
           expect(other.parts).to.not.have.property('xl/theme/_rels/theme1.xml.rels');
         }
+        // the same rel two times is not two pictures
+        const two = xml.replace(picture, `${picture}<a:blipFill/>${picture.replace('rId1', 'rId2')}`);
+        const rel = (id, to) => `<Relationship Id="${id}" Type="${office}/image" Target="${to}"/>`;
+        const rels = (...list) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.join('')}</Relationships>`;
+        const saveTwo = (...list) =>
+          saveWith(zip => {
+            zip.file('theme/theme/theme1.xml', two);
+            zip.file('theme/theme/_rels/theme1.xml.rels', rels(...list));
+            zip.file('theme/other/image1.jpeg', 'a wall');
+          });
+        const once = await saveTwo(rel('rId1', '../media/image1.jpeg'), rel('rId1', '../media/image1.jpeg'));
+        expect(warningsOf(once.workbook)).to.deep.equal([['themePictures', 1]]);
+        expect(once.parts['xl/theme/theme1.xml'].match(/<a:solidFill>/g)).to.have.length(3);
+        // two pictures with one name
+        const both = await saveTwo(rel('rId1', '../media/image1.jpeg'), rel('rId2', '../other/image1.jpeg'));
+        expect(warningsOf(both.workbook)).to.deep.equal([]);
+        const targets = [...both.parts['xl/theme/_rels/theme1.xml.rels'].matchAll(/Target="\.\.\/([^"]*)"/g)];
+        expect(targets.map(([, name]) => both.parts[`xl/${name}`].toString())).to.deep.equal(['a paper', 'a wall']);
       });
+
+      it('a theme cannot take long', async () => {
+        const main = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+        const zip = new JSZip();
+        const blips = '<a:blipFill/>'.repeat(200000);
+        zip.file('theme/theme/theme1.xml', `<a:theme xmlns:a="${main}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:clrScheme name="x"/><a:blipFill><a:blip r:embed="rId1"/></a:blipFill>${blips}</a:theme>`);
+        const data = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+        const {workbook} = await save([X.number(0, 0, 1)], {after: [record(0x896, u16(0x896, 0), Buffer.alloc(8), u32(0), data.subarray(0, 8000)), record(0x87f, u16(0x87f, 0), Buffer.alloc(8), data.subarray(8000))]});
+        expect(warningsOf(workbook)).to.deep.equal([['themePictures', 1]]);
+      }).timeout(5000);
     });
 
     // a rule of Excel 2007
