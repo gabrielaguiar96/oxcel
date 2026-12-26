@@ -306,7 +306,7 @@ export type DataValidationOperator =
 	| 'greaterThanOrEqual' | 'lessThanOrEqual';
 
 export interface DataValidation {
-	type: 'list' | 'whole' | 'decimal' | 'date' | 'textLength' | 'custom';
+	type: 'list' | 'whole' | 'decimal' | 'date' | 'time' | 'textLength' | 'custom';
 	formulae: any[];
 	allowBlank?: boolean;
 	operator?: DataValidationOperator;
@@ -317,6 +317,11 @@ export interface DataValidation {
 	promptTitle?: string;
 	showErrorMessage?: boolean;
 	showInputMessage?: boolean;
+	/**
+	 * As in the file: true hides the arrow of a list
+	 */
+	showDropDown?: boolean;
+	imeMode?: 'noControl' | 'off' | 'on' | 'disabled' | 'hiragana' | 'fullKatakana' | 'halfKatakana' | 'fullAlpha' | 'halfAlpha' | 'fullHangul' | 'halfHangul';
 }
 
 export declare enum ErrorValue {
@@ -999,7 +1004,7 @@ export type WorksheetState = 'visible' | 'hidden' | 'veryHidden';
 
 export type CellIsOperators = 'equal' | 'greaterThan' | 'lessThan' | 'between';
 
-export type ContainsTextOperators = 'containsText' | 'containsBlanks' | 'notContainsBlanks' | 'containsErrors' | 'notContainsErrors';
+export type ContainsTextOperators = 'containsText' | 'notContainsText' | 'beginsWith' | 'endsWith' | 'containsBlanks' | 'notContainsBlanks' | 'containsErrors' | 'notContainsErrors';
 
 export type TimePeriodTypes = 'lastWeek' | 'thisWeek' | 'nextWeek' | 'yesterday' | 'today' | 'tomorrow' | 'last7Days' | 'lastMonth'
 	| 'thisMonth' | 'nextMonth';
@@ -1012,10 +1017,22 @@ export type CfvoTypes = 'percentile' | 'percent' | 'num' | 'min' | 'max' | 'form
 
 export interface Cvfo {
 	type: CfvoTypes;
-	value?: number;
+	/**
+	 * A number, or a formula like '$B$1'
+	 */
+	value?: number | string;
+	/**
+	 * For the limit of an icon: false if a value that is equal gets the icon below
+	 * @default true
+	 */
+	gte?: boolean;
 }
 export interface ConditionalFormattingBaseRule {
 	priority: number;
+	/**
+	 * The next rules do not apply to a cell where this one does
+	 */
+	stopIfTrue?: boolean;
 	style?: Partial<Style>;
 }
 export interface ExpressionRuleType extends ConditionalFormattingBaseRule {
@@ -1039,6 +1056,18 @@ export interface Top10RuleType extends ConditionalFormattingBaseRule {
 export interface AboveAverageRuleType extends ConditionalFormattingBaseRule {
 	type: 'aboveAverage';
 	aboveAverage: boolean;
+	/**
+	 * Values that are equal to the average count too
+	 */
+	equalAverage?: boolean;
+	/**
+	 * How many standard deviations above or below the average
+	 */
+	stdDev?: number;
+}
+
+export interface DuplicateValuesRuleType extends ConditionalFormattingBaseRule {
+	type: 'duplicateValues' | 'uniqueValues';
 }
 
 export interface ColorScaleRuleType extends ConditionalFormattingBaseRule {
@@ -1073,7 +1102,12 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	minLength?: number;
 	maxLength?: number;
 	showValue?: boolean;
+	color?: Partial<Color>;
 	border?: boolean;
+	borderColor?: Partial<Color>;
+	negativeFillColor?: Partial<Color>;
+	negativeBorderColor?: Partial<Color>;
+	axisColor?: Partial<Color>;
 	negativeBarColorSameAsPositive?: boolean;
 	negativeBarBorderColorSameAsPositive?: boolean;
 	axisPosition?: 'auto' | 'middle' | 'none';
@@ -1081,7 +1115,7 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	cfvo?: Cvfo[];
 }
 
-export type ConditionalFormattingRule = ExpressionRuleType | CellIsRuleType | Top10RuleType | AboveAverageRuleType | ColorScaleRuleType | IconSetRuleType
+export type ConditionalFormattingRule = DuplicateValuesRuleType | ExpressionRuleType | CellIsRuleType | Top10RuleType | AboveAverageRuleType | ColorScaleRuleType | IconSetRuleType
 	| ContainsTextRuleType | TimePeriodRuleType | DataBarRuleType;
 
 
@@ -1872,6 +1906,17 @@ export interface TableColumnProperties {
 	totalsRowFormula?: string;
 
 	/**
+	 * Formula that Excel puts in the new rows of the column. A table of a file does the same for a
+	 * value that is `undefined`
+	 */
+	calculatedColumnFormula?: string;
+
+	/**
+	 * Width of the column in the sheet, as in `Column.width`
+	 */
+	width?: number;
+
+	/**
 	 * Styles applied to the column
 	 */
 	style?: Partial<Style>;
@@ -1926,7 +1971,7 @@ export interface Table extends Required<TableProperties> {
 	/**
 	 * Remove a rows of data
 	 */
-	removeRows: (rowIndex: number, count: number) => void
+	removeRows: (rowIndex: number, count?: number) => void
 	/**
 	 * Add a row of data, either insert at rowNumber or append
 	 */
@@ -1939,11 +1984,11 @@ export interface Table extends Required<TableProperties> {
 	 * Add a new column, including column defn and values
 	 * inserts at colNumber or adds to the right
 	 */
-	addColumn: (column: TableColumnProperties, values: any[], colIndex: number) => void
+	addColumn: (column: TableColumnProperties, values: any[], colIndex?: number) => void
 	/**
 	 * Remove a column with data
 	 */
-	removeColumns: (colIndex: number, count: number) => void
+	removeColumns: (colIndex: number, count?: number) => void
 }
 
 export namespace config {

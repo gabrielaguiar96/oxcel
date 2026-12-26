@@ -33,8 +33,10 @@ const look = ws => [
   ws.dimensions.model,
 ];
 
-// ExcelJS has no `preserved`: it loses what is there
-const known = (key, item) => (key === 'preserved' ? undefined : item);
+// ExcelJS has no `preserved`: it loses what is there. And it gives other values for the header and
+// the filters of a table (see tables.spec.js)
+const OTHERS = ['preserved', 'headerRow', 'filterButton', 'filter', 'customFilters'];
+const known = (key, item) => (OTHERS.includes(key) ? undefined : item);
 const plain = value => JSON.parse(JSON.stringify(value, known));
 
 // a small file with this sheet data, strings and styles

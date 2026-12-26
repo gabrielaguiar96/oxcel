@@ -276,11 +276,14 @@ describe('writing', function() {
     }
   });
 
-  // files with shapes or a chart sheet, that ExcelJS loses, and the parts that say so
+  // files with shapes or a chart sheet, that ExcelJS loses, and the parts that say so. And files
+  // with tables that lose the header, the filters or the buttons
   const PRESERVED = {
     '1519293514-KRISHNAPATNAM_LINE_UP.xlsx': /^xl\/drawings\//,
     'test-issue-880.xlsx': /^xl\/drawings\/(_rels\/)?drawing/,
     'chart-sheet.xlsx': /^xl\/(charts|chartsheets|drawings|workbook|_rels)|Content_Types/,
+    'test-issue-988.xlsx': /^xl\/tables\//,
+    'test-issue-1669.xlsx': /^xl\/tables\//,
   };
 
   corpus().forEach(({name, buffer}) => {
