@@ -84,6 +84,7 @@ const pivotsOf = parts => {
 // records
 
 const NONE = 0xffff;
+const NONE_32 = 0xffffffff;
 const optional = text => (text === undefined ? Buffer.alloc(0) : characters(text));
 const lengthOf = text => (text === undefined ? NONE : text.length);
 
@@ -240,6 +241,55 @@ const BOLD = (() => {
 })();
 const lookOf = (options, look = BOLD) =>
   cat(record(0xfb, u16(look ? 0xfff1 : 0, look ? look.length : 0)), rule(options), look ? record(0xf4, look) : Buffer.alloc(0));
+
+// What Excel 2007 says more. A record of it is of a class: 0 is the table
+const said = (kind, type, text, total = text.length) => addl(kind, type, u32(total), u16(0), text ? text16(text) : Buffer.alloc(0));
+const isFor = (kind, version) => addl(kind, 1, u16(version, 0, 0));
+const newField = (name, {bits, count, inside = []}) =>
+  cat(
+    said(0x17, 0, name),
+    ...(bits === undefined ? [] : [isFor(0x17, 2), addl(0x17, 0x19, u32(bits), u16(0))]),
+    ...(count === undefined ? [] : [addl(0x17, 0x37, u32(count), u16(0))]),
+    ...inside,
+    addl(0x17, 0xff)
+  );
+// how a field is sorted, by a part of the values
+const newSort = ({at = 0, field: number_ = -1, area = 1, flags = 0x200, more = 0, filters = []}) =>
+  cat(
+    addl(0x12, 0),
+    addl(0x0c, 0),
+    addl(0x0c, 0x13, Buffer.alloc(6), u32((area << 4) | flags), u16(more), u8(0, 0, 0, 0), u32(filters.length, at >>> 0, number_ >>> 0)),
+    ...filters.map(([one_, items, isOut]) =>
+      cat(
+        addl(0x0d, 0),
+        addl(0x0d, 0x14, Buffer.alloc(6), u16(isOut ? 1 : 0x11, 1), u32(0, one_ >>> 0, items.length)),
+        items.length ? addl(0x0d, 0x15, Buffer.alloc(6), u16(...items)) : Buffer.alloc(0),
+        addl(0x0d, 0xff)
+      )
+    ),
+    addl(0x0c, 0xff),
+    addl(0x12, 0xff)
+  );
+// `how` has the conditions of a filter as [kind, operator, number], or its first values as {by, top, number}
+const newFilter = (id, type, how, {field: number_ = 0, property = -1, measure = 0, texts = {}} = {}) => {
+  const conditions = Array.isArray(how) ? how : [];
+  const [one_ = [0, 0, 0], two = [0, 0, 0]] = conditions;
+  const top = !Array.isArray(how) && cat(u32(how.by), u16(how.top), f64(how.number), Buffer.alloc(14));
+  const data = top || cat(...[one_, two].map(([kind, operator, operand]) => cat(u8(kind, operator), f64(operand))), u32(how.isOr ? 2 : 1), u32(0));
+  const textOf = (at, of) => (of in texts ? said(0x1d, at, texts[of]) : Buffer.alloc(0));
+  return cat(
+    addl(0x1d, 0, u32(id), u16(0)),
+    addl(0x1d, 0x38, Buffer.alloc(6), u32(number_, property >>> 0, type, 0, measure >>> 0, NONE_32)),
+    textOf(0x2f, 'name'),
+    textOf(0x39, 'about'),
+    textOf(0x3a, 'one'),
+    textOf(0x3b, 'two'),
+    addl(0x1d, 0x3c, Buffer.alloc(6), u32(top ? 3 : 0, conditions.length), data),
+    textOf(0x3d, 'first'),
+    textOf(0x3e, 'second'),
+    addl(0x1d, 0xff)
+  );
+};
 
 // Region, Amount and Paid, with a pivot table of the first two
 const DATA = [
@@ -868,6 +918,193 @@ const one = async (book, change) => {
       const {parts, warnings} = await open(bookOf({views: [view({...VIEW, inside})]}));
       expect(warnings).to.deep.equal([['pivotParts', bad.length]]);
       expect(parts['xl/pivotTables/pivotTable1.xml']).to.contain('<formats count="1"><format dxfId="0"><pivotArea type="all"');
+    });
+
+    describe('what Excel 2007 says more', () => {
+      const tableOf = async more => {
+        const {parts, warnings} = await open(bookOf({views: [view({...VIEW, more: [cat(...more)]})]}));
+        const xml = parts['xl/pivotTables/pivotTable1.xml'];
+        return {xml, table: treeOf(xml), warnings};
+      };
+
+      it('the options and the style of the table', async () => {
+        const {table, warnings} = await tableOf([
+          isFor(0, 2),
+          addl(0, 0x19, u32(0x8bf005ff), u16(0)),
+          addl(0, 0x1e, Buffer.alloc(6), u16(0x4a), text16('PivotStyleMedium9').subarray(0, 2), Buffer.from('PivotStyleMedium9', 'utf16le')),
+          said(0, 0x21, 'My "rows"'),
+          said(0, 0x22, 'My ', 10),
+          said(0, 0x22, 'columns', 0),
+          addl(0, 0xff),
+        ]);
+        expect(warnings).to.deep.equal([]);
+        expect(table.attributes).to.include({
+          indent: '11',
+          outline: '1',
+          outlineData: '1',
+          published: '1',
+          immersive: '0',
+          multipleFieldFilters: '0',
+          fieldListSortAscending: '1',
+          customListSort: '0',
+          showDrill: '0',
+          printDrill: '1',
+          showDataTips: '0',
+          showHeaders: '0',
+          rowHeaderCaption: 'My "rows"',
+          colHeaderCaption: 'My columns',
+        });
+        expect(table.attributes).not.to.have.any.keys('compact', 'compactData', 'gridDropZones', 'showMemberPropertyTips');
+        expect(child(table, 'pivotTableStyleInfo').attributes).to.deep.equal({
+          name: 'PivotStyleMedium9',
+          showRowHeaders: '0',
+          showColHeaders: '0',
+          showRowStripes: '0',
+          showColStripes: '1',
+          showLastColumn: '1',
+        });
+      });
+
+      it('the options of a field, with its name', async () => {
+        const {table, warnings} = await tableOf([
+          newField('Region', {bits: 0x38, count: 25}),
+          newField('Paid', {bits: 0x08}),
+          newField('Nobody', {bits: 0x38}),
+          said(1, 0, 'Region'),
+          addl(1, 2, u32(1), u16(0)),
+          addl(1, 0xff),
+        ]);
+        expect(warnings).to.deep.equal([]);
+        const [region, amount, paid] = childrenOf(table, 'pivotFields').map(({attributes}) => attributes);
+        expect(region).to.include({showDropDowns: '0', nonAutoSortDefault: '1', itemPageCount: '25'});
+        expect(region).not.to.have.any.keys('compact', 'includeNewItemsInFilter');
+        expect(amount).to.include({compact: '0', includeNewItemsInFilter: '1'}).and.not.to.have.any.keys('showDropDowns', 'itemPageCount');
+        expect(paid).to.include({includeNewItemsInFilter: '1'}).and.not.to.have.any.keys('compact', 'nonAutoSortDefault');
+      });
+
+      it('not what an older program made wrong', async () => {
+        const {table, warnings} = await tableOf([
+          isFor(0, 3),
+          addl(0, 0x19, u32(0x0040001f), u16(0)),
+          newField('Paid', {bits: 0x08}),
+          newFilter(1, 1, {by: 1, top: 1, number: 2}),
+          isFor(0, 0xff),
+          said(0, 0x21, 'Rows'),
+          said(0x17, 0, 'Region'),
+          isFor(0x17, 3),
+          addl(0x17, 0x19, u32(0x38), u16(0)),
+          isFor(0x17, 0xff),
+          addl(0x17, 0x37, u32(7), u16(0)),
+          isFor(0x17, 3),
+          addl(0x17, 0x37, u32(8), u16(0)),
+          addl(0x17, 0xff),
+          newField('Amount', {bits: 0x08}),
+        ]);
+        expect(warnings).to.deep.equal([]);
+        expect(table.attributes).to.include({compact: '0', gridDropZones: '1', rowHeaderCaption: 'Rows'});
+        expect(child(table, 'filters')).to.equal(undefined);
+        const [region, amount, paid] = childrenOf(table, 'pivotFields').map(({attributes}) => attributes);
+        expect(region).to.include({compact: '0', itemPageCount: '7', includeNewItemsInFilter: '1'});
+        expect(amount).not.to.have.any.keys('compact');
+        expect(paid).to.include({compact: '0'});
+      });
+
+      it('a sort by a part of the values', async () => {
+        const sorted = shown({axis: 1, items: [...some(2), TOTAL], more: {flags: 0x0a00161e, sort: 0}});
+        const scope = newSort({more: 2, flags: 0x10200, filters: [[-2, [0], true], [2, [NONE >> 1]]]});
+        const {parts} = await one(bookOf({
+          views: [view({...VIEW, fields: [sorted, ...SHOWN.slice(1)], more: [newField('Region', {inside: [scope]})]})],
+        }));
+        expect(/<autoSortScope>.*<.autoSortScope>/.exec(parts['xl/pivotTables/pivotTable1.xml'])[0]).to.equal(
+          '<autoSortScope><pivotArea collapsedLevelsAreSubtotals="1" fieldPosition="0"><references count="2">' +
+            '<reference field="4294967294" count="1" selected="0"><x v="0"/></reference>' +
+            '<reference field="2" count="1"><x v="1048832"/></reference></references></pivotArea></autoSortScope>'
+        );
+      });
+
+      it('the filters of a field', async () => {
+        const IS = 2;
+        const TEXT = 6;
+        const VALUE = 4;
+        const cases = [
+          [newFilter(1, 1, {by: 1, top: 1, number: 3}), 'type="count" evalOrder="-1" id="1" iMeasureFld="0"', '<top10 val="3" filterVal="3"/>'],
+          [newFilter(2, 2, {by: 2, top: 0, number: 12.5}), 'type="percent" evalOrder="-1" id="2" iMeasureFld="0"', '<top10 top="0" percent="1" val="12.5" filterVal="12.5"/>'],
+          [newFilter(3, 3, {by: 3, top: 1, number: 1000}), 'type="sum" evalOrder="-1" id="3" iMeasureFld="0"', '<top10 val="1000" filterVal="1000"/>'],
+          [
+            newFilter(4, 4, [[TEXT, IS, 0]], {property: 2, texts: {name: 'N & "1"', about: 'Why', one: 'North', first: 'North'}}),
+            'mpFld="2" type="captionEqual" evalOrder="-1" id="4" name="N &amp; &quot;1&quot;" description="Why" stringValue1="North"',
+            '<filters><filter val="North"/></filters>',
+          ],
+          [
+            newFilter(5, 6, [[TEXT, IS, 0]], {texts: {one: 'No', first: 'No*'}}),
+            'type="captionBeginsWith" evalOrder="-1" id="5" stringValue1="No"',
+            '<customFilters><customFilter val="No*"/></customFilters>',
+          ],
+          [
+            newFilter(6, 0x11, Object.assign([[TEXT, 1, 0], [TEXT, 4, 0]], {isOr: true}), {texts: {one: 'B', two: 'D', first: 'B', second: 'D'}}),
+            'type="captionNotBetween" evalOrder="-1" id="6" stringValue1="B" stringValue2="D"',
+            '<customFilters><customFilter operator="lessThan" val="B"/><customFilter operator="greaterThan" val="D"/></customFilters>',
+          ],
+          [
+            newFilter(7, 0x18, [[VALUE, 6, 1.5], [VALUE, 3, 9]]),
+            'type="valueBetween" evalOrder="-1" id="7" iMeasureFld="0"',
+            '<customFilters and="1"><customFilter operator="greaterThanOrEqual" val="1.5"/><customFilter operator="lessThanOrEqual" val="9"/></customFilters>',
+          ],
+          [
+            newFilter(8, 0x1b, [[VALUE, 1, 45000]], {field: 2}),
+            'type="dateOlderThan" evalOrder="-1" id="8"',
+            '<customFilters><customFilter operator="lessThan" val="45000"/></customFilters>',
+          ],
+          [newFilter(9, 0x1e, []), 'type="tomorrow" evalOrder="-1" id="9"', '<dynamicFilter type="tomorrow"/>'],
+          [newFilter(10, 0x2d, []), 'type="yearToDate" evalOrder="-1" id="10"', '<dynamicFilter type="yearToDate"/>'],
+          [newFilter(11, 0x2e, []), 'type="Q1" evalOrder="-1" id="11"', '<dynamicFilter type="Q1"/>'],
+          [newFilter(12, 0x3d, []), 'type="M12" evalOrder="-1" id="12"', '<dynamicFilter type="M12"/>'],
+          [
+            newFilter(13, 0x3e, [[VALUE, 5, 45000]]),
+            'type="dateNotEqual" evalOrder="-1" id="13"',
+            '<customFilters><customFilter operator="notEqual" val="45000"/></customFilters>',
+          ],
+          [
+            newFilter(14, 0x41, Object.assign([[VALUE, 1, 1], [VALUE, 4, 2]], {isOr: true})),
+            'type="dateNotBetween" evalOrder="-1" id="14"',
+            '<customFilters><customFilter operator="lessThan" val="1"/><customFilter operator="greaterThan" val="2"/></customFilters>',
+          ],
+        ];
+        const {xml, warnings} = await tableOf(cases.map(([records]) => records));
+        expect(warnings).to.deep.equal([]);
+        const [, count, filters] = /<pivotTableStyleInfo[^>]*><filters count="(\d+)">(.*)<\/filters><\/pivotTableDefinition>/.exec(xml);
+        expect(count).to.equal(String(cases.length));
+        const found = filters.match(/<filter fld.*?<\/autoFilter><\/filter>/g);
+        cases.forEach(([, attributes, inside], i) =>
+          expect(found[i]).to.equal(
+            `<filter fld="${i === 7 ? 2 : 0}" ${attributes}><autoFilter ref="A1"><filterColumn colId="0">${inside}</filterColumn></autoFilter></filter>`
+          ));
+      });
+
+      it('what is damaged is lost, and not the table', async () => {
+        const good = newFilter(1, 1, {by: 1, top: 1, number: 3});
+        const bad = [
+          newFilter(2, 1, {by: 1, top: 1, number: NaN}),
+          newFilter(3, 0, []),
+          newFilter(4, 0x42, [[4, 2, 1]]),
+          newFilter(5, 4, []),
+          newFilter(6, 0x12, [[4, 7, 1]]),
+          // it has no end
+          good.subarray(0, -16),
+        ];
+        const {xml, warnings} = await tableOf([
+          ...bad,
+          good,
+          newField('Region', {inside: [newSort({filters: [[0, [3]]]})]}),
+          newField('Paid', {inside: [newSort({field: 3})]}),
+          record(0x864, u16(0x864, 0), u8(0, 0x19)),
+          // conditional formats that go with the table
+          addl(0x1b, 0x35, Buffer.alloc(6)),
+          addl(0x19, 0x77),
+        ]);
+        expect(xml).to.contain('<filters count="1"><filter fld="0" type="count"');
+        expect(warnings).to.deep.equal([['pivotParts', bad.length + 4]]);
+      });
     });
 
     it('how a value is shown', async () => {

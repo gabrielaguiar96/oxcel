@@ -634,9 +634,11 @@ fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
     reader.budget.spend(out.fields.len() * 2)?;
     let _ = write!(
         out.meta,
-        "{{\"flags\":{flags},\"kind\":{kind},\"who\":{},\"date\":{date},\"shown\":[{shown}],\"records\":{count}",
+        "{{\"flags\":{flags},\"kind\":{kind},\"names\":[{}],\"who\":{},\"date\":{date},\"shown\":[{shown}],\"records\":{count}",
+        names.iter().map(|name| quoted(name)).collect::<Vec<_>>().join(","),
         or_null(&who)
     );
+    reader.budget.spend(out.meta.len())?;
     Ok(out)
 }
 
@@ -918,6 +920,7 @@ struct View {
     formats: String,
     /// the last one, if the records are of one
     format: Option<Format>,
+    more: More,
     parts: usize,
 }
 
@@ -926,6 +929,49 @@ struct View {
 struct Format {
     /// 0 if it takes the looks away
     how: u16,
+    rule: Rule,
+    look: String,
+    is_bad: bool,
+}
+
+impl Format {
+    fn json(self) -> Option<String> {
+        let rule = self.rule.json().filter(|_| !self.is_bad)?;
+        Some(format!("[{},{rule},\"{}\"]", self.how, self.look))
+    }
+
+    fn add(&mut self, r: &Record, fields: &[Shown], values: usize) -> Option<()> {
+        let mut bytes = Bytes(r.data);
+        match r.kind {
+            0x00f0 => {
+                let (at, field, flags) = (bytes.u8()?, bytes.u8()?, bytes.u16()?);
+                bytes.take(2)?;
+                let count = bytes.u16()?;
+                // the last two numbers are of no field and of the names of the values
+                let field = if field >= 0xfe { i32::from(field as i8) } else { i32::from(field) };
+                let at = if at == 0xff { -1 } else { i32::from(at) };
+                let part = if flags >> 8 & 1 != 0 { Some(bytes.take(4)?) } else { None };
+                self.rule.start(at, field, u32::from(flags), usize::from(count), part, fields)
+            }
+            0x00f2 => {
+                let (what, totals, count) = (bytes.u32()?, bytes.u16()?, usize::from(bytes.u16()?));
+                // ten bits with a sign
+                let field = i32::from(((what >> 16 & 0x3ff) << 6) as u16 as i16 >> 6);
+                self.rule.filter(field, what >> 26 & 1 != 0, totals, count, fields, values)
+            }
+            0x00f5 => self.rule.items(&r.whole(0)),
+            0x00f4 if self.look.is_empty() => {
+                hex(&r.whole(0), &mut self.look);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A part of a pivot table
+#[derive(Default)]
+struct Rule {
     /// `position,field,flags,[top,bottom,left,right]`, where the last one is only of a part of the area
     area: String,
     is_of_data: bool,
@@ -934,78 +980,326 @@ struct Format {
     filters: String,
     /// what the items of the last filter must be less than, and how many of them come
     items: Option<(usize, usize)>,
-    look: String,
-    is_bad: bool,
 }
 
-/// The names of the values as a field of a rule, and the first number that is not a field
-const FIELD_VALUES: u16 = 0xfe;
+const IS_OF_DATA: u32 = 1 << 14;
 
-impl Format {
+impl Rule {
+    /// `[area],[filters]`
     fn json(self) -> Option<String> {
-        let is_good = !self.is_bad && !self.area.is_empty() && self.filters_left == 0 && self.items.is_none();
-        is_good.then(|| format!("[{},[{}],[{}],\"{}\"]", self.how, self.area, self.filters, self.look))
+        let is_good = !self.area.is_empty() && self.filters_left == 0 && self.items.is_none();
+        is_good.then(|| format!("[{}],[{}]", self.area, self.filters))
     }
 
-    fn add(&mut self, r: &Record, fields: &[Shown], values: usize) -> Option<()> {
-        let mut bytes = Bytes(r.data);
-        match r.kind {
-            0x00f0 if self.area.is_empty() => {
-                let (at, field, flags) = (bytes.u8()?, u16::from(bytes.u8()?), bytes.u16()?);
-                bytes.take(2)?;
-                self.filters_left = usize::from(bytes.u16()?);
-                self.is_of_data = flags >> 14 & 1 != 0;
-                let limit = if self.is_of_data { usize::from(FIELD_VALUES) } else { fields.len() };
-                if field < FIELD_VALUES && usize::from(field) >= limit {
-                    return None;
-                }
-                self.area = format!("{at},{field},{flags}");
-                if flags >> 8 & 1 != 0 {
-                    let (top, bottom, left, right) = (bytes.u8()?, bytes.u8()?, bytes.u8()?, bytes.u8()?);
-                    if top > bottom || left > right {
-                        return None;
-                    }
-                    let _ = write!(self.area, ",[{top},{bottom},{left},{right}]");
-                }
+    /// `field` is -2 for the names of the values, and -1 for none
+    fn start(&mut self, at: i32, field: i32, flags: u32, filters: usize, part: Option<&[u8]>, fields: &[Shown]) -> Option<()> {
+        self.is_of_data = flags & IS_OF_DATA != 0;
+        let is_there = field == -1 || field == -2 || self.is_of_data || usize::try_from(field).is_ok_and(|field| field < fields.len());
+        if !self.area.is_empty() || !is_there {
+            return None;
+        }
+        self.filters_left = filters;
+        self.area = format!("{at},{field},{flags}");
+        if let Some(part) = part {
+            let [top, bottom, left, right] = part.try_into().ok()?;
+            if top > bottom || left > right {
+                return None;
             }
-            0x00f2 if self.items.is_none() => {
-                self.filters_left = self.filters_left.checked_sub(1)?;
-                let (what, totals, count) = (bytes.u32()?, bytes.u16()?, usize::from(bytes.u16()?));
-                // ten bits with a sign
-                let field = i32::from(((what >> 16 & 0x3ff) << 6) as u16 as i16 >> 6);
-                let limit = match field {
-                    -2 => values,
-                    // JavaScript knows the items of the data
-                    _ if self.is_of_data => usize::MAX,
-                    _ => fields.get(usize::try_from(field).ok()?)?.count,
-                };
-                let filter = format!("[{field},{},{totals},[", what >> 26 & 1);
-                join(&mut self.filters, &filter);
-                if count > 0 {
-                    self.items = Some((limit, count));
-                } else {
-                    self.filters.push_str("]]");
-                }
-            }
-            0x00f5 => {
-                let (limit, count) = self.items.take()?;
-                let data = r.whole(0);
-                if data.len() != count * 2 {
-                    return None;
-                }
-                for (i, item) in data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).enumerate() {
-                    if item != NOTHING as u16 && usize::from(item) >= limit {
-                        return None;
-                    }
-                    let _ = write!(self.filters, "{}{item}", if i > 0 { "," } else { "" });
-                }
-                self.filters.push_str("]]");
-            }
-            0x00f4 if self.look.is_empty() => hex(&r.whole(0), &mut self.look),
-            _ => return None,
+            let _ = write!(self.area, ",[{top},{bottom},{left},{right}]");
         }
         Some(())
     }
+
+    fn filter(&mut self, field: i32, is_selected: bool, totals: u16, count: usize, fields: &[Shown], values: usize) -> Option<()> {
+        self.filters_left = self.filters_left.checked_sub(1).filter(|_| self.items.is_none())?;
+        let limit = match field {
+            -2 => values,
+            // JavaScript knows the items of the data
+            _ if self.is_of_data => usize::MAX,
+            _ => fields.get(usize::try_from(field).ok()?)?.count,
+        };
+        join(&mut self.filters, &format!("[{field},{},{totals},[", u8::from(is_selected)));
+        if count > 0 {
+            self.items = Some((limit, count));
+        } else {
+            self.filters.push_str("]]");
+        }
+        Some(())
+    }
+
+    /// MS-XLS 2.4.273.99
+    fn of_2007(bytes: &mut Bytes, fields: &[Shown]) -> Option<Rule> {
+        bytes.take(6)?;
+        let (flags, more, part) = (bytes.u32()?, bytes.u16()?, bytes.take(4)?);
+        let (count, at, field) = (bytes.u32()?, bytes.u32()? as i32, bytes.u32()? as i32);
+        // without the bits that say something else in the old records. The bit 17 is ours
+        let flags = flags & 0x1_1ff0 | u32::from(more & 2) << 16;
+        let part = Some(part).filter(|_| flags >> 8 & 1 != 0);
+        let mut rule = Rule::default();
+        rule.start(at.max(-1), field, flags, count as usize, part, fields)?;
+        Some(rule)
+    }
+
+    /// MS-XLS 2.4.273.77
+    fn filter_of_2007(&mut self, bytes: &mut Bytes, fields: &[Shown], values: usize) -> Option<()> {
+        bytes.take(6)?;
+        let (axis, totals, _) = (bytes.u16()?, bytes.u16()?, bytes.u32()?);
+        let (field, count) = (bytes.u32()? as i32, bytes.u32()? as usize);
+        self.filter(field, axis >> 4 & 1 != 0, totals, count, fields, values)
+    }
+
+    fn items(&mut self, data: &[u8]) -> Option<()> {
+        let (limit, count) = self.items.take()?;
+        if data.len() != count * 2 {
+            return None;
+        }
+        for (i, item) in data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).enumerate() {
+            if item != NOTHING as u16 && usize::from(item) >= limit {
+                return None;
+            }
+            let _ = write!(self.filters, "{}{item}", if i > 0 { "," } else { "" });
+        }
+        self.filters.push_str("]]");
+        Some(())
+    }
+}
+
+/// What Excel 2007 says more. An older program that writes the file again keeps the records, but they may
+/// be wrong then
+#[derive(Default)]
+struct More {
+    /// the version of the program that wrote the pivot table last
+    version: u8,
+    /// whether the records are not for that version: those of the table, and those of a field in it
+    is_old: [bool; 2],
+    /// `"key":value`
+    json: String,
+    /// the text that may go on in the next record, with its key
+    text: Option<(u16, String)>,
+    text_left: usize,
+    /// `["name",hides the list,flags,items to show,[[area],[filters]]]`
+    fields: String,
+    field: Option<Field12>,
+    is_in_sort: bool,
+    rule: Option<(Rule, bool)>,
+    filters: String,
+    filter: Option<Filter>,
+    parts: usize,
+}
+
+#[derive(Default)]
+struct Field12 {
+    name: String,
+    is_without_list: bool,
+    flags: Option<u32>,
+    count: Option<u32>,
+    sort: Option<String>,
+}
+
+/// A filter of a field by its texts, its dates or its values
+#[derive(Default)]
+struct Filter {
+    id: u32,
+    /// `field,property,type,value`
+    what: Option<String>,
+    /// `kind,count,[...]`
+    how: Option<String>,
+    /// its name, what it is about, its two texts, and those of its conditions
+    texts: [String; 6],
+}
+
+/// the classes of the records
+const OF_TABLE: u8 = 0;
+const OF_FIELD: u8 = 1;
+const OF_RULE: u8 = 0x0c;
+const OF_RULE_FILTER: u8 = 0x0d;
+const OF_SORT: u8 = 0x12;
+const OF_FIELD_12: u8 = 0x17;
+const OF_LOOK: u8 = 0x1b;
+const OF_FILTER: u8 = 0x1d;
+
+const FIRST: u8 = 0;
+const VERSION: u8 = 1;
+const LAST: u8 = 0xff;
+
+impl More {
+    /// MS-XLS 2.4.273
+    fn add(&mut self, r: &Record, fields: &[Shown], values: usize) {
+        if self.read(r, fields, values).is_none() {
+            self.parts += 1;
+        }
+    }
+
+    fn read(&mut self, r: &Record, fields: &[Shown], values: usize) -> Option<()> {
+        let mut bytes = Bytes(r.data.get(4..)?);
+        let (class, kind) = (bytes.u8()?, bytes.u8()?);
+        if kind == VERSION && (class == OF_TABLE || class == OF_FIELD_12) {
+            let version = bytes.u16()?;
+            self.is_old[usize::from(class != OF_TABLE)] = version != 0xff && version >= u16::from(self.version);
+            return Some(());
+        }
+        if class == OF_FIELD_12 && (kind == FIRST || kind == LAST) {
+            self.is_old[1] = false;
+        } else if self.is_old[1] {
+            return Some(());
+        }
+        if self.is_old[0] {
+            return Some(());
+        }
+        match (class, kind) {
+            (OF_TABLE, 0x19) => join(&mut self.json, &format!("\"options\":{}", bytes.u32()?)),
+            (OF_TABLE, 0x1e) => {
+                bytes.take(6)?;
+                let flags = bytes.u16()?;
+                let name = sized(&mut bytes)?;
+                join(&mut self.json, &format!("\"style\":[{flags},{}]", quoted(&name)));
+            }
+            (OF_TABLE, 0x21 | 0x22) => {
+                let text = self.text(class, kind, &mut bytes)?;
+                if let Some(text) = text {
+                    join(&mut self.json, &format!("\"{}\":{}", if kind == 0x21 { "rowName" } else { "colName" }, quoted(&text)));
+                }
+            }
+            (OF_FIELD | OF_FIELD_12, FIRST) => {
+                let text = self.text(class, kind, &mut bytes)?;
+                if let Some(name) = text {
+                    self.end_field();
+                    self.field = Some(Field12 { name, ..Field12::default() });
+                }
+            }
+            (OF_FIELD, 0x02) => self.field.as_mut()?.is_without_list = bytes.u32()? & 1 != 0,
+            (OF_FIELD_12, 0x19) => self.field.as_mut()?.flags = Some(bytes.u32()?),
+            (OF_FIELD_12, 0x37) => self.field.as_mut()?.count = Some(bytes.u32()?),
+            (OF_FIELD | OF_FIELD_12, LAST) => self.end_field(),
+            (OF_SORT, FIRST) => self.is_in_sort = true,
+            (OF_SORT, LAST) => {
+                self.is_in_sort = false;
+                let (rule, is_bad) = self.rule.take()?;
+                self.field.as_mut()?.sort = Some(rule.json().filter(|_| !is_bad)?);
+            }
+            // those of a look are counted with it
+            (OF_RULE | OF_RULE_FILTER, _) if !self.is_in_sort => {}
+            // what is damaged is counted at the end of the sort
+            (OF_RULE, 0x13) => {
+                let rule = Rule::of_2007(&mut bytes, fields);
+                self.rule = Some((rule.unwrap_or_default(), false));
+            }
+            (OF_RULE_FILTER, 0x14) => {
+                let (rule, is_bad) = self.rule.as_mut()?;
+                *is_bad |= rule.filter_of_2007(&mut bytes, fields, values).is_none();
+            }
+            (OF_RULE_FILTER, 0x15) => {
+                let (rule, is_bad) = self.rule.as_mut()?;
+                *is_bad |= rule.items(&r.whole(12)).is_none();
+            }
+            (OF_LOOK, 0x35) => self.parts += 1,
+            (OF_FILTER, FIRST) => {
+                let before = self.filter.replace(Filter { id: bytes.u32()?, ..Filter::default() });
+                self.parts += usize::from(before.is_some());
+            }
+            (OF_FILTER, 0x38) => self.filter.as_mut()?.what = filter_what(&mut bytes, fields, values),
+            (OF_FILTER, 0x2f | 0x39 | 0x3a | 0x3b | 0x3d | 0x3e) => {
+                let text = self.text(class, kind, &mut bytes)?;
+                let at = [0x2f, 0x39, 0x3a, 0x3b, 0x3d, 0x3e].iter().position(|known| *known == kind)?;
+                if let Some(text) = text {
+                    self.filter.as_mut()?.texts[at] = text;
+                }
+            }
+            (OF_FILTER, 0x3c) => self.filter.as_mut()?.how = filter_how(&mut bytes),
+            (OF_FILTER, LAST) => {
+                let Filter { id, what, how, texts } = self.filter.take()?;
+                let (what, how) = (what?, how?);
+                let texts = texts.iter().map(|text| quoted(text)).collect::<Vec<_>>().join(",");
+                join(&mut self.filters, &format!("[{id},{what},{how},{texts}]"));
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// A text that may be in more than one record. It is there when all of it is
+    fn text(&mut self, class: u8, kind: u8, bytes: &mut Bytes) -> Option<Option<String>> {
+        let key = u16::from(class) << 8 | u16::from(kind);
+        let total = bytes.u32()? as usize;
+        bytes.take(2)?;
+        let part = if bytes.0.is_empty() { String::new() } else { bytes.text()? };
+        let (left, mut text) = match self.text.take() {
+            // only the first one says how long it is
+            Some((known, text)) if known == key && total == 0 => (self.text_left, text),
+            _ => (total, String::new()),
+        };
+        let left = left.saturating_sub(part.encode_utf16().count());
+        text.push_str(&part);
+        if left > 0 && !part.is_empty() {
+            self.text_left = left;
+            self.text = Some((key, text));
+            return Some(None);
+        }
+        Some(Some(text))
+    }
+
+    fn end_field(&mut self) {
+        let Some(field) = self.field.take() else { return };
+        let or_null = |value: Option<String>| value.unwrap_or("null".to_string());
+        let text = format!(
+            "[{},{},{},{},{}]",
+            quoted(&field.name),
+            u8::from(field.is_without_list),
+            or_null(field.flags.map(|flags| flags.to_string())),
+            or_null(field.count.map(|count| count.to_string())),
+            or_null(field.sort.map(|sort| format!("[{sort}]"))),
+        );
+        join(&mut self.fields, &text);
+    }
+
+    fn finish(mut self) -> (String, usize) {
+        self.end_field();
+        self.parts += usize::from(self.filter.is_some()) + usize::from(self.rule.is_some());
+        join(&mut self.json, &format!("\"fields\":[{}],\"filters\":[{}]", self.fields, self.filters));
+        (format!("{{{}}}", self.json), self.parts)
+    }
+}
+
+/// `field,property,type,value` of a filter
+fn filter_what(bytes: &mut Bytes, fields: &[Shown], values: usize) -> Option<String> {
+    bytes.take(6)?;
+    let (field, property, kind) = (bytes.u32()? as i32, bytes.u32()? as i32, bytes.u32()?);
+    bytes.take(4)?;
+    let value = bytes.u32()? as i32;
+    let is_there = |at: i32, count: usize| usize::try_from(at).is_ok_and(|at| at < count);
+    // a filter that is not by a value says the first one, even if there is none
+    let is_good = is_there(field, fields.len())
+        && (property == -1 || is_there(property, fields.len()))
+        && (value == -1 || is_there(value, values.max(1)));
+    is_good.then(|| format!("{field},{property},{kind},{value}"))
+}
+
+/// How a filter of a field works: `kind,count,[...]`, with `kind,is top,number` for the first values, and
+/// `is or,[type,operator,number]...` for conditions
+fn filter_how(bytes: &mut Bytes) -> Option<String> {
+    bytes.take(6)?;
+    let (kind, count) = (bytes.u32()?, bytes.u32()?);
+    if kind == 3 {
+        let (by, flags, number) = (bytes.u32()?, bytes.u16()?, bytes.f64()?);
+        let number = Some(number).filter(|number| number.is_finite())?;
+        return Some(format!("{kind},{count},[{by},{},{number}]", flags & 1));
+    }
+    let mut conditions = String::new();
+    for _ in 0..2 {
+        let (type_, operator, number) = (bytes.u8()?, bytes.u8()?, bytes.f64()?);
+        let number = if type_ == 4 { Some(number).filter(|number| number.is_finite())? } else { 0.0 };
+        let _ = write!(conditions, ",[{type_},{operator},{number}]");
+    }
+    let is_or = bytes.u32()? == 2;
+    Some(format!("{kind},{count},[{}{conditions}]", u8::from(is_or)))
+}
+
+/// A text of two bytes for each character, after how many they are
+fn sized(bytes: &mut Bytes) -> Option<String> {
+    let length = usize::from(bytes.u16()?) * 2;
+    let mut text = String::new();
+    crate::xls_text::utf16(bytes.take(length)?, &mut text);
+    Some(text)
 }
 
 /// A field, as a pivot table shows it
@@ -1081,6 +1375,9 @@ impl Views {
         view.end_format();
         let formats = std::mem::take(&mut view.formats);
         view.key("formats", &format!("[{formats}]"));
+        let (more, more_parts) = std::mem::take(&mut view.more).finish();
+        view.key("new", &more);
+        view.parts += more_parts;
         let query = std::mem::take(&mut view.query);
         let parts = view.parts + query.lost();
         view.key("query", &query.finish());
@@ -1209,6 +1506,7 @@ impl View {
                 self.is_more = name.as_deref() == Some(&self.name);
                 if self.is_more {
                     let text = format!("[{},{},{},{}]", r.u16(6)?, r.u32(8)?, r.u8(12)?, r.u8(13)?);
+                    self.more.version = r.u8(12)?;
                     self.key("tag", &text);
                 }
             }
@@ -1225,6 +1523,7 @@ impl View {
             }
             // which cells somebody selected has a rule too
             0x00f7 => self.end_format(),
+            0x0864 => self.more.add(r, &self.fields, self.counts[4]),
             0x00fb => {
                 self.end_format();
                 self.format = Some(Format { how: bytes.u16()? & 15, ..Format::default() });
