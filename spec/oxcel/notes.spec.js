@@ -253,3 +253,17 @@ describe('the author of a note', () => {
     expect(authors(await write(again))).to.deep.equal([['Author'], ['Author', 'Author']]);
   });
 });
+
+it('a streaming writer writes the note of a cell that has nothing else', async () => {
+  const buffer = await streamed(wb => {
+    const ws = wb.addWorksheet('S');
+    ws.getCell('B2').note = 'x';
+    ws.getRow(2).commit();
+    ws.getCell('A3').value = 1;
+    ws.getCell('C3').note = 'y';
+    ws.commit();
+  });
+  await check(buffer);
+  const ws = (await load(buffer)).worksheets[0];
+  expect([ws.getCell('B2').note, ws.getCell('C3').note]).to.deep.equal(['x', 'y']);
+});
