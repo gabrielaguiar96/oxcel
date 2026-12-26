@@ -322,6 +322,25 @@ describe('a table that never had a row of totals', () => {
   });
 });
 
+describe('a note that is always visible', () => {
+  const looksOf = async workbook => {
+    const written = await check(await workbook.xlsx.writeBuffer());
+    const [name] = Object.keys(written.parts).filter(part => /vmlDrawing[^/]*$/.test(part));
+    return written.text(name).match(/visibility:\s*\w+|<x:Visible\s*\/>/g);
+  };
+
+  it('is so in the file, and in the next one', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('S');
+    worksheet.addRows([[1, 2], [3, 4]]);
+    worksheet.getCell('A1').note = {texts: [{text: 'seen'}], visible: true};
+    worksheet.getCell('B2').note = {texts: [{text: 'not seen'}]};
+    const expected = ['visibility:visible', '<x:Visible/>', 'visibility:hidden'];
+    expect(await looksOf(workbook)).to.deep.equal(expected);
+    expect(await looksOf(await load(await workbook.xlsx.writeBuffer()))).to.deep.equal(expected);
+  });
+});
+
 describe('the names of who made a file', () => {
   const CORE = 'docProps/core.xml';
   const empty = async () => patch(await fileOf([[1]]), {[CORE]: xml => xml.replace(/<dc:creator>.*?<\/dc:creator>/, '<dc:creator></dc:creator>').replace(/<cp:lastModifiedBy>.*?<\/cp:lastModifiedBy>/, '<cp:lastModifiedBy></cp:lastModifiedBy>')});

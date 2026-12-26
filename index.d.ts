@@ -440,6 +440,8 @@ export type CellValue =
 		margins?: Partial<CommentMargins>;
 		protection?: Partial<CommentProtection>;
 		editAs?: CommentEditAs;
+		/** the note shows without the mouse over its cell. Only an .xls sets it when it is read */
+		visible?: boolean;
 	}
 
 export interface CellModel {
