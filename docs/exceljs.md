@@ -1002,9 +1002,28 @@ row.splice(4, 1, 'new value 1', 'new value 2');
  goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
  replaced: they have other values, and keep their names and rules.
 
+If nothing comes in the place of what you remove, all that is around the cells stays where it is, as in ExcelJS: page
+ breaks, validations, formats, the filter, what is printed, tables and pictures. So you can empty a sheet and fill it again:
+
+```javascript
+worksheet.spliceRows(2, worksheet.rowCount - 1); // all but the header
+worksheet.addRows(rows); // the table, the rules and the filter are still there
+```
+
+* This is so if there is no value, note or merge after the rows or columns that go away. Cells that only have a style do
+  not count.
+* The names of cells go away with their cells.
+* `spliceRows(2, 9, ...fewerRows)` at the end of the sheet is the same: some rows get other values, and the others go away.
+* The last columns of a sheet stay in their table too, without values.
+* If you remove the header of a table, its columns get the names that you write there. A cell of the header that is still
+  empty when the file is written gets its old name, because Excel repairs a file without it. The row of totals gets its
+  label and its formulas in the same way.
+* With `workbook.moveFormulas` (see below) the formulas change as in Excel, also those of the rules: `$A$5` is `#REF!` if
+  row 5 goes away. What has no `$` in a rule stays.
+
 A table goes with its rows and columns too. What is new in the middle of it is a part of it, and a new column has the
- name that its header cell says, or `Column1`. If all its rows go away, so does the table. These are errors, and nothing
- changes then:
+ name that its header cell says, or `Column1`. If all its rows go away, and other rows come up, so does the table. These
+ are errors, and nothing changes then. The first two are only for a splice where other cells come up:
 
 * the header goes away, but not the whole table
 * all the data goes away, and the row that comes there is not empty (Excel wants one row, also if it is empty)

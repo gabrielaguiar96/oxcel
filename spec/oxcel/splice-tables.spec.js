@@ -96,6 +96,7 @@ describe('the tables of a sheet', () => {
 
       it('get the columns that come in them, and lose others', async () => {
         const {workbook, worksheet, table} = await start();
+        worksheet.getCell('Z99').value = 'end';
         worksheet.spliceColumns(3, 0, [, 'B', 5, 6, 7], [], [, 12, 'x']);
         await check(workbook, 'B2:G5', ['a', 'B2', 'Column1', '12', 'b', 'c']);
         expect(table.rows[0]).to.deep.equal(['x', 5, null, 'x', 1, 10]);
@@ -162,6 +163,7 @@ describe('the tables of a sheet', () => {
       it('move their formulas with workbook.moveFormulas', async () => {
         const {workbook, worksheet, table} = await start({totalsRow: true});
         workbook.moveFormulas = true;
+        worksheet.getCell('Z99').value = 'end';
         table.getColumn(2).calculatedColumnFormula = '$G$1*2';
         table.addRow(['w', {formula: '$G$1', result: 3}, {formula: 'C6*2', result: 6}]);
         table.commit();
@@ -251,6 +253,39 @@ describe('the tables of a sheet', () => {
     expect(table.ref).to.equal('B1048573');
   });
 
+  it('can be written after all kinds of changes, also if nothing is left below them', async () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const r = random(seed);
+      const int = max => Math.floor(r() * max);
+      const start = KINDS[seed % 2 ? 'of addTable' : 'of a file'];
+      // eslint-disable-next-line no-await-in-loop
+      const {workbook, worksheet} = await start({totalsRow: seed % 3 === 0});
+      for (let i = 0; i < 8; i++) {
+        const inserts = Array.from({length: int(3)}, (_, n) => Array.from({length: int(9)}, (__, j) => `${i}.${n}.${j}`));
+        try {
+          worksheet[int(2) ? 'spliceRows' : 'spliceColumns'](1 + int(7), int(9), ...inserts);
+        } catch (error) {
+          expect(error.message, `seed ${seed}`).to.contain('of the table Sales');
+        }
+        if (!int(4)) worksheet.addRow(['new', 'new', i]);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const buffer = await workbook.xlsx.writeBuffer();
+      // eslint-disable-next-line no-await-in-loop
+      const again = (await load(buffer)).getWorksheet('S');
+      again.getTables().forEach(({table}) => {
+        const [first, last] = table.tableRef.split(':').map(address => again.getCell(address));
+        const names = table.columns.map(({name}) => name);
+        expect(names, `seed ${seed}`).to.deep.equal(
+          names.map((_, j) => again.getCell(first.row, first.col + j).value)
+        );
+        expect(first.col + names.length - 1, `seed ${seed}`).to.equal(last.col);
+        expect(new Set(names.map(name => name.toLowerCase())).size, `seed ${seed}`).to.equal(names.length);
+        expect(last.row - first.row, `seed ${seed}`).to.be.above(table.totalsRow ? 1 : 0);
+      });
+    }
+  });
+
   it('do not change the lists that two tables have', () => {
     const workbook = new ExcelJS.Workbook();
     const columns = [{name: 'a'}, {name: 'b'}];
@@ -275,6 +310,7 @@ describe('the tables of a sheet', () => {
       // eslint-disable-next-line no-await-in-loop
       const {workbook, worksheet, table} = await start({totalsRow: seed % 3 === 0});
       workbook.moveFormulas = seed % 5 === 0;
+      worksheet.getCell('BZ99').value = 'end';
       let isThere = true;
       for (let i = 0; i < 12 && isThere; i++) {
         const before = JSON.stringify([worksheet.getSheetValues(), table.table.tableRef, table.columns]);

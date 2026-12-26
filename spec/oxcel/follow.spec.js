@@ -97,6 +97,9 @@ describe('what follows the cells', () => {
         worksheet.getCell(at, at).value = {formula: `1+${ref(to)}&"A1"`, result: 1};
       });
 
+      // something always comes in the place of what goes away
+      worksheet.getCell(99, 99).value = 'end';
+
       const rows = new Lines();
       const columns = new Lines();
       [...list, ...looks.map(({to}) => to)].forEach(({top, left, bottom, right}) => {
@@ -530,6 +533,7 @@ describe('what follows the cells', () => {
     const corner = (row, off) => ({nativeCol: 1, nativeColOff: 0, nativeRow: row, nativeRowOff: off});
     const start = () => {
       const {workbook, worksheet} = book();
+      worksheet.getCell('Z99').value = 'end';
       const id = workbook.addImage({base64: PNG, extension: 'png'});
       const add = area => worksheet.addImage(id, area);
       add({tl: corner(4, 50), br: corner(8, 60), editAs: 'twoCell'});
