@@ -1,0 +1,222 @@
+// What the user drew in a chart of an .xls, and that it is in the .xlsx that comes out.
+//
+// LibreOffice made chart-shapes.xls from chart-shapes.xlsx. What it does not write is here as records.
+const fs = require('fs');
+const path = require('path');
+const JSZip = require('jszip');
+const X = require('./xls-file');
+const C = require('./chart-records');
+
+const ExcelJS = verquire('exceljs');
+const {engine} = verquire('engine');
+
+const {u16} = X;
+const DATA = path.join(__dirname, 'data/xls');
+const MAIN = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const PACKAGE = 937;
+const BAR = C.group(0x1017, u16(0, 150, 0));
+
+const load = async bytes => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes);
+  return workbook;
+};
+const read = name => fs.readFileSync(path.join(DATA, name));
+const warningsOf = workbook => workbook.warnings.map(({feature, count}) => [feature, count]);
+
+const attribute = (xml, tag, name) => {
+  const [text = ''] = new RegExp(`<${tag}[ />][^>]*`).exec(xml) || [];
+  return (new RegExp(` ${name}="([^"]*)"`).exec(text) || [])[1];
+};
+// for each chart the XML of its shapes and the rels of that, as its rel says
+const drawnOf = async bytes => {
+  const zip = await JSZip.loadAsync(bytes);
+  const textOf = async name => (zip.files[name] ? zip.files[name].async('string') : '');
+  const types = await textOf('[Content_Types].xml');
+  const charts = Object.keys(zip.files).filter(name => /^xl\/charts\/chart\d+\.xml$/.test(name));
+  return Promise.all(
+    charts.map(async name => {
+      const xml = await textOf(name);
+      const rels = await textOf(name.replace('charts/', 'charts/_rels/').concat('.rels'));
+      const id = attribute(xml, 'c:userShapes', 'r:id');
+      if (!id) return undefined;
+      const [rel] = new RegExp(`<Relationship [^>]*Id="${id}"[^>]*>`).exec(rels);
+      expect(rel).to.include('relationships/chartUserShapes"');
+      const target = path.posix.join('xl/charts', attribute(rel, 'Relationship', 'Target'));
+      expect(types).to.match(new RegExp(`PartName="/${target}"[^>]*drawingml\\.chartshapes\\+xml"`));
+      expect(xml).to.match(/<c:userShapes [^>]*\/><\/c:chartSpace>$/);
+      return {zip, xml: await textOf(target), rels: await textOf(target.replace('drawings/', 'drawings/_rels/').concat('.rels'))};
+    })
+  );
+};
+const anchorsOf = xml => xml.match(/<cdr:(?:rel|abs)SizeAnchor>[^]*?<\/cdr:(?:rel|abs)SizeAnchor>/g) || [];
+const namesOf = xml => (xml.match(/<cdr:cNvPr [^>]*/g) || []).map(text => / name="([^"]*)"/.exec(text)[1]);
+const placeOf = xml => (xml.match(/<cdr:[xy]>[\d.]+/g) || []).map(text => Number(text.slice(7)));
+
+const wide = text => Buffer.from(`${text}\0`, 'utf16le');
+// 1/4000 of the size of the chart, as two numbers of 16 bits
+const at = (...numbers) => [0, ...numbers.flatMap(number => [number & 0xffff, (number >> 16) & 0xffff])];
+const box = (name, more = {}) => ({type: 1, anchor: at(400, 800, 1200, 2000), object: X.object(2, 1), ...more, props: [[896, wide(name)], ...(more.props || [])]});
+
+const chartWith = (shapes, rules) => C.chart({groups: [BAR], after: [X.drawing(shapes, rules)]});
+const save = async (shapes, {rules, globals = [], records = []} = {}) => {
+  const list = [X.font('Arial'), X.xf(), ...globals, ...C.LINKS];
+  const workbook = await load(X.file([X.drawing([C.shape(chartWith(shapes, rules)), ...records])], {globals: list}));
+  const saved = await workbook.xlsx.writeBuffer();
+  const [drawn] = await drawnOf(saved);
+  return {workbook, saved, ...(drawn || {xml: ''}), warnings: warningsOf(workbook)};
+};
+
+(engine && engine.name === 'rust' ? describe : describe.skip)('the shapes in a chart of an .xls', () => {
+  describe('from an .xlsx, by LibreOffice', () => {
+    let original;
+    let saved;
+    let workbook;
+
+    before(async () => {
+      workbook = await load(read('chart-shapes.xls'));
+      [saved] = await drawnOf(await workbook.xlsx.writeBuffer());
+      const zip = await JSZip.loadAsync(read('chart-shapes.xlsx'));
+      original = await zip.files['xl/drawings/drawing9.xml'].async('string');
+    });
+
+    it('are all there, in the same order, with the group and what is in it', () => {
+      expect(workbook.warnings).to.deep.equal([]);
+      expect(namesOf(original)).to.have.length(9);
+      expect(namesOf(saved.xml)).to.deep.equal(namesOf(original));
+      expect(saved.xml).to.match(/<cdr:grpSp>[^]*"In group"[^]*"Also in group"[^]*<\/cdr:grpSp>/);
+      expect(saved.xml).not.to.include('xdr:');
+    });
+
+    it('have the same place and size', () => {
+      const [ours, theirs] = [saved.xml, original].map(anchorsOf);
+      expect(ours).to.have.length(theirs.length);
+      theirs.forEach((anchor, i) => {
+        // LibreOffice moves one that is turned
+        if (/ rot="/.test(anchor)) return;
+        placeOf(anchor).forEach((place, k) => expect(placeOf(ours[i])[k], anchor).to.be.closeTo(place, 0.001));
+      });
+    });
+
+    it('have the same text, colors, line and picture', () => {
+      const colorsOf = xml => anchorsOf(xml).map(anchor => anchor.match(/srgbClr val="\w+"/g));
+      expect(colorsOf(saved.xml)).to.deep.equal(colorsOf(original));
+      const textOf = xml => (xml.match(/<a:t>[^<]*/g) || []).concat(['sz', 'b'].map(name => attribute(xml, 'a:rPr', name)));
+      expect(textOf(saved.xml)).to.deep.equal(textOf(original));
+      expect(saved.xml).to.include('<a:prstDash val="dash"/>');
+      expect(saved.xml).to.include('rot="1800000"');
+      const Id = attribute(saved.xml, 'a:blip', 'r:embed');
+      const target = path.posix.join('xl/drawings', attribute(saved.rels, 'Relationship', 'Target'));
+      expect(attribute(saved.rels, 'Relationship', 'Id')).to.equal(Id);
+      expect(saved.zip.files).to.have.property(target);
+    });
+
+    it('are the same after the file is read, changed and saved again', async () => {
+      const again = await load(await workbook.xlsx.writeBuffer());
+      again.worksheets[0].spliceRows(1, 0, ['new']);
+      again.worksheets[0].name = 'Other';
+      const [other] = await drawnOf(await again.xlsx.writeBuffer());
+      expect(again.warnings).to.deep.equal([]);
+      expect(other.xml).to.equal(saved.xml);
+    });
+  });
+
+  it('grow with the chart or do not, and are in its box', async () => {
+    const {xml, warnings} = await save([
+      box('Grows'),
+      box('Fixed', {anchor: [2, ...at(400, 800, 1200, 2000).slice(1)]}),
+      // Excel writes a little more than all of it
+      box('Edge', {anchor: at(-3, 0, 4003, 4010)}),
+      box('Backwards', {anchor: at(1200, 2000, 400, 800)}),
+    ]);
+    expect(warnings).to.deep.equal([]);
+    const [grows, fixed, edge, backwards] = anchorsOf(xml);
+    expect(placeOf(grows)).to.deep.equal([0.1, 0.2, 0.3, 0.5]);
+    // 400 by 300 points
+    expect(grows).to.include('<a:off x="508000" y="762000"/><a:ext cx="1016000" cy="1143000"/>');
+    expect(fixed).to.match(/^<cdr:absSizeAnchor><cdr:from><cdr:x>0\.1<\/cdr:x><cdr:y>0\.2<\/cdr:y><\/cdr:from><cdr:ext cx="1016000" cy="1143000"\/><cdr:sp /);
+    expect(placeOf(edge)).to.deep.equal([0, 0, 1, 1]);
+    expect(placeOf(backwards)).to.deep.equal([0.1, 0.2, 0.3, 0.5]);
+  });
+
+  it('have a macro, a link, and lines that hold on to them', async () => {
+    const line = {type: 32, anchor: at(1200, 1000, 2000, 1000), props: [[896, wide('Line')]], object: X.object(1, 3)};
+    const text = X.boxText('a < b & <xdr:c>');
+    const shapes = [box('One', {text}), box('Two', {anchor: at(2000, 800, 2800, 2000), object: X.object(2, 2)}), line];
+    const {xml, warnings} = await save(shapes, {rules: [{line: 1027, from: [1025, 3], to: [1026, 1]}]});
+    expect(warnings).to.deep.equal([]);
+    expect(xml).to.include('<a:t>a &lt; b &amp; &lt;xdr:c&gt;</a:t>');
+    expect(xml).to.match(/<cdr:cxnSp macro=""><cdr:nvCxnSpPr><cdr:cNvPr id="1027" name="Line"\/><cdr:cNvCxnSpPr><a:stCxn id="1025" idx="3"\/><a:endCxn id="1026" idx="1"\/>/);
+  });
+
+  it('look as Excel 2007 says', async () => {
+    const zip = new JSZip();
+    const rel = '<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2006/relationships/shapeXml" Target="drs/shapexml.xml"/>';
+    zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel}</Relationships>`);
+    const corner = tag => `<cdr:${tag}><cdr:x>0.9</cdr:x><cdr:y>0.9</cdr:y></cdr:${tag}>`;
+    const CHART = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+    const glow = '<a:effectLst><a:glow rad="63500"><a:schemeClr val="accent2"/></a:glow></a:effectLst>';
+    const xmlOf = root =>
+      `<c:${root} xmlns:c="${CHART}"><cdr:relSizeAnchor xmlns:cdr="${CHART}Drawing">${corner('from')}${corner('to')}<cdr:sp xmlns:a="${MAIN}"><cdr:nvSpPr><cdr:cNvPr id="9" name="Inside"/><cdr:cNvSpPr/></cdr:nvSpPr>` +
+      `<cdr:spPr><a:xfrm><a:off x="5" y="6"/><a:ext cx="7" cy="8"/></a:xfrm><a:prstGeom prst="heart"><a:avLst/></a:prstGeom>${glow}</cdr:spPr></cdr:sp></cdr:relSizeAnchor></c:${root}>`;
+    const pack = async root => {
+      zip.file('drs/shapexml.xml', xmlOf(root));
+      return zip.generateAsync({type: 'nodebuffer'});
+    };
+    const {xml, warnings} = await save([box('It', {props: [[PACKAGE, await pack('anchor')]]})]);
+    expect(warnings).to.deep.equal([]);
+    expect(xml).to.include(`<a:prstGeom prst="heart"><a:avLst/></a:prstGeom>${glow}</cdr:spPr>`);
+    expect(xml).to.include('name="It"');
+    // the place is that of the old records
+    expect(placeOf(xml)).to.deep.equal([0.1, 0.2, 0.3, 0.5]);
+    const other = await save([box('It', {props: [[PACKAGE, await pack('chart')]]})]);
+    expect(other.warnings).to.deep.equal([['shapeParts', 1]]);
+    expect(other.xml).to.include('prst="rect"');
+  });
+
+  it('are in a sheet that is only a chart, and each chart has its own', async () => {
+    const sheets = ['A', 'B', 'C'].map((name, i) => ({name, kind: 2, bof: 0x20, records: i < 2 ? chartWith([box(`In ${name}`)]) : C.chart({groups: [BAR]})}));
+    const cells = {name: 'Cells', records: [X.drawing([C.shape(chartWith([box('In a sheet')])), box('Not in a chart', {anchor: [0, 10, 0, 2, 0, 12, 0, 6, 0]})])]};
+    const workbook = await load(X.container({Workbook: X.stream({globals: [X.font('Arial'), X.xf(), ...C.LINKS], sheets: [cells, ...sheets]})}));
+    expect(workbook.warnings).to.deep.equal([]);
+    const saved = await workbook.xlsx.writeBuffer();
+    const drawn = await drawnOf(saved);
+    expect(drawn.map(one => (one ? namesOf(one.xml).join() : '')).sort()).to.deep.equal(['', 'In A', 'In B', 'In a sheet']);
+    const zip = await JSZip.loadAsync(saved);
+    expect(await zip.files['xl/drawings/drawing1.xml'].async('string')).to.include('name="Not in a chart"');
+    expect((await load(saved)).warnings).to.deep.equal([]);
+  });
+
+  it('are in the warnings if an .xlsx has no place for them', async () => {
+    const {xml, warnings} = await save([
+      box('Good'),
+      box('Button', {object: X.object(7, 2)}),
+      box('Chart', {object: X.object(5, 3)}),
+      box('Out', {anchor: at(-2000, 0, 1000, 1000), object: X.object(2, 4)}),
+      box('No place', {anchor: [0, 1], object: X.object(2, 5)}),
+      // the arrow of a list is not one
+      box('Arrow', {object: X.object(20, 6, {flags: 0x100})}),
+    ]);
+    expect(namesOf(xml)).to.deep.equal(['Good', 'Out']);
+    expect(warnings.sort()).to.deep.equal([['charts', 1], ['formControls', 1], ['shapeParts', 1], ['shapes', 1]]);
+    // none of them is there, so there is no part for them
+    const nothing = await save([box('Button', {object: X.object(7, 1)})]);
+    expect(nothing.xml).to.equal('');
+    expect(nothing.warnings).to.deep.equal([['formControls', 1]]);
+  });
+
+  it('are an .xlsx if the chart has no size or one that is damaged', async () => {
+    for (const size of [[0, 0], [1, 300], [NaN, 5]]) {
+      const child = {...box('In', {anchor: undefined, child: [0, 0, 50, 100], flags: 0xa02, object: X.object(2, 3)})};
+      const group = {children: [child], box: [0, 0, 100, 100], anchor: at(0, 0, 0x7fffffff, 2000), object: X.object(0, 2)};
+      const records = C.chart({groups: [BAR], size, after: [X.drawing([box('It'), group])]});
+      // eslint-disable-next-line no-await-in-loop
+      const workbook = await load(X.file([X.drawing([C.shape(records)])], {globals: [X.font('Arial'), X.xf(), ...C.LINKS]}));
+      // eslint-disable-next-line no-await-in-loop
+      const [{xml}] = await drawnOf(await workbook.xlsx.writeBuffer());
+      expect(namesOf(xml)).to.deep.equal(['It', 'Group 2', 'In']);
+      expect(xml).not.to.match(/NaN|Infinity|undefined/);
+      placeOf(xml).forEach(place => expect(place).to.be.within(0, 1));
+    }
+  });
+});
