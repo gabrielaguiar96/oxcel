@@ -246,7 +246,7 @@ describe('a value that a merge covers', () => {
 describe('what goes with rows and columns', () => {
   const sheet = async (cells, change) => patch(await file(cells), {[SHEET]: change});
   const FILTER = '<autoFilter ref="A1:D6"><filterColumn colId="1"><customFilters and="1"><customFilter operator="greaterThan" val="3"/></customFilters></filterColumn><filterColumn colId="3"><filters><filter val="x"/></filters></filterColumn></autoFilter>';
-  const withFilter = () => sheet({A1: number('A1', 1), D1: number('D1', 1)}, xml => xml.replace('</sheetData>', () => `</sheetData>${FILTER}`));
+  const withFilter = () => sheet({A1: number('A1', 1), D1: number('D1', 1), A6: number('A6', 1)}, xml => xml.replace('</sheetData>', () => `</sheetData>${FILTER}`));
   const filterOf = xml => (/<autoFilter[^>]*\/>|<autoFilter.*?<\/autoFilter>/.exec(xml) || [])[0];
 
   it('takes the criteria of a filter along', async () => {

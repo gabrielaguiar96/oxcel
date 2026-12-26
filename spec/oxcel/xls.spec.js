@@ -209,6 +209,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       const list = [
         [{align: 0x37}, {horizontal: 'distributed', vertical: 'justify'}],
         [{align: 0x4d}, {horizontal: 'justify', vertical: 'distributed', wrapText: true}],
+        [{align: 0xb7}, {horizontal: 'distributed', vertical: 'justify', justifyLastLine: true}],
         [{align: 0x06}, {horizontal: 'centerContinuous', vertical: 'top'}],
         [{align: 0x2d20}, {textRotation: 45}],
         [{align: 0x8720}, {textRotation: -45}],
@@ -218,7 +219,20 @@ describe('the .xls of Excel 97 to 2003', () => {
       ];
       const globals = [X.font('Arial'), ...list.map(([style]) => X.xf(style))];
       const sheet = await sheetOf(list.map((_, i) => X.number(i, 0, 1, i)), {globals});
-      list.forEach(([, alignment], i) => expect(sheet.getCell(i + 1, 1).alignment).to.deep.equal(alignment));
+      const saved = await load(await sheet.workbook.xlsx.writeBuffer());
+      [sheet, saved.worksheets[0]].forEach(({_rows: rows}) =>
+        list.forEach(([, alignment], i) => expect(rows[i].getCell(1).alignment).to.deep.equal(alignment))
+      );
+    });
+
+    it('reads the apostrophe before a text', async () => {
+      const globals = [X.font('Arial'), X.xf(), X.xf({flags: 9})];
+      const sheet = await sheetOf([X.label(0, 0, '1'), X.label(1, 0, '1', 1)], {globals});
+      const saved = await load(await sheet.workbook.xlsx.writeBuffer());
+      [sheet, saved.worksheets[0]].forEach(one => {
+        expect(one.getCell('A1').quotePrefix).to.equal(undefined);
+        expect(one.getCell('A2').quotePrefix).to.equal(true);
+      });
     });
 
     it('reads fonts with a size and a line of their own', async () => {
@@ -617,14 +631,16 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(await failure(X.container({Workbook: stream}))).to.match(/two sheets are in the same place/);
     });
 
-    it('500 files broken at random give a workbook or a clear error', async () => {
+    it('500 files broken at random give a workbook or a clear error', async function() {
+      this.timeout(30000);
       const {workbooks, errors, bad} = await fuzz(1, 500);
       expect(bad).to.deep.equal([]);
       expect(workbooks).to.be.above(100);
       expect(errors).to.be.above(100);
     });
 
-    it('500 files with much around the cells, broken at random, give a workbook or a clear error', async () => {
+    it('500 files with much around the cells, broken at random, give a workbook or a clear error', async function() {
+      this.timeout(30000);
       const {workbooks, errors, bad} = await fuzz(1, 500, [], true);
       expect(bad).to.deep.equal([]);
       expect(workbooks).to.be.above(100);

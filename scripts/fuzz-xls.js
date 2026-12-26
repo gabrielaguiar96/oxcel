@@ -1,10 +1,12 @@
 // Breaks .xls files at random and reads them:
 //   OXCEL_ENGINE=rust node scripts/fuzz-xls.js [first seed] [how many] [more .xls files]
-// Each one must give a workbook that can be saved, or an error. Never a panic, never a process that
+// Each one must give a workbook that can be saved and opened again, or an error. Never a panic, never a process that
 // ends, and never more than a few seconds. It tells the most memory of the whole process.
 const fs = require('fs');
 const zlib = require('zlib');
 const path = require('path');
+const JSZip = require('jszip');
+const {SaxesParser} = require('saxes');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const {isXls} = require('../lib/xls');
 const X = require('../spec/oxcel/xls-file');
@@ -12,7 +14,7 @@ const C = require('../spec/oxcel/chart-records');
 
 const FILE = path.join(__dirname, '../spec/oxcel/data/formats.xls');
 const FOLDER = path.join(__dirname, '../spec/oxcel/data/xls');
-const MORE = ['charts.xls', 'macros.xls', 'objects.xls', 'page.xls', 'rules.xls'];
+const MORE = ['charts.xls', 'macros.xls', 'objects.xls', 'page.xls', 'presets.xls', 'rules.xls', 'shapes.xls'];
 const SLOW_MS = 4000;
 const MAX_MB = 64;
 
@@ -71,6 +73,29 @@ const around = () => {
     record(0x87a, u16(0x87a, 0), Buffer.alloc(8), u8(kind, 0), u32(0, 0), u16(0), u16(0), u8(1), u16(kind, 2), u8(16), Buffer.alloc(16), ...values);
   const reference = cat(u8(0x4c), u16(0, 0xc000), u8(0x1e), u16(3), u8(5));
   const range = [0, 9, 0, 3];
+  const wide = text => Buffer.from(`${text}\0`, 'utf16le');
+  const lines = [[322, 1000], [324, 4], [325, X.list(8, 0, 0, 1000, 1000, 1000, -0x80000000, 500, 1000, 5, 5)], [326, X.list(2, 0xa604, 0xa702, 1, 0x6000, 0x8000)]];
+  const text = X.boxText('on\nit', [[0, 0], [1, 0], [5, 0]]);
+  text.writeUInt16LE(2, 6);
+  const shapes = X.drawing(
+    [
+      {type: 13, id: 1030, anchor, object: X.object(30, 1), props: [[4, 50 * 65536], [327, 9000], [384, 7], [387, 255], [449, 9999], [461, 2], [463, X.list(4, 3, 1)], [575, 0x20002]], text},
+      {type: 34, id: 1031, flags: 0xb40, anchor, object: X.object(1, 2), props: [[464, 1], [462, 3]]},
+      {type: 0, id: 1032, anchor, object: X.object(9, 3), props: [...lines, [342, X.list(8, 0x01402001, 0x30002)], [384, 1], [391, wide('10%')], [896, wide('Free')]]},
+      {
+        children: [
+          {type: 202, child: [0, 0, 50, 100], flags: 0xa02, object: X.object(6, 5), props: [[191, 0x80008]], text},
+          {children: [{type: 1, child: [2, 2, 5, 5], flags: 0xa02, object: X.object(2, 7)}], box: [0, 0, 9, 9], child: [50, 0, 100, 100], flags: 0x203, object: X.object(0, 6)},
+        ],
+        box: [0, 0, 100, 100],
+        anchor,
+        props: [[4, 90 * 65536]],
+        object: X.object(0, 4),
+      },
+      {type: 136, anchor, object: X.object(30, 8), props: [[192, wide('Big')]]},
+    ],
+    [{line: 1031, from: [1030, 3], to: [1032, 2]}]
+  );
   const records = [
     X.number(0, 0, 5),
     X.label(1, 1, 'text'),
@@ -117,12 +142,12 @@ const around = () => {
     record(0x18, u16(0x21), u8(0, 1), u16(11, 0, 1), u8(0, 0, 0, 0, 0, 13), u8(0x3b), u16(0, 0, 9, 0, 3)),
     future(0x896, u32(0), Buffer.alloc(200, 80)),
   ];
-  return X.container({Workbook: X.stream({sheets: [{name: 'One', records}, {name: 'Two', records}], globals, after})});
+  return X.container({Workbook: X.stream({sheets: [{name: 'One', records}, {name: 'Two', records}, {name: 'Shapes', records: [shapes]}], globals, after})});
 };
 
 // the charts that LibreOffice does not write
 const charts = () => {
-  const {u8, u16, u32, f64, record} = X;
+  const {u8, u16, u32, f64, cat, record} = X;
   const cells = [0, 1, 2, 3].map(row => X.number(row, 1, row * 10));
   const view = record(0x103a, u16(20, 15, 30, 100, 100, 150, 5));
   const shape = record(0x8a4, u16(0x8a4, 0), Buffer.alloc(8), u32(0, 0x8c0ddd89, 150), Buffer.from('<a:spPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:spPr>'.padEnd(150)));
@@ -137,7 +162,7 @@ const charts = () => {
   const kinds = [
     {groups: [C.group(0x1017, u16(-20, 150, 6), view)], axes: [C.categories(dates, added[0]), C.values({flags: 0x23, max: 3}, added[1]), C.depth()]},
     {groups: [C.group(0x1018, u16(1), record(0x101c, u16(1)), record(0x1007, u32(9), u16(0, 0, 0, 9)))]},
-    {groups: [C.group(0x1061, u8(2, 0), u16(3, 0, 0, 0, 75, 100), f64(0), u16(0)), C.group(0x1019, u16(90, 40, 2))], axes: []},
+    {groups: [C.group(0x1061, cat(u8(2, 0), u16(3, 0, 0, 0, 75, 100), f64(0), u16(0))), C.group(0x1019, u16(90, 40, 2))], axes: []},
     {groups: [C.group(0x101b, u16(80, 1, 1))], axes: [C.values(), C.values()]},
     {groups: [C.group(0x103f, u16(1), view)], axes: [C.categories(), C.values(), C.depth()]},
   ].map(kind => C.chart({list, more: [frame, ...labels], after: caches, ...kind}));
@@ -148,6 +173,18 @@ const charts = () => {
     X.container({Workbook: X.stream({sheets, globals: [X.font('Arial'), X.xf(), ...C.LINKS]})}),
     X.container({Book: X.stream({version: 0x500, sheets: older, globals: [record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 1, 65)), record(0xe0, u16(0, 0, 1, 0x20), Buffer.alloc(8))]})}),
   ];
+};
+
+// All the parts must be XML that a strict program reads, those that oxcel only keeps too
+const check = async bytes => {
+  const {files} = await JSZip.loadAsync(bytes);
+  for (const name of Object.keys(files).filter(part => /\.(xml|rels|vml)$/.test(part))) {
+    const parser = new SaxesParser({xmlns: true});
+    parser.on('error', error => {
+      throw new Error(`${name}: ${error.message}`);
+    });
+    parser.write(await files[name].async('string')).close();
+  }
 };
 
 // where the records are, if the stream is in one piece as in these files
@@ -207,6 +244,8 @@ const damage = (bytes, records, next) => {
 // `more` is for what is around the cells
 const fuzz = async (first, count, files = [], more = false) => {
   const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name)), ...(more ? MORE.map(name => fs.readFileSync(path.join(FOLDER, name))).concat(around(), around(), around(), ...charts()) : [])].map(bytes => ({bytes, records: recordsOf(bytes)}));
+  // one that does not open before it is damaged tests nothing
+  for (const {bytes} of bases) await new ExcelJS.Workbook().xlsx.load(bytes);
   const result = {workbooks: 0, errors: 0, others: 0, bad: [], slowest: 0};
   for (let seed = first; seed < first + count; seed++) {
     const next = random(seed);
@@ -226,7 +265,11 @@ const fuzz = async (first, count, files = [], more = false) => {
       step = 'look';
       workbook.worksheets.forEach(sheet => sheet.eachRow(row => row.eachCell({includeEmpty: true}, cell => [cell.value, cell.formula, cell.style, cell.note])));
       step = 'save';
-      await workbook.xlsx.writeBuffer({macros: true});
+      const saved = await workbook.xlsx.writeBuffer({macros: true});
+      step = 'check';
+      await check(saved);
+      step = 'open';
+      await new ExcelJS.Workbook().xlsx.load(saved);
       result.workbooks++;
     } catch (error) {
       // only the first step may refuse the file, in words for a person

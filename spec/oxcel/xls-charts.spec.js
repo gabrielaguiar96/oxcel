@@ -191,6 +191,8 @@ const summaryOf = ({sheet, place, xml}) => {
       const formulas = ({xml}) => all(parse(xml), 'f').map(({text}) => text);
       const down = text => text.replace(/\$(\d+)/g, (_all, row) => `$${Number(row) + 1}`);
       own_.getWorksheet('Data').insertRow(1, ['x']);
+      // the sheet has only charts, and nothing moves if no cell is pushed
+      own_.getWorksheet('Kinds').getCell('A1').value = 'title';
       own_.getWorksheet('Kinds').insertRow(1, ['x']);
       const copy = own_.addWorksheet('Copy');
       copy.model = {...own_.getWorksheet('Kinds').model, name: 'Copy', id: copy.id};
@@ -198,7 +200,8 @@ const summaryOf = ({sheet, place, xml}) => {
       const [after] = charts;
       expect(before.sheet).to.equal('Kinds');
       expect(formulas(after)).to.deep.equal(formulas(before).map(down));
-      expect(after.place).to.deep.equal([before.place[0] + 1, before.place[1]]);
+      // LibreOffice says in this file that its charts do not move with the cells
+      expect(after.place).to.deep.equal(before.place);
       const [kinds, copies] = ['Kinds', 'Copy'].map(name => charts.filter(({sheet}) => sheet === name));
       expect(copies).to.have.length(kinds.length);
       expect(formulas(copies[0])).to.deep.equal(formulas(after));

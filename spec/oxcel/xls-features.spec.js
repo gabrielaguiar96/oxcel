@@ -221,7 +221,8 @@ describe('what an .xls has around its cells', () => {
       const drawing = parts['xl/drawings/drawing1.xml'];
       expect(drawing.match(/<xdr:pic[ >]/g)).to.have.length(1);
       expect(find(drawing, 'a:srcRect')).to.equal('<a:srcRect t="25000" r="50000"/>');
-      expect(find(drawing, 'a:xfrm')).to.match(/rot="5400000"/).and.to.match(/flipH="1"/);
+      // an .xls turns it before it changes its sides, and an .xlsx after that
+      expect(find(drawing, 'a:xfrm')).to.match(/rot="16200000"/).and.to.match(/flipH="1"/);
       expect(find(drawing, 'a:ln')).to.match(/w="19050"/).and.to.match(/FF0000/).and.to.match(/prstDash val="dash"/);
       expect(drawing).to.include('descr="What it shows"').and.to.include('contrast="-50000"');
       expect(xml).to.include('<drawing r:id=');
@@ -257,11 +258,11 @@ describe('what an .xls has around its cells', () => {
       expect(sheet.getImages()).to.have.length(1);
     });
 
-    it('shapes and objects of other programs are in the warnings', async () => {
-      const rectangle = {type: 1, anchor, object: X.object(2, 1)};
+    it('controls and objects of other programs are in the warnings', async () => {
+      const button = {type: 201, anchor, object: X.object(7, 1)};
       const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
-      const {workbook, sheet} = await save([X.drawing([rectangle, embedded])], withPictures([png]));
-      expect(warningsOf(workbook)).to.deep.equal([['shapes', 1], ['embeddedObjects', 1]]);
+      const {workbook, sheet} = await save([X.drawing([button, embedded])], withPictures([png]));
+      expect(warningsOf(workbook)).to.deep.equal([['formControls', 1], ['embeddedObjects', 1]]);
       expect(sheet.getImages()).to.have.length(1);
     });
 
@@ -308,6 +309,43 @@ describe('what an .xls has around its cells', () => {
         // nothing says more about this one, and Excel 2003 stops at the first that is true
         ['expression', undefined, undefined, true],
       ]);
+    });
+
+    it('a conditional format that takes something away from a cell', async () => {
+      // bold, italic, struck and underlined: what the format says about each one, and what it leaves as it is
+      const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0]}) =>
+        cat(Buffer.alloc(64), u32(0xffffffff, options), u16(weight, position), u8(line, 0, 0, 0), u32(0xffffffff, 0, same), u32(...others), Buffer.alloc(14));
+      const LEFT_AND_TOP = 0x3fffff - 0x1400;
+      const looks = [
+        [0x04000000, font({same: 130})],
+        [0x04000000, font({same: 128, others: [1, 1, 1]})],
+        [0x04000000, font({same: 2, others: [1, 1, 1]})],
+        [0x04000000, font({weight: 700, options: 2, line: 1})],
+        // no line on the left, a thin one at the top, and nothing about the others
+        [0x10000000 + LEFT_AND_TOP, cat(u32(0x100), u32(8))],
+      ];
+      const records = looks.flatMap(([flags, look], i) => [
+        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(flags), u16(0), look, u8(0x1d, 1)),
+      ]);
+      const {workbook, parts} = await save(records);
+      const expected = [
+        '<font><b val="0"/><u val="none"/><vertAlign val="baseline"/></font>',
+        '<font><i val="0"/></font>',
+        '<font><strike val="0"/></font>',
+        '<font><b/><i/><u/><vertAlign val="baseline"/><strike val="0"/></font>',
+        '<border><left/><top style="thin"><color rgb="FF000000"/></top></border>',
+      ];
+      const dxfsOf = files => files['xl/styles.xml'].match(/<dxf>[^]*?<\/dxf>/g).map(text => text.slice(5, -6));
+      expect(dxfsOf(parts)).to.deep.equal(expected);
+      expect(workbook.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style.font)[1]).to.deep.equal({italic: false});
+      // and again, from the .xlsx, with another format for one of them
+      const again = await load(await workbook.xlsx.writeBuffer());
+      again.worksheets[0].conditionalFormattings[2].rules[0].style.font = {bold: true};
+      const files = await partsOf(await again.xlsx.writeBuffer());
+      const ids = files['xl/worksheets/sheet1.xml'].match(/dxfId="\d+"/g).map(text => Number(/\d+/.exec(text)[0]));
+      expected[2] = '<font><b/></font>';
+      expect(ids.map(id => dxfsOf(files)[id])).to.deep.equal(expected);
     });
 
     it('the rules that LibreOffice cannot write are one warning, with how many they are', async () => {
@@ -633,6 +671,32 @@ describe('what an .xls has around its cells', () => {
       const breaksOf = parts => find(parts['xl/worksheets/sheet3.xml'], 'rowBreaks').match(/<brk id="\d+"/g);
       expect(breaksOf(files.originalParts)).to.have.length(2);
       expect(breaksOf(files.parts)).to.deep.equal(breaksOf(files.originalParts));
+    });
+
+    it('the new file has the criteria of the filters, the breaks of columns and the password', () => {
+      [1, 2].forEach(i => {
+        const [old, now] = [files.originalParts, files.parts].map(parts => parts[`xl/worksheets/sheet${i}.xml`]);
+        expect(find(now, 'sheetPr')).to.include('filterMode="1"');
+        // LibreOffice wrote only the first value of the list with `a` and `b`
+        const valuesOf = xml => find(xml, 'autoFilter').match(/(ref|colId|val|and|blank)="[^"]*"/g);
+        expect(valuesOf(now)).to.deep.equal(valuesOf(old).filter(value => value !== 'val="b"'));
+      });
+      const [old, now] = [files.originalParts, files.parts].map(parts => parts['xl/worksheets/sheet3.xml']);
+      expect(find(old, 'sheetProtection')).to.include('password="DAA7"');
+      expect(find(now, 'sheetProtection')).to.include('password="DAA7"');
+      const breaksOf = xml => find(xml, 'colBreaks').match(/<brk id="\d+"/g);
+      expect(breaksOf(old)).to.have.length(2);
+      expect(breaksOf(now)).to.deep.equal(breaksOf(old));
+    });
+
+    it('the new file has the properties that the user made', () => {
+      const valueOf = (parts, name) => (new RegExp(`name="${name}"><vt:\\w+>([^<]*)<`).exec(parts['docProps/custom.xml']) || [])[1];
+      ['Checked', 'Num'].forEach(name => {
+        expect(valueOf(files.originalParts, name)).to.be.a('string');
+        expect(valueOf(files.parts, name)).to.equal(valueOf(files.originalParts, name));
+      });
+      expect(files.parts['_rels/.rels']).to.include('docProps/custom.xml');
+      expect(files.parts['[Content_Types].xml']).to.include('/docProps/custom.xml');
     });
 
     it('title, author and the properties of the user', () => {
