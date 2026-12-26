@@ -2326,6 +2326,11 @@ The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read t
 The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
  Please refer to the fast-csv README.md for details.
 
+With `parserOptions: {headers: true}` (or a list of names, or a function), the names are the first row of the
+ worksheet and the keys of its columns.
+
+A field with nothing but spaces stays a text.
+
 Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
  If a dateFormats array is not supplied, the following dateFormats are used:
 
@@ -2343,7 +2348,7 @@ Options supported when writing to a CSV file.
 | ---------------- | ----------- | ----------- | ----------- |
 | dateFormat       |     N       |  String     | Specify the date encoding format of dayjs. |
 | dateUTC          |     N       |  Boolean    | Specify whether ExcelJS uses `dayjs.utc ()` to convert time zone for parsing dates. |
-| encoding         |     N       |  String     | Specify file encoding format. (Only applies to `.writeFile`.) |
+| encoding         |     N       |  String     | `utf8` (the default), `utf16le` or `latin1`. Any other is written as `utf8`. For Excel, `formatterOptions: {writeBOM: true}` helps with `utf8` and `utf16le`. |
 | includeEmptyRows |     N       |  Boolean    | Specifies whether empty rows can be written. |
 | map              |     N       |  Function   | Custom Array.prototype.map() callback function for processing row values. |
 | sheetName        |     N       |  String     | Specify worksheet name. |
@@ -2470,6 +2475,9 @@ However there are some differences...
 
 As seen above, the WorkbookWriter will typically require the output stream or file to be specified in the constructor.
 
+The properties, the page setup and the views of a worksheet are written with its first committed row.
+ What you change in them after that is not in the file.
+
 **Committing Data**
 
 When a worksheet row is ready, it should be committed so that the row object and contents can be freed.
@@ -2482,6 +2490,17 @@ worksheet.addRow({
    etc: someOtherDetail
 }).commit();
 ```
+
+If the rows come faster than the destination can take them (a slow download, for example), they wait in memory.
+ `commit()` of a row returns `false` when there are many of them, and `workbook.waitForDrain()` waits until there is room again:
+
+```javascript
+for await (const data of source) {
+  if (!worksheet.addRow(data).commit()) await workbook.waitForDrain();
+}
+```
+
+Commit each worksheet before you fill the next one. The rows of a worksheet can only leave after the end of the worksheet before it.
 
 The reason the WorksheetWriter does not commit rows as they are added is to allow cells to be merged across rows:
 
@@ -2509,6 +2528,9 @@ await workbook.commit();
 // ... the stream has been written
 ```
 
+If the destination fails, or closes before the end (somebody stops the download), `workbook.commit()` and
+ `workbook.waitForDrain()` reject with the error.
+
 ##### Streaming XLSX Reader(#contents)<!-- Link generated with jump2header -->
 
 The streaming XLSX workbook reader is available in the ExcelJS.stream.xlsx namespace.
@@ -2519,10 +2541,10 @@ The constructor takes a required input argument and an optional options argument
 | --------------------- | ----------- |
 | input (required)      | Specifies the name of the file or the readable stream from which to read the XLSX workbook. |
 | options (optional)    | Specifies how to handle the event types occuring during the read parsing. |
-| options.entries       | Specifies whether to emit entries (`'emit'`) or not (`'ignore'`). Default is `'emit'`. |
+| options.entries       | Specifies whether to emit entries (`'emit'`) or not (`'ignore'`). Default is `'ignore'`. |
 | options.sharedStrings | Specifies whether to cache shared strings (`'cache'`), which inserts them into the respective cell values, or whether to emit them (`'emit'`) or ignore them (`'ignore'`), in both of which case the cell value will be a reference to the shared string's index. Default is `'cache'`. |
-| options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'cache'`. |
-| options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'cache'`. |
+| options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'ignore'`. |
+| options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'ignore'`. Dates need `'cache'`: without the styles they are numbers. |
 | options.worksheets    | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`. |
 
 ```js

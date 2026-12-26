@@ -598,9 +598,10 @@ export interface Row extends Style {
 	splice(start: number, count: number, ...insert: any[]): void;
 
 	/**
-	 * Commit a completed row to stream
+	 * Commit a completed row to stream. With the streaming writer, it gives false if the
+	 * destination is slower than the rows: see WorkbookWriter.waitForDrain
 	 */
-	commit(): void;
+	commit(): boolean | undefined;
 	destroy(): void;
 	addPageBreak(lft?: number, rght?: number): void;
 }
@@ -3234,7 +3235,8 @@ export namespace stream {
 			filename: string;
 
 			/**
-			 * 	Specifies whether to use shared strings in the workbook. Default is false
+			 * 	Specifies whether to use shared strings in the workbook. Default is false for the
+			 * 	streaming writer, and true for workbook.xlsx
 			 */
 			useSharedStrings: boolean;
 
@@ -3286,6 +3288,11 @@ export namespace stream {
 			constructor(options: Partial<WorkbookStreamWriterOptions>);
 			// commit all worksheets, then add suplimentary files
 			commit(): Promise<void>;
+			/**
+			 * Waits until the destination took enough of the rows that are in memory, or fails if the
+			 * destination did. To call when `commit()` of a row gives false
+			 */
+			waitForDrain(): Promise<void>;
 			addStyles(): Promise<void>;
 			addThemes(): Promise<void>;
 			addOfficeRels(): Promise<void>;
