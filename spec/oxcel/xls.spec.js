@@ -445,6 +445,29 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(sheet.getCell('A2').formula).to.equal('A1+B$2');
       expect(sheet.getCell('A1').font).to.include({name: 'Arial', size: 10});
     });
+
+    it('reads the lists in a formula of Excel 5.0, that has the size of one in another way', async () => {
+      const font = record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), Buffer.from('Arial'));
+      const tokens = cat(u8(0x60), Buffer.alloc(7));
+      const one = n => cat(u8(1), f64(n));
+      const text = cat(u8(2, 3), Buffer.from('two'));
+      const records = [
+        X.formula(0, 0, tokens, {extra: cat(u8(2), u16(2), one(1), text, one(3), one(4))}),
+        // 256 columns
+        X.formula(1, 0, tokens, {extra: cat(u8(0), u16(1), ...Array(256).fill(one(7)))}),
+        X.formula(2, 0, tokens, {extra: cat(u8(1), u16(0)), result: 5}),
+      ];
+      const workbook = await load(
+        X.container({
+          Book: X.stream({version: 0x500, globals: [font, record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0))], sheets: [{name: 'Old', records}]}),
+        })
+      );
+      expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['formulas', 1]]);
+      const sheet = workbook.getWorksheet('Old');
+      expect(sheet.getCell('A1').formula).to.equal('{1,"two";3,4}');
+      expect(sheet.getCell('A2').formula).to.equal(`{${Array(256).fill(7).join()}}`);
+      expect(sheet.getCell('A3').value).to.equal(5);
+    });
   });
 
   describe('formulas', () => {

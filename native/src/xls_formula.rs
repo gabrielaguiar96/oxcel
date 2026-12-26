@@ -799,8 +799,16 @@ impl Decoder<'_> {
 
     /// an array constant: {1,2;3,4}
     fn array(&mut self, extra: &mut Tokens) -> Result<()> {
-        let cols = usize::from(extra.u8()?) + 1;
-        let rows = usize::from(extra.u16()?) + 1;
+        let (cols, rows) = (usize::from(extra.u8()?), usize::from(extra.u16()?));
+        let (cols, rows) = if self.context.is_biff8 {
+            (cols + 1, rows + 1)
+        } else {
+            // Excel 5.0 has how many there are, and 256 do not fit
+            (if cols == 0 { 256 } else { cols }, rows)
+        };
+        if rows == 0 {
+            return Err(Why::Unknown);
+        }
         self.out.push('{');
         for i in 0..rows * cols {
             if i > 0 {

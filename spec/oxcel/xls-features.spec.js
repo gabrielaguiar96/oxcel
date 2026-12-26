@@ -446,6 +446,31 @@ describe('what an .xls has around its cells', () => {
       expect(workbook.model.preserved.styles.dxfs[0].xml).to.match(/^<dxf><fill>.*<\/dxf>$/);
     });
 
+    it('the filter of Excel 5.0, that has another name for its range', async () => {
+      const letters = string => Buffer.from(string, 'latin1');
+      const font = record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), letters('Arial'));
+      const area = cat(u8(0x3b), u16(0xffff), Buffer.alloc(8), u16(0, 0, 0, 9), u8(0, 5));
+      const start = [
+        font,
+        record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0)),
+        record(0x18, u16(1), u8(0, 15), u16(area.length, 1, 1), u8(0, 0, 0, 0), letters('_FilterDatabase'), area),
+      ];
+      const nameOf = async records => {
+        const workbook = await load(
+          X.container({Book: X.stream({version: 0x500, globals: start, sheets: [{name: 'Old', records: [record(0x9d, u16(6)), ...records]}]})})
+        );
+        expect(workbook.warnings).to.deep.equal([]);
+        expect(workbook.worksheets[0].autoFilter).to.equal('A1:F10');
+        const parts = await partsOf(await workbook.xlsx.writeBuffer());
+        expect(parts['xl/workbook.xml']).to.include('name="_xlnm._FilterDatabase"').and.to.not.include('name="_FilterDatabase"');
+        return find(parts['xl/worksheets/sheet1.xml'], 'autoFilter');
+      };
+      expect(await nameOf([])).to.equal('<autoFilter ref="A1:F10"/>');
+      expect(await nameOf([record(0x9e, u16(1, 0), ...text('a*'), ...none, letters('a*'))])).to.equal(
+        '<autoFilter ref="A1:F10"><filterColumn colId="1"><customFilters><customFilter val="a*"/></customFilters></filterColumn></autoFilter>'
+      );
+    });
+
     it('scenarios, breaks of columns, passwords, and what Excel 2002 and later protect or ignore', async () => {
       const feature = (kind, size, ...data) =>
         record(0x868, u16(0x868, 0), Buffer.alloc(8), u16(kind), u8(0), u32(0), u16(1), u32(size), u16(0), u16(1, 3, 0, 1), ...data);
