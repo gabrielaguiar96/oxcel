@@ -149,4 +149,70 @@ describe('tables', () => {
     expect(other.worksheets[0].getTable('Sales').getColumn(0).name).to.equal('one\ntwo');
     expect(await xmlOf(workbook, SHEET)).to.contain('tableParts');
   });
+
+  describe('have names that Excel takes', () => {
+    const namesOf = async (workbook, count) => {
+      const buffer = await workbook.xlsx.writeBuffer();
+      const names = [];
+      for (let i = 1; i <= count; i++) {
+        const xml = await xmlOf(buffer, `xl/tables/table${i}.xml`);
+        names.push([attribute(xml, 'name'), attribute(xml, 'displayName')]);
+      }
+      return names;
+    };
+    const totals = {totalsRow: true, columns: [{name: 'a'}, {name: 'b', totalsRowFunction: 'sum'}]};
+
+    it('without spaces and signs, and not like a cell', async () => {
+      const names = {'My-Table': 'My_Table', 'a b\nc': 'a_b_c', '1': '_1', Q1: '_Q1', xfd100: '_xfd100', R1C1: '_R1C1', c: '_c', '.x': '_.x', 'Preço_1.b': 'Preço_1.b', T: 'T', Table1: 'Table1'};
+      for (const name of Object.keys(names)) {
+        const {workbook, sheet} = book({name, ...totals});
+        expect(await namesOf(workbook, 1)).to.deep.equal([[names[name], names[name]]]);
+        expect(sheet.getCell('C5').value.formula).to.equal(`SUBTOTAL(109,${names[name]}[b])`);
+        expect(sheet.getTable(name).name).to.equal(name);
+      }
+    });
+
+    it('with a displayName of the user', async () => {
+      const {workbook, sheet, table} = book({displayName: 'My Test Table', ...totals});
+      expect(await namesOf(workbook, 1)).to.deep.equal([['Sales', 'My_Test_Table']]);
+      expect(sheet.getCell('C5').value.formula).to.equal('SUBTOTAL(109,My_Test_Table[b])');
+      table.displayName = 'Other';
+      expect(table.displayName).to.equal('Other');
+      expect(await namesOf(workbook, 1)).to.deep.equal([['Sales', 'Other']]);
+      expect(sheet.getCell('C5').value.formula).to.equal('SUBTOTAL(109,Other[b])');
+    });
+
+    it('only once in a file', async () => {
+      const {workbook, sheet} = book(totals);
+      const other = workbook.addWorksheet('Other');
+      other.addTable({name: 'SALES', ref: 'A1', ...totals, rows: [[1, 2]]});
+      expect(other.getCell('B3').value.formula).to.equal('SUBTOTAL(109,SALES2[b])');
+      expect(other.getTable('SALES').name).to.equal('SALES');
+      workbook.addWorksheet('Copy').model = {...sheet.model, name: 'Copy'};
+      expect(await namesOf(workbook, 3)).to.deep.equal([['Sales', 'Sales'], ['SALES2', 'SALES2'], ['Sales3', 'Sales3']]);
+    });
+
+    it('also after a new name', async () => {
+      const {workbook, sheet, table} = book({name: 'a b', ...totals});
+      table.name = 'New';
+      expect(table.displayName).to.equal('New');
+      expect(await namesOf(workbook, 1)).to.deep.equal([['New', 'New']]);
+      expect(sheet.getCell('C5').value.formula).to.equal('SUBTOTAL(109,New[b])');
+    });
+
+    it('for the columns too', async () => {
+      const foo = {name: 'foo'};
+      const {workbook, sheet} = book({columns: [foo, foo, {name: 'Foo'}, {name: 'foo2'}], rows: [[1, 2, 3, 4]]});
+      expect((await tableOf(workbook)).match(/<tableColumn [^>]*name="[^"]*"/g).map(xml => attribute(xml, 'name'))).to.deep.equal(['foo', 'foo3', 'Foo4', 'foo2']);
+      expect(sheet.getRow(2).values.slice(2)).to.deep.equal(['foo', 'foo3', 'Foo4', 'foo2']);
+      expect(foo.name).to.equal('foo');
+    });
+  });
+
+  it('have a theme that can change', async () => {
+    const {workbook, table} = book();
+    expect(table.theme).to.equal('TableStyleMedium2');
+    table.theme = 'TableStyleDark3';
+    expect(await tableOf(workbook)).to.contain('<tableStyleInfo name="TableStyleDark3"');
+  });
 });
