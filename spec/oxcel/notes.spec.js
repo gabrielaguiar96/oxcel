@@ -325,3 +325,33 @@ it('a note whose parts are null gets the usual ones', async () => {
   expect(await vmlOf({texts, protection: null, margins: null, editAs: null})).to.deep.equal(usual);
   expect(await vmlOf({texts, protection: {locked: null}, margins: {inset: null}})).to.deep.equal(usual);
 });
+
+describe('the margins of a note', () => {
+  // `inset` as in the file => what is read, and what is written
+  const read = async inset => {
+    const attribute = inset === undefined ? '' : ` inset="${inset}"`;
+    const wb = await load(await patchFile(await file(), {[VML]: xml => xml.replace(/ inset="[^"]*"/, attribute)}));
+    return [wb.worksheets[0].getCell('A1').note.margins.inset, (await write(wb)).text(VML).match(/ inset="([^"]*)"/)[1]];
+  };
+
+  it('can be missing in a file', async () => {
+    const usual = '1.3mm,1.3mm,2.5mm,2.5mm';
+    expect(await read()).to.deep.equal([undefined, usual]);
+    expect(await read('')).to.deep.equal([undefined, usual]);
+    expect(await read('x,y')).to.deep.equal([undefined, usual]);
+    // what the format says for the ones that are not there
+    expect(await read('1mm')).to.deep.equal([[0.1, 0.127, 0.254, 0.127], '1mm,1.27mm,2.54mm,1.27mm']);
+    expect(await read(',,3mm,')).to.deep.equal([[0.254, 0.127, 0.3, 0.127], '2.54mm,1.27mm,3mm,1.27mm']);
+  });
+
+  it('can have any unit', async () => {
+    expect(await read('.1in,7.2pt,1cm,0')).to.deep.equal([[0.254, 0.254, 1, 0], '2.54mm,2.54mm,10mm,0mm']);
+    expect(await read('1.3mm,0.7mm,2.5mm,2.5mm')).to.deep.equal([[0.13, 0.07, 0.25, 0.25], '1.3mm,0.7mm,2.5mm,2.5mm']);
+  });
+
+  it('are numbers in the file, whatever the user gives', async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('S').getCell('A1').note = {texts: [{text: 'a'}, {text: 'b'}], margins: {inset: [NaN, undefined, 'x', 0.3]}};
+    expect((await write(wb)).text(VML)).to.include(' inset="1.3mm,1.3mm,2.5mm,3mm"');
+  });
+});
