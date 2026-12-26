@@ -1,0 +1,45 @@
+// The faults of the original ExcelJS that oxcel corrects, put right in the original too. So the tests
+// that compare both see all the other differences. Each one has its own test somewhere else.
+const {ValueType} = require('exceljs-original/lib/doc/enums');
+
+const isNoNumber = value =>
+  (typeof value === 'number' && !Number.isFinite(value)) || (value instanceof Date && Number.isNaN(+value));
+
+// Changes a method: `change(old)` gives the new one
+const replace = (object, name, change) => {
+  object[name] = change(object[name]);
+};
+
+// `load` gives a module of the original by its path in lib
+const correct = load => {
+  // NaN, infinity and dates that are none
+  const {prototype: cell} = load('xlsx/xform/sheet/cell-xform');
+  replace(cell, 'render', render => function(xmlStream, model) {
+    if (isNoNumber(model.value)) model = {...model, type: ValueType.Error, value: {error: '#NUM!'}};
+    if (isNoNumber(model.result)) model = {...model, result: undefined};
+    return render.call(this, xmlStream, model);
+  });
+  // the result of a formula with a date format is a date only if it is a number
+  replace(cell, 'reconcile', reconcile => function(model, options) {
+    const {type, result} = model;
+    reconcile.call(this, model, options);
+    if (type === ValueType.Formula && result !== undefined && typeof result !== 'number') {
+      model[model.type === ValueType.Hyperlink ? 'text' : 'result'] = result;
+    }
+  });
+
+  // _x0041_ in a text
+  replace(load('xlsx/xform/strings/text-xform').prototype, 'render', render => function(xmlStream, model) {
+    return render.call(this, xmlStream, `${model}`.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
+  });
+
+  // <b val="0"/>
+  replace(load('xlsx/xform/simple/boolean-xform').prototype, 'parseOpen', parseOpen => function(node) {
+    parseOpen.call(this, node);
+    if (['0', 'false'].includes(node.attributes[this.attr])) this.model = false;
+  });
+};
+
+correct(name => require(`exceljs-original/lib/${name}`)); // eslint-disable-line import/no-dynamic-require
+
+module.exports = correct;

@@ -130,6 +130,7 @@ All are environment variables, and all are optional.
 - `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.
 - When it reads a stream (`WorkbookReader`), ExcelJS breaks some characters like `é` in a large file, can lose the shared strings, and waits for ever if the input closes too early. oxcel gives the right text and an error.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
+- A number that Excel does not have (`NaN`, `Infinity`) or an invalid date is the error `#NUM!` in the file, and as the result of a formula it is left out. The file of ExcelJS is damaged for Excel.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.

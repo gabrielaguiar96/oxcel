@@ -1,7 +1,9 @@
 // Tools to compare with the original ExcelJS.
 const fs = require('fs');
+const Module = require('module');
 const path = require('path');
 const JSZip = require('jszip');
+const correctAll = require('./corrected');
 
 const DATA = path.join(__dirname, '../integration/data');
 
@@ -76,6 +78,21 @@ exports.originalReader = () => {
     require(file); // eslint-disable-line import/no-dynamic-require
     require.cache[file].exports = change(require.cache[file].exports);
   };
+  // Faults of ExcelJS with their own tests, put right here
+  const correct = (name, changes) => {
+    const file = path.join(root, 'lib/stream/xlsx', name);
+    const module = new Module(file);
+    module.filename = file;
+    module.paths = Module._nodeModulePaths(path.dirname(file));
+    let text = fs.readFileSync(file, 'utf8');
+    changes.forEach(([from, to]) => {
+      if (!text.includes(from)) throw new Error(`${name} has no ${from}`);
+      text = text.replace(from, to);
+    });
+    require.cache[file] = module;
+    module._compile(text, file);
+    module.loaded = true;
+  };
   const all = async stream => {
     const chunks = [];
     for await (const chunk of stream) chunks.push(chunk);
@@ -114,6 +131,15 @@ exports.originalReader = () => {
       else await wait();
     }
   });
+  // eslint-disable-next-line import/no-dynamic-require
+  correctAll(name => require(path.join(root, 'lib', name)));
+  correct('workbook-reader.js', [
+    // _x000D_ in a text
+    [
+      "          switch (node.name) {\n            case 'r':",
+      "          switch (node.name) {\n            case 't':\n              text = text && text.replace(/_x([0-9A-F]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)));\n              break;\n            case 'r':",
+    ],
+  ]);
   // eslint-disable-next-line import/no-dynamic-require, node/no-extraneous-require
   const tmp = require(require.resolve('tmp', {paths: [root]}));
   const {file} = tmp;
