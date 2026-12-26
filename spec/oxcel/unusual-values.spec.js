@@ -266,7 +266,10 @@ describe('an unusual value of an attribute', function() {
       sheet.getRow(31).height = 20.25;
     };
     change(wb);
+    wb.addWorksheet('New').getCell('A1').value = 1;
     const bytes = await wb.xlsx.writeBuffer();
+    // the same workbook once more
+    expect(lost(before, await write(wb))).to.deep.equal([]);
     expect(lost(before, await x.check(bytes))).to.deep.equal([]);
     const again = await load(bytes);
     change(again);
