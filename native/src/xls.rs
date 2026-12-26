@@ -16,6 +16,7 @@ use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
+use crate::xls_macros;
 use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
@@ -45,6 +46,9 @@ pub struct Workbook {
     pub media: Vec<Medium>,
     /// a package, as in MS-XLS 2.4.326, or nothing
     pub theme: Vec<u8>,
+    /// what an .xlsm has as `vbaProject.bin`, or nothing
+    pub macros: Vec<u8>,
+    pub signature: Vec<u8>,
 }
 
 pub struct Sheet {
@@ -156,6 +160,8 @@ struct Name<'a> {
     is_built_in: bool,
     /// a macro has this name
     is_macro: bool,
+    /// one of VBA, that needs no name: all of it is in the project
+    is_vba: bool,
     comment: String,
     /// from 1. Zero is the whole workbook
     sheet: u16,
@@ -235,9 +241,16 @@ pub fn read(input: &[u8], limits: Limits) -> Result<Workbook> {
 
 fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget: &mut Budget) -> Result<Workbook> {
     let mut globals = globals(stream, container.is_none(), budget)?;
+    let mut macros = None;
+    let mut signature = None;
     if let Some(container) = container {
         let is_macros = |name: &str| container.find(name).is_some_and(|entry| entry.is_folder());
-        if is_macros("_VBA_PROJECT_CUR") || is_macros("_VBA_PROJECT") || is_macros("VBA") {
+        macros = xls_macros::project(container, budget)?;
+        if macros.is_some() {
+            // those of Excel 95 may be there too, once more
+            signature = xls_props::signature(container);
+            budget.spend(signature.as_ref().map_or(0, Vec::len))?;
+        } else if is_macros("_VBA_PROJECT_CUR") || is_macros("_VBA_PROJECT") || is_macros("VBA") {
             globals.not_read.add("macros", 1);
         }
     }
@@ -285,6 +298,8 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
         sheets,
         media: drawing::media(&globals.drawings, budget)?,
         theme: globals.theme,
+        macros: macros.unwrap_or_default(),
+        signature: signature.unwrap_or_default(),
     })
 }
 
@@ -647,6 +662,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
         is_hidden: flags & 1 != 0,
         is_built_in,
         is_macro: flags & 14 != 0,
+        is_vba: flags & 4 != 0,
         comment: String::new(),
         sheet,
         tokens,
@@ -668,6 +684,7 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         quote(&name.text, meta);
         let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
         match text {
+            _ if name.is_vba => meta.push('0'),
             _ if name.is_macro => meta.push_str("null"),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
