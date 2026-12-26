@@ -41,18 +41,24 @@ It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and mu
 <!-- table -->
 | | | ExcelJS → oxcel | Faster | First call in the process | Faster | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| Write plain values | Node 24 | 3.48 s → 0.19 s | **18×** | 4.09 s → 0.29 s | **14×** | 1346 → 238 MB |
-| Write a formatted export | Node 24 | 3.47 s → 0.24 s | **15×** | 3.79 s → 0.39 s | **9.8×** | 1367 → 312 MB |
-| Read every cell | Node 24 | 2.32 s → 0.23 s | **10×** | 2.56 s → 0.31 s | **8.2×** | 580 → 306 MB |
-| Write plain values | Bun 1.5 | 2.51 s → 0.13 s | **20×** | 2.92 s → 0.32 s | **9.2×** | 1036 → 169 MB |
-| Write a formatted export | Bun 1.5 | 2.92 s → 0.21 s | **14×** | 3.46 s → 0.41 s | **8.4×** | 1115 → 196 MB |
-| Read every cell | Bun 1.5 | 1.64 s → 0.11 s | **15×** | 2.25 s → 0.22 s | **10×** | 682 → 220 MB |
+| Write plain values | Node 24 | 3.04 s → 0.19 s | **16×** | 3.63 s → 0.27 s | **14×** | 787 → 167 MB |
+| Write a formatted export | Node 24 | 4.50 s → 0.39 s | **12×** | 5.98 s → 0.77 s | **7.8×** | 792 → 197 MB |
+| Read every cell | Node 24 | 2.07 s → 0.25 s | **8.4×** | 2.62 s → 0.29 s | **9.1×** | 405 → 151 MB |
+| Write plain values | Bun 1.5 | 1.97 s → 0.09 s | **23×** | 1.98 s → 0.21 s | **9.4×** | 533 → 143 MB |
+| Write a formatted export | Bun 1.5 | 2.21 s → 0.16 s | **14×** | 2.56 s → 0.33 s | **7.9×** | 557 → 154 MB |
+| Read every cell | Bun 1.5 | 1.78 s → 0.12 s | **15×** | 1.95 s → 0.24 s | **8.0×** | 382 → 126 MB |
 <!-- /table -->
 
 - *Write plain values* is `addRow` and `writeBuffer`, with the values ready. *Write a formatted export* starts from text: it also converts dates and money, and sets formats, widths, a header and a filter. *Read every cell* is `load` and a look at each cell.
 - The times are the median of separate processes, after a first call. The first call has its own column, because the runtime has yet to compile the code.
 - There is no database and no network in these numbers. If your export takes 5 s and 3 s of them are the query, oxcel can only help with the other 2.
-- Run it yourself: `npm install --prefix bench && node bench/run.js`. The work that is measured is in [bench/cases.js](bench/cases.js).
+- The peak memory is that of a whole process that does the work once.
+- To run it yourself you need Rust, because it builds the engine. The work that is measured is in [bench/cases.js](bench/cases.js).
+
+```sh
+npm install && npm run build:native && npm install --prefix bench
+node bench/run.js
+```
 
 ## Is it the same as ExcelJS?
 

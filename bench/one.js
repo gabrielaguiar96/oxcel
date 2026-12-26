@@ -14,12 +14,14 @@ const median = list => list.sort((a, b) => a - b)[list.length >> 1];
   const input = await prepare();
   const times = [];
   let output;
+  let peak;
   for (let i = 0; i <= laps; i++) {
     const start = process.hrtime.bigint();
     output = await run(ExcelJS, input);
     times.push(Number(process.hrtime.bigint() - start) / 1e6);
+    // of one call: with more of them, it depends on when the garbage collector runs
+    if (!i) peak = process.resourceUsage().maxRSS / 1024;
   }
-  const peak = process.resourceUsage().maxRSS / 1024;
   const [first, ...others] = times;
   console.log(JSON.stringify({first, warm: median(others), peak, bytes: output && output.byteLength}));
   return undefined;

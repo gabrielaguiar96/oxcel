@@ -10,23 +10,23 @@
       "version": "v24.24.0",
       "case": "generate",
       "exceljs": {
-        "first": 4088,
-        "warm": 3479,
-        "peak": 1346,
+        "first": 3632,
+        "warm": 3041,
+        "peak": 787,
         "bytes": 1975089,
         "range": [
-          2963,
-          4434
+          2681,
+          4114
         ]
       },
       "oxcel": {
-        "first": 286,
-        "warm": 192,
-        "peak": 238,
-        "bytes": 2083483,
+        "first": 267,
+        "warm": 188,
+        "peak": 167,
+        "bytes": 2083482,
         "range": [
-          140,
-          239
+          154,
+          429
         ]
       }
     },
@@ -35,23 +35,23 @@
       "version": "v24.24.0",
       "case": "export",
       "exceljs": {
-        "first": 3788,
-        "warm": 3471,
-        "peak": 1367,
+        "first": 5978,
+        "warm": 4499,
+        "peak": 792,
         "bytes": 1961441,
         "range": [
-          2468,
-          4686
+          4026,
+          5244
         ]
       },
       "oxcel": {
-        "first": 387,
-        "warm": 239,
-        "peak": 312,
+        "first": 768,
+        "warm": 385,
+        "peak": 197,
         "bytes": 2046205,
         "range": [
-          149,
-          336
+          280,
+          445
         ]
       }
     },
@@ -60,23 +60,23 @@
       "version": "v24.24.0",
       "case": "read",
       "exceljs": {
-        "first": 2565,
-        "warm": 2319,
-        "peak": 580,
+        "first": 2623,
+        "warm": 2073,
+        "peak": 405,
         "bytes": 0,
         "range": [
-          1185,
-          2472
+          1995,
+          2688
         ]
       },
       "oxcel": {
-        "first": 311,
-        "warm": 230,
-        "peak": 306,
+        "first": 288,
+        "warm": 248,
+        "peak": 151,
         "bytes": 0,
         "range": [
-          152,
-          268
+          178,
+          358
         ]
       }
     },
@@ -85,23 +85,23 @@
       "version": "1.5.0",
       "case": "generate",
       "exceljs": {
-        "first": 2920,
-        "warm": 2513,
-        "peak": 1036,
+        "first": 1984,
+        "warm": 1967,
+        "peak": 533,
         "bytes": 1975089,
         "range": [
-          1591,
-          2988
+          1716,
+          2392
         ]
       },
       "oxcel": {
-        "first": 319,
-        "warm": 127,
-        "peak": 169,
+        "first": 212,
+        "warm": 87,
+        "peak": 143,
         "bytes": 2083483,
         "range": [
           82,
-          154
+          97
         ]
       }
     },
@@ -110,23 +110,23 @@
       "version": "1.5.0",
       "case": "export",
       "exceljs": {
-        "first": 3459,
-        "warm": 2921,
-        "peak": 1115,
-        "bytes": 1961442,
+        "first": 2558,
+        "warm": 2205,
+        "peak": 557,
+        "bytes": 1961441,
         "range": [
-          2167,
-          3563
+          1896,
+          2586
         ]
       },
       "oxcel": {
-        "first": 410,
-        "warm": 208,
-        "peak": 196,
+        "first": 325,
+        "warm": 160,
+        "peak": 154,
         "bytes": 2046205,
         "range": [
-          179,
-          244
+          137,
+          162
         ]
       }
     },
@@ -135,23 +135,23 @@
       "version": "1.5.0",
       "case": "read",
       "exceljs": {
-        "first": 2247,
-        "warm": 1644,
-        "peak": 682,
+        "first": 1952,
+        "warm": 1779,
+        "peak": 382,
         "bytes": 0,
         "range": [
-          1442,
-          1833
+          1721,
+          2719
         ]
       },
       "oxcel": {
-        "first": 220,
-        "warm": 109,
-        "peak": 220,
+        "first": 245,
+        "warm": 122,
+        "peak": 126,
         "bytes": 0,
         "range": [
-          100,
-          130
+          106,
+          171
         ]
       }
     }

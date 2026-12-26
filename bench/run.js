@@ -1,6 +1,7 @@
 /* eslint-disable node/no-unsupported-features/es-builtins */
 // Compares oxcel with the exceljs of npm:
-//   npm install --prefix bench && node bench/run.js [rounds] [laps] [runtimes] > results.json
+//   npm install && npm run build:native && npm install --prefix bench
+//   node bench/run.js [rounds] [laps] [runtimes] > results.json
 // Each round starts a new process for each measure, one at a time, and changes who goes first.
 // On Linux, BENCH_PREFIX="taskset -c 3" keeps it on one core.
 const {execFileSync} = require('child_process');
@@ -8,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const cases = Object.keys(require('./cases'));
 
-const [rounds = 7, laps = 4, runtimes = 'node,bun'] = process.argv.slice(2);
+const [rounds = 7, laps = 4, runtimes = 'node'] = process.argv.slice(2);
 const prefix = (process.env.BENCH_PREFIX || '').split(' ').filter(Boolean);
 const median = list => list.sort((a, b) => a - b)[list.length >> 1];
 
