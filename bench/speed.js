@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const cases = Object.keys(require('./cases'));
 const many = Object.keys(require('./many'));
+const edits = Object.keys(require('./edits'));
 
 const root = path.join(__dirname, '..');
 const prefix = (process.env.BENCH_PREFIX || '').split(' ').filter(Boolean);
@@ -93,7 +94,7 @@ const main = () => {
   const [quick, sure] = RULES[process.argv.includes('--release') ? 'release' : 'pull'];
   const {SPEED_CASES} = process.env;
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
-  const names = SPEED_CASES ? SPEED_CASES.split(',') : [...cases, ...many, 'small'];
+  const names = SPEED_CASES ? SPEED_CASES.split(',') : [...cases, ...many, ...edits, 'small'];
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, name, laps) => {
     const args = [...prefix, runtime, path.join(__dirname, 'speed-one.js'), sides[side], name, file(name), laps].map(String);

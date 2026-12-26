@@ -18,10 +18,12 @@ const main = async () => {
   const ExcelJS = await measure('load', () => require(folder));
   const cases = require('./cases');
   const many = require('./many');
+  const edits = require('./edits');
   const make = () => {
     const book = new ExcelJS.Workbook();
     const sheet = book.addWorksheet('Data');
     if (many[name]) many[name](book, sheet);
+    else if (edits[name]) edits[name].make(book, sheet);
     else sheet.addRow([1, 'text', new Date(0)]);
     return book;
   };
@@ -38,9 +40,10 @@ const main = async () => {
   } else {
     const bytes = fs.readFileSync(file);
     for (let i = 0; i < laps; i++) {
-      await measure('write', () => make().xlsx.writeBuffer());
+      if (!edits[name]) await measure('write', () => make().xlsx.writeBuffer());
       const book = new ExcelJS.Workbook();
       await measure('read', () => book.xlsx.load(bytes));
+      if (edits[name]) await measure('edit', () => edits[name].edit(book, book.getWorksheet('Data')));
       await measure('save', () => book.xlsx.writeBuffer());
     }
   }

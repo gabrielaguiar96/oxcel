@@ -67,6 +67,9 @@ module.exports = {
     }),
   richTexts: (book, sheet) =>
     times(4000, i => sheet.addRow([{richText: [{text: `text ${i}`}, {font: {bold: true}, text: 'bold'}]}])),
+  // Excel has codes like this one in a text for what XML can not have
+  codedTexts: (book, sheet) =>
+    times(12000, i => sheet.addRow(['a', 'b', 'c', 'd'].map(letter => `${letter}${i}_x000D_\nother line`))),
   formulas: (book, sheet) => times(8000, i => sheet.addRow([i, {formula: `A${i}*2`, result: i * 2}])),
   sharedFormulas: (book, sheet) => {
     column(sheet, 8000);
