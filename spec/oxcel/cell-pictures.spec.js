@@ -213,6 +213,28 @@ describe('pictures in cells', () => {
     expect(copy.getCell('C5').value).to.deep.equal({error: '#VALUE!'});
   });
 
+  it('go with the model of a workbook', async () => {
+    const wb = new ExcelJS.Workbook();
+    [PNG, PNG2].forEach(buffer => wb.addImage({buffer, extension: 'png'}));
+    const ws = wb.addWorksheet('a');
+    // not in the order of the media
+    ws.getCell('A1').value = {error: '#VALUE!', imageId: 1};
+    ws.getCell('A2').value = {error: '#VALUE!', imageId: 0};
+    const picturesOf = book =>
+      ['A1', 'A2'].map(address => book.getImage(book.worksheets[0].getCell(address).value.imageId).buffer.toString('base64'));
+    const expected = [PNG2, PNG].map(buffer => buffer.toString('base64'));
+
+    const used = new ExcelJS.Workbook();
+    used.addImage({buffer: Buffer.concat([PNG, Buffer.from('x')]), extension: 'png'});
+    for (const other of [new ExcelJS.Workbook(), used]) {
+      other.model = wb.model;
+      expect(picturesOf(other)).to.deep.equal(expected);
+      expect(other.model.media).to.have.length(2);
+      expect(picturesOf(await load(await other.xlsx.writeBuffer()))).to.deep.equal(expected);
+    }
+    expect(picturesOf(wb)).to.deep.equal(expected);
+  });
+
   it('are what `imageId` says when it changes', async () => {
     const wb = await load(await withPictures());
     const [ws] = wb.worksheets;
