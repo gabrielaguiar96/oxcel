@@ -640,6 +640,53 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(['D1', 'E1', 'F1'].map(cell => sheet.getCell(cell).hyperlink)).to.deep.equal(['#__TAX2010', '#Sheet1!__TAX2010', '#TAX2010!A1']);
     });
 
+    describe('a new name that something still calls by the old one', () => {
+      const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters(text), tokens);
+      const place = cat(u8(0x3a), u16(0, 0, 0));
+      const text = value => cat(u8(0x17), X.text8(value));
+      const A2 = cat(u8(0x44), u16(1, 0));
+      const indirect = tokens => cat(tokens, u8(0x42, 1), u16(148));
+      const TEXT = u8(0, 0, 0, 0, 0, 0, 255, 255);
+      const calls = async (records, names = []) => {
+        const after = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0)), name('TAX2010', place), name('QTR1', place), name('Total', place), ...names];
+        const workbook = await load(X.file(records, {after}));
+        expect(workbook.model.definedNames.slice(0, 3).map(one => one.name)).to.deep.equal(['_TAX2010', '_QTR1', 'Total']);
+        return workbook.warnings.map(({feature, count}) => [feature, count]);
+      };
+
+      it('has a warning', async () => {
+        const one = [['renamedNames', 1]];
+        // INDIRECT("tax2010"), and with the sheet
+        expect(await calls([X.formula(0, 0, indirect(text('tax2010')))])).to.deep.equal(one);
+        expect(await calls([X.formula(0, 0, indirect(text('Sheet1!TAX2010')))])).to.deep.equal(one);
+        expect(await calls([X.formula(0, 0, indirect(text('TAX2010'))), X.formula(1, 0, indirect(text('QTR1')))])).to.deep.equal([['renamedNames', 2]]);
+        // INDIRECT(A2), where A2 has the text, or a formula with it
+        expect(await calls([X.formula(0, 0, indirect(A2)), X.label(1, 0, 'TAX2010')])).to.deep.equal(one);
+        const result = record(0x207, X.text16('TAX2010'));
+        expect(await calls([X.formula(0, 0, indirect(A2)), X.formula(1, 0, u8(0x1e, 1, 0), {result: TEXT}), result])).to.deep.equal(one);
+        // in another name, and in the list of a cell
+        expect(await calls([X.number(0, 0, 1)], [name('other', indirect(text('TAX2010')))])).to.deep.equal(one);
+        const none = cat(u16(1), u8(0, 0));
+        const formula = indirect(text('QTR1'));
+        const list = record(0x1be, u32(3), none, none, none, none, u16(formula.length, 0), formula, u16(0, 0), u16(1, 0, 0, 0, 0));
+        expect(await calls([X.number(0, 0, 1), list])).to.deep.equal(one);
+      });
+
+      it('has none if nothing calls it', async () => {
+        const plain = [X.label(1, 0, 'TAX2010'), X.formula(2, 0, text('TAX2010'))];
+        expect(await calls(plain)).to.deep.equal([]);
+        expect(await calls([X.formula(0, 0, indirect(text('Total'))), X.label(1, 0, 'TAX2010 is new')])).to.deep.equal([]);
+      });
+
+      it('takes no time to find', async () => {
+        const quotes = X.formula(0, 0, indirect(text('"'.repeat(250))));
+        const records = Array.from({length: 40000}, (_, i) => (i % 2 ? X.label(i, 0, `TAX${i}`) : cat(quotes.subarray(0, 4), u16(i), quotes.subarray(6))));
+        const start = Date.now();
+        await calls(records);
+        expect(Date.now() - start).to.be.below(5000);
+      });
+    });
+
     it('no name of a sheet that is not read, for Excel repairs a file that has one', async () => {
       const place = ref => cat(u8(0x3a), u16(ref, 0, 0));
       const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters(text), tokens);
