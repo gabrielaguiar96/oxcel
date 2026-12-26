@@ -136,6 +136,7 @@ To be clear, all contributions added to this library will be included in the lib
           <li><a href="#csv">CSV</a>
             <ul>
               <li><a href="#reading-csv">Reading CSV</a></li>
+              <li><a href="#reading-files-of-others">Reading Files of Others</a></li>
               <li><a href="#writing-csv">Writing CSV</a></li>
             </ul>
           </li>
@@ -2718,6 +2719,29 @@ Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayj
 * 'YYYY-MM-DD'
 
 Please refer to the [dayjs CustomParseFormat plugin](https://github.com/iamkun/dayjs/blob/HEAD/docs/en/Plugin.md#customparseformat) for details on how to structure a dateFormat.
+
+#### Reading Files of Others[⬆](#contents)<!-- Link generated with jump2header -->
+
+This is new in oxcel. `readRows` reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and its time. A file that is too big, that never ends or that breaks the reader gives an error, and the server goes on. It is only for a server, in Node and in Bun.
+
+```javascript
+const {readRows} = require('@oxcel/exceljs');
+
+try {
+  // a path, a Buffer, a Uint8Array or an ArrayBuffer
+  for await (const {sheet, rows, formulasWithoutResult} of readRows(filename, {memoryMB: 256, timeoutMs: 20000, values: 'plain'})) {
+    rows.forEach(({number, values}) => {
+      console.log(sheet.name, number, values[1]); // values[1] is column A
+    });
+  }
+} catch (error) {
+  console.log(error.code); // OXCEL_MEMORY, OXCEL_TIMEOUT, OXCEL_LIMIT, OXCEL_PASSWORD, OXCEL_INVALID_FILE...
+}
+```
+
+Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
+
+Without `values: 'plain'`, `values` is what `row.values` gives: a formula is `{formula, result}`, a link is `{text, hyperlink}` and a text with many fonts is `{richText}`. All the options, the codes of the errors and what a bundler needs are in the [README](../README.md#files-from-people-you-do-not-know).
 
 #### Writing CSV[⬆](#contents)<!-- Link generated with jump2header -->
 

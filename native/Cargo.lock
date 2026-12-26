@@ -315,6 +315,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "itoa",
+ "libc",
  "libdeflater",
  "memchr",
  "napi",

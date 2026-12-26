@@ -1,4 +1,5 @@
 //! The .xls reader for JavaScript. lib/xls is the other side of this file.
+use crate::kinds::MaxFilled;
 use crate::read::Limits;
 use crate::xls_drawing::Medium;
 use crate::{guard, xls, ReadLimits, ReadSheet, Texts};
@@ -94,6 +95,7 @@ pub fn read_xls(input: &[u8], limits: ReadLimits) -> AsyncTask<XlsTask> {
         max_cols: limits.max_cols as usize,
         max_total: limits.max_total as usize,
         max_file: limits.max_file as usize,
+        filled: limits.filled.map(MaxFilled::from),
         is_stream: false,
         after: 0,
     };

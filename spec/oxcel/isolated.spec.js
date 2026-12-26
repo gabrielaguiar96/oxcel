@@ -1,0 +1,873 @@
+/* global AbortController */
+// lib/isolated: a file is read in another process, and nothing that is in the file hurts this one
+const {spawn, spawnSync} = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const v8 = require('v8');
+const X = require('./xls-file');
+
+const ExcelJS = verquire('exceljs');
+const {engine} = verquire('engine');
+const {load, patch} = require('./files');
+
+const {readRows} = ExcelJS;
+const isRust = !!engine && engine.name === 'rust';
+const ROOT = path.join(__dirname, '../..');
+const CHILD = path.join(__dirname, '../utils/isolated-child.js');
+const SHEET = 'xl/worksheets/sheet1.xml';
+const MB = 1024 * 1024;
+// the engines without Rust need more
+const SMALL = {memoryMB: isRust ? 64 : 128};
+
+const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-isolated-'));
+const later = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// {sheet name: {row number: values}}
+const all = async (source, options) => {
+  const sheets = {};
+  let noResult = 0;
+  for await (const {sheet, rows, formulasWithoutResult} of readRows(source, options)) {
+    if (!sheets[sheet.name]) sheets[sheet.name] = {};
+    rows.forEach(({number, values}) => {
+      sheets[sheet.name][number] = values;
+    });
+    noResult += formulasWithoutResult;
+  }
+  return {sheets, noResult};
+};
+
+const errorOf = async (source, options) => {
+  try {
+    await all(source, options);
+  } catch (error) {
+    return error;
+  }
+  throw new Error('there was no error');
+};
+const codeOf = async (source, options) => {
+  const error = await errorOf(source, options);
+  return error.code || `${error.name}: ${error.message}`;
+};
+
+const fileOf = async rows => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('one').addRows(rows);
+  return Buffer.from(await workbook.xlsx.writeBuffer());
+};
+const withRows = async xml => patch(await fileOf([[1]]), {[SHEET]: text => text.replace(/<sheetData>.*<\/sheetData>/, () => `<sheetData>${xml}</sheetData>`)});
+
+const isAlive = pid => {
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return false;
+  }
+};
+// true once the process is not there
+const ends = async pid => {
+  for (let i = 0; i < 100 && isAlive(pid); i++) await later(20);
+  return !isAlive(pid);
+};
+
+// a zip whose entry `bomb` has `size` spaces and may say that it has `says`
+const withBomb = async (size, says = size, bomb = 'xl/worksheets/sheet2.xml') => {
+  const zip = verquire('engine/zip');
+  const others = zip.list(await fileOf([[1]])).filter(({name}) => name !== bomb);
+  const own = others.map(({name, method, size: length, data}) => ({name, method, size: length, data: [data], crc: 0}));
+  const packed = require('zlib').deflateRawSync(Buffer.alloc(size, 32), {level: 1});
+  const bytes = zip.build([...own, {name: bomb, method: 8, crc: 0, size, data: [packed]}]);
+  const [real, other] = [size, says].map(n => {
+    const word = Buffer.alloc(4);
+    word.writeUInt32LE(n);
+    return word;
+  });
+  for (let at = bytes.indexOf(real); at >= 0; at = bytes.indexOf(real, at + 4)) other.copy(bytes, at);
+  return bytes;
+};
+
+describe('Reading in another process', () => {
+  let environment;
+  beforeEach(() => {
+    environment = {...process.env};
+  });
+  afterEach(() => {
+    Object.keys(process.env).forEach(name => {
+      if (!(name in environment)) delete process.env[name];
+    });
+    Object.assign(process.env, environment);
+  });
+
+  describe('has the same values as an ordinary read', () => {
+    const DATA = path.join(__dirname, '../integration/data');
+    const files = [
+      ...fs.readdirSync(DATA).filter(name => /\.xlsx$/.test(name)).map(name => path.join(DATA, name)),
+      path.join(__dirname, 'data/formats.xls'),
+      ...fs.readdirSync(path.join(__dirname, 'data/xls')).map(name => path.join(__dirname, 'data/xls', name)),
+    ];
+
+    // the one difference: here an empty text is a result
+    const known = value => {
+      if (!value || value.result !== '') return value;
+      const {result, ...others} = value;
+      return others;
+    };
+    const compare = async file => {
+      let workbook;
+      let failure;
+      try {
+        workbook = await load(fs.readFileSync(file));
+      } catch (error) {
+        failure = error;
+      }
+      if (failure) {
+        const error = await errorOf(file);
+        expect([error.name, error.message]).to.deep.equal(['IsolatedReadError', failure.message]);
+        return;
+      }
+      const wanted = {};
+      workbook.eachSheet(sheet => {
+        wanted[sheet.name] = {};
+        sheet.eachRow((row, number) => {
+          wanted[sheet.name][number] = v8.deserialize(v8.serialize(row.values.map(known)));
+        });
+      });
+      if (!workbook.worksheets.length) {
+        expect((await errorOf(file)).message).to.match(/^The file has no worksheet/);
+        return;
+      }
+      const {sheets} = await all(file, {memoryMB: 2000, timeoutMs: 60000});
+      Object.values(sheets).forEach(rows => {
+        Object.keys(rows).forEach(number => {
+          rows[number] = rows[number].map(known);
+        });
+      });
+      expect(Object.keys(sheets)).to.deep.equal(Object.keys(wanted));
+      Object.keys(wanted).forEach(name => expect(sheets[name], name).to.deep.equal(wanted[name]));
+    };
+
+    // the original code needs a lot of time for the biggest one
+    files.forEach(file => it(path.basename(file), () => compare(file)).timeout(120000));
+
+    it('a CSV', async () => {
+      const file = path.join(DATA, 'test-issue-991.csv');
+      const workbook = new ExcelJS.Workbook();
+      // the other process always has this one
+      process.env.TZ = 'UTC';
+      const sheet = await workbook.csv.readFile(file);
+      const wanted = {};
+      sheet.eachRow((row, number) => {
+        wanted[number] = row.values;
+      });
+      expect((await all(file)).sheets.sheet1).to.deep.equal(wanted);
+      expect((await all(fs.readFileSync(file), {format: 'csv'})).sheets.sheet1).to.deep.equal(wanted);
+    });
+  });
+
+  describe('takes', () => {
+    it('a path, a Buffer, a Uint8Array and an ArrayBuffer', async () => {
+      const bytes = await fileOf([['a', 1]]);
+      const file = path.join(folder(), 'a file with a ; and a $(name).xlsx');
+      fs.writeFileSync(file, bytes);
+      const copy = new Uint8Array(bytes);
+      for (const source of [file, bytes, copy, copy.buffer, path.relative(process.cwd(), file)]) {
+        const {sheets} = await all(source, SMALL);
+        // eslint-disable-next-line no-sparse-arrays
+        expect(sheets).to.deep.equal({one: {1: [, 'a', 1]}});
+      }
+    });
+
+    it('many rows, in blocks, with sheets that have none', async () => {
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet('empty');
+      const sheet = workbook.addWorksheet('many', {state: 'hidden'});
+      for (let i = 1; i <= 5000; i++) sheet.addRow([i, `text ${i}`]);
+      workbook.addWorksheet('last');
+      const seen = [];
+      let count = 0;
+      for await (const {sheet: {name, state}, rows} of readRows(await workbook.xlsx.writeBuffer())) {
+        seen.push(`${name} ${state} ${rows.length}`);
+        for (const {number, values} of rows) {
+          count++;
+          expect([number, values[1], values[2]]).to.deep.equal([count, count, `text ${count}`]);
+        }
+      }
+      expect(count).to.equal(5000);
+      expect(seen).to.deep.equal(['empty visible 0', ...Array(5).fill('many hidden 1000'), 'last visible 0']);
+    });
+
+    it('no option that is wrong', async () => {
+      const bytes = await fileOf([[1]]);
+      const wrong = [
+        {memoryMB: 0},
+        {memoryMB: '100'},
+        {timeoutMs: -1},
+        {maxProcesses: NaN},
+        {maxRows: 0},
+        {format: 'pdf'},
+        {values: 'all'},
+        {maxRow: 5},
+        {format: 'csv', csv: {map: value => value}},
+      ];
+      for (const options of wrong) expect((await errorOf(bytes, options)).name).to.equal('TypeError');
+      expect((await errorOf(5)).name).to.equal('TypeError');
+      expect((await errorOf(undefined)).name).to.equal('TypeError');
+    });
+  });
+
+  describe('plain values', () => {
+    const DAY = new Date(Date.UTC(2026, 0, 15));
+
+    it('are numbers, texts, booleans, dates, errors and null', async () => {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('one');
+      sheet.addRow([
+        1.5,
+        'text',
+        false,
+        DAY,
+        undefined,
+        {error: '#N/A'},
+        {richText: [{text: 'a'}, {font: {bold: true}, text: 'b'}]},
+        {text: 'link', hyperlink: 'https://example.com'},
+        {text: {richText: [{text: 'c'}, {text: 'd'}]}, hyperlink: 'https://example.com'},
+        {formula: 'A1*2', result: 3},
+        {formula: '1/0', result: {error: '#DIV/0!'}},
+        {formula: 'D1', result: DAY},
+        '#N/A',
+      ]);
+      sheet.getCell('D1').numFmt = 'dd/mm/yyyy';
+      sheet.getCell('L1').numFmt = 'dd/mm/yyyy';
+      const {sheets, noResult} = await all(await workbook.xlsx.writeBuffer(), {values: 'plain'});
+      const wanted = [null, 1.5, 'text', false, DAY, null, {error: '#N/A'}, 'ab', 'link', 'cd', 3, {error: '#DIV/0!'}, DAY, '#N/A'];
+      expect(sheets.one[1]).to.deep.equal(wanted);
+      expect(noResult).to.equal(0);
+    });
+
+    // LibreOffice, openpyxl and others may leave the result out
+    it('a formula without a result is not an empty cell, and an empty text is a result', async () => {
+      const file = await withRows(
+        '<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><f>1+1</f><v></v></c><c r="C1"><f>1+1</f><v/></c><c r="D1" t="str"><f>""</f><v></v></c>' +
+          '<c r="E1" t="str"><f>""</f><v/></c><c r="F1" t="str"><f t="shared" ref="F1:F2" si="0">""</f><v></v></c><c r="G1"><v>1</v></c></row>'
+      );
+      const plain = await all(file, {values: 'plain'});
+      expect(plain.sheets.one[1]).to.deep.equal([null, null, null, null, '', '', '', 1]);
+      expect(plain.noResult).to.equal(3);
+      const full = await all(file);
+      expect(full.noResult).to.equal(3);
+      expect(full.sheets.one[1][1]).to.deep.equal({formula: '1+1'});
+      expect(full.sheets.one[1][4]).to.deep.equal({formula: '""', result: ''});
+      // and the ordinary read is as it was
+      expect((await load(file)).worksheets[0].getCell('D1').value).to.deep.equal({formula: '""'});
+    });
+
+    it('a result is there without the text of its formula', async () => {
+      const file = await withRows(
+        '<row r="1"><c r="A1"><f t="dataTable" ref="A1:A2" dt2D="0" r1="B1"/><v>5</v></c><c r="B1"><f t="dataTable" ref="B1:B2" r1="B1"/></c>' +
+          '<c r="C1"><f t="shared" si="9"/><v>7</v></c><c r="D1"><f t="shared" si="9"/></c><c r="E1"><f t="array" ref="E1:E2">SUM(A1)</f><v>3</v></c></row>'
+      );
+      const {sheets, noResult} = await all(file, {values: 'plain'});
+      expect(sheets.one[1]).to.deep.equal([null, 5, null, 7, null, 3]);
+      expect(noResult).to.equal(2);
+    });
+
+    it('are the same from an .xlsx, an .xls and a .csv', async () => {
+      const wanted = {1: [null, 'name', 'total', 'day'], 2: [null, 'Ana', 10.5, DAY], 4: [null, 'José', -3, null]};
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('one');
+      sheet.addRow(['name', 'total', 'day']);
+      sheet.addRow(['Ana', 10.5, DAY]);
+      sheet.addRow([]);
+      sheet.addRow(['José', -3]);
+      sheet.getCell('C2').numFmt = 'yyyy-mm-dd';
+      const sources = [
+        [await workbook.xlsx.writeBuffer(), {}],
+        [Buffer.from('name,total,day\nAna,10.5,2026-01-15\n,,\nJosé,-3,\n'), {format: 'csv'}],
+      ];
+      if (isRust) {
+        const records = [
+          X.label(0, 0, 'name'),
+          X.label(0, 1, 'total'),
+          X.label(0, 2, 'day'),
+          X.label(1, 0, 'Ana'),
+          X.number(1, 1, 10.5),
+          X.number(1, 2, 46037, 1),
+          X.label(3, 0, 'José'),
+          X.number(3, 1, -3),
+        ];
+        const globals = [X.font('Arial'), X.format(164, 'yyyy-mm-dd'), X.xf(), X.xf({format: 164})];
+        sources.push([X.container({Workbook: X.stream({globals, sheets: [{name: 'one', records}]})}), {}]);
+      }
+      // a server in another time zone
+      process.env.TZ = 'America/Sao_Paulo';
+      for (const [source, options] of sources) {
+        const [rows] = Object.values((await all(source, {...options, values: 'plain'})).sheets);
+        // one says that a row has two columns, and another that it has three
+        const same = Object.entries(rows).map(([number, values]) => [number, [0, 1, 2, 3].map(i => (values[i] === undefined ? null : values[i]))]);
+        expect(Object.fromEntries(same)).to.deep.equal(wanted);
+      }
+    });
+  });
+
+  describe('a damaged file', () => {
+    const JSZip = require('jszip');
+    const THEME = 'xl/theme/theme1.xml';
+    const STRINGS = 'xl/sharedStrings.xml';
+    // `undefined` takes a part away
+    const change = async parts => {
+      const workbook = new ExcelJS.Workbook();
+      ['one', 'empty', 'two'].forEach(name => workbook.addWorksheet(name));
+      workbook.worksheets.filter(({name}) => name !== 'empty').forEach(sheet => sheet.addRow(['text', 5]));
+      const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+      Object.entries(parts).forEach(([name, content]) => (content === undefined ? zip.remove(name) : zip.file(name, content)));
+      return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+    };
+    const warningsOf = async (source, options) => {
+      const lists = [];
+      for await (const {warnings} of readRows(source, options)) lists.push(warnings);
+      lists.forEach(list => expect(list).to.equal(lists[0]));
+      return lists[0];
+    };
+
+    it('that opens has its rows, and says in each block what is damaged', async () => {
+      for (const content of [undefined, '<a:theme']) {
+        const file = await change({[THEME]: content});
+        const {warnings} = await load(file);
+        expect(warnings.some(({feature, message}) => feature === 'parts' && message.startsWith(THEME))).to.equal(true);
+        expect(await warningsOf(file)).to.deep.equal(warnings);
+        expect((await all(file)).sheets.two[1]).to.deep.equal([, 'text', 5]);
+      }
+      expect(await warningsOf(await change({}))).to.deep.equal([]);
+      expect(await warningsOf(Buffer.from('1,2'), {format: 'csv'})).to.deep.equal([]);
+    });
+
+    it('without a sheet that the workbook speaks of says so', async () => {
+      const [{worksheet, message}] = await warningsOf(await change({'xl/worksheets/sheet3.xml': undefined}));
+      expect([worksheet, message.includes('xl/worksheets/sheet3.xml is missing')]).to.deep.equal(['two', true]);
+      const none = Object.fromEntries([1, 2, 3].map(i => [`xl/worksheets/sheet${i}.xml`, undefined]));
+      const error = await errorOf(await change(none));
+      expect([error.code, /no worksheet.*sheet1\.xml is missing/.test(error.message)]).to.deep.equal(['OXCEL_INVALID_FILE', true]);
+    });
+
+    it('that has no data without a part gives the error of an ordinary read, with its name', async () => {
+      const damages = [[STRINGS, undefined], [STRINGS, '<sst><si>'], [SHEET, '<worksheet><sheetData><row r="1">'], ['xl/workbook.xml', '']];
+      for (const [name, content] of damages) {
+        const file = await change({[name]: content});
+        const ordinary = await load(file).catch(error => error);
+        expect([ordinary.part, ordinary.message.includes(name)]).to.deep.equal([name, true]);
+        const {code, message, part} = await errorOf(file);
+        expect({code, message, part}).to.deep.equal({code: 'OXCEL_INVALID_FILE', message: ordinary.message, part: name});
+      }
+    });
+
+    it('has the same limits', async () => {
+      const file = await change({[THEME]: '<a:theme'});
+      expect(await codeOf(file, {maxCols: 1})).to.equal('OXCEL_LIMIT');
+      expect(await codeOf(file, {maxSheets: 2})).to.equal('OXCEL_LIMIT');
+      // the original code only has the limit for the memory
+      if (!engine) return;
+      process.env.OXCEL_MAX_UNPACKED_MB = '1';
+      const big = await change({[THEME]: `<a:theme>${' '.repeat(3 * MB)}`});
+      expect(await codeOf(big)).to.equal('OXCEL_MEMORY');
+    });
+  });
+
+  describe('a file with more than the limits', () => {
+    it('is an error, and never a file that is cut', async () => {
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet('a').addRows([[1, 2, 3], [], [4, 5, 6]]);
+      workbook.addWorksheet('b').addRows([[1]]);
+      // only a style: it has no value, so it does not count
+      workbook.getWorksheet('b').getCell('Z99').font = {bold: true};
+      const bytes = await workbook.xlsx.writeBuffer();
+      const enough = {maxSheets: 2, maxRows: 2, maxCols: 3, maxCells: 7};
+      await all(bytes, enough);
+      for (const name of Object.keys(enough)) {
+        const error = await errorOf(bytes, {...enough, [name]: enough[name] - 1});
+        expect(error.code, name).to.equal('OXCEL_LIMIT');
+        expect(error.message).to.include(enough[name] - 1);
+      }
+      const csv = Buffer.from('1,2,3\n4,5,6\n');
+      await all(csv, {format: 'csv', maxRows: 2, maxCols: 3, maxCells: 6});
+      for (const limit of [{maxRows: 1}, {maxCols: 2}, {maxCells: 5}]) {
+        expect(await codeOf(csv, {format: 'csv', ...limit})).to.equal('OXCEL_LIMIT');
+      }
+    });
+
+    it('is refused before it takes the memory', async function() {
+      if (!engine) this.skip();
+      // 1.2 million cells
+      const row = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`;
+      const file = await withRows(row.repeat(12000));
+      // Windows counts more than the others
+      const memoryMB = isRust ? 64 : 100;
+      expect(await codeOf(file, {memoryMB, maxCells: 5000})).to.equal('OXCEL_LIMIT');
+      expect(await codeOf(file, {memoryMB, maxRows: 100})).to.equal('OXCEL_LIMIT');
+      expect(await codeOf(file, {memoryMB, maxCols: 50})).to.equal('OXCEL_LIMIT');
+    });
+
+    it('counts the cells of all the sheets', async () => {
+      const workbook = new ExcelJS.Workbook();
+      for (let i = 0; i < 10; i++) workbook.addWorksheet(`s${i}`).addRows(Array(10).fill([1, 2]));
+      const file = await workbook.xlsx.writeBuffer();
+      await all(file, {maxCells: 200});
+      expect(await codeOf(file, {maxCells: 199})).to.equal('OXCEL_LIMIT');
+    });
+
+    it('a long text full of what JSON uses is only a text', async () => {
+      const text = '{[,"\\\u0001\ud83d'.repeat(300000);
+      const {sheets} = await all(Buffer.from(`"${text.replace(/"/g, '""')}"\n`), {format: 'csv', memoryMB: 500});
+      // half an emoji does not get through a Buffer
+      expect(sheets.sheet1[1][1] === Buffer.from(text).toString()).to.equal(true);
+    });
+
+    it('one cell at the end of the sheet costs nothing, and the dimension of the sheet means nothing', async () => {
+      const file = await patch(await withRows('<row r="1"><c r="A1"><v>1</v></c></row><row r="1048576"><c r="XFD1048576"><v>2</v></c></row>'), {
+        [SHEET]: text => text.replace(/<dimension [^>]*>/, '<dimension ref="A1:XFD1048576"/>'),
+      });
+      const {sheets} = await all(file, {...SMALL, maxRows: 2, maxCells: 2});
+      expect(Object.keys(sheets.one)).to.deep.equal(['1', '1048576']);
+      expect(sheets.one[1048576][16384]).to.equal(2);
+      expect(await codeOf(file, {maxCols: 100})).to.equal('OXCEL_LIMIT');
+    });
+  });
+
+  describe('a file that attacks', () => {
+    // the memory of this process does not grow, whatever the child does
+    let start;
+    before(() => {
+      if (global.gc) global.gc();
+    });
+    beforeEach(() => {
+      start = process.memoryUsage.rss();
+    });
+    afterEach(() => {
+      expect((process.memoryUsage.rss() - start) / MB).to.be.below(150);
+    });
+
+    it('a zip bomb', async () => {
+      const bomb = await withBomb(100 * MB);
+      expect(bomb.length).to.be.below(MB);
+      start = process.memoryUsage.rss();
+      expect(await codeOf(bomb, SMALL)).to.equal('OXCEL_MEMORY');
+    });
+
+    it('a zip bomb that says that it is small', async () => {
+      const sheet = await withBomb(100 * MB, 1000, SHEET);
+      const other = await withBomb(100 * MB, 1000);
+      start = process.memoryUsage.rss();
+      expect(await codeOf(sheet, SMALL)).to.be.oneOf(['OXCEL_MEMORY', 'OXCEL_INVALID_FILE']);
+      // the workbook does not need this one, and the engines find out before they unpack all of it
+      let said;
+      try {
+        for await (const {warnings} of readRows(other, SMALL)) [{message: said}] = warnings;
+      } catch (error) {
+        said = error.code;
+      }
+      expect(said).to.match(/^OXCEL_MEMORY$|^xl\/worksheets\/sheet2\.xml cannot be read/);
+    });
+
+    it('a sheet with millions of cells', async () => {
+      const file = await withRows(`<row>${'<c><v>1</v></c>'.repeat(1000)}</row>`.repeat(4000));
+      start = process.memoryUsage.rss();
+      expect(await codeOf(file, SMALL)).to.equal('OXCEL_MEMORY');
+    });
+
+    it('a small file whose rows are long', async () => {
+      const cells = '<c t="s"><v>0</v></c>'.repeat(2000);
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet('one').addRow(['x'.repeat(30000)]);
+      const file = await patch(await workbook.xlsx.writeBuffer(), {
+        [SHEET]: text => text.replace(/<sheetData>.*<\/sheetData>/, `<sheetData>${`<row>${cells}</row>`.repeat(50)}</sheetData>`),
+      });
+      const error = await errorOf(file, {memoryMB: 256});
+      expect(error.code).to.equal('OXCEL_MEMORY');
+      expect(error.message).to.match(/^Row 1 has/);
+      const short = await patch(file, {[SHEET]: text => text.replace(/<c t="s"><v>0<\/v><\/c>/g, (cell, at) => (at % 100 ? '' : cell))});
+      const many = await errorOf(short, {memoryMB: 256, maxResultMB: 5});
+      expect([many.code, /maxResultMB/.test(many.message)]).to.deep.equal(['OXCEL_MEMORY', true]);
+    });
+
+    it('an .xls with a list that is huge', async function() {
+      if (!isRust) this.skip();
+      const rows = [];
+      // each record has 256 cells in 1 KB
+      for (let i = 0; i < 20000; i++) rows.push(X.record(0xbe, X.u16(i, 0), Buffer.alloc(512), X.u16(255)));
+      const file = X.container({Workbook: X.stream({sheets: [{name: 'a', records: rows}]})});
+      start = process.memoryUsage.rss();
+      expect(await codeOf(file, SMALL)).to.equal('OXCEL_MEMORY');
+      const strings = X.record(0xfc, X.u32(0xffffffff, 0xffffffff), X.text16('a'));
+      const lie = X.container({Workbook: X.stream({globals: [strings], sheets: [{name: 'a', records: [X.number(0, 0, 1)]}]})});
+      await all(lie, SMALL).catch(error => expect(error.code).to.equal('OXCEL_INVALID_FILE'));
+    });
+
+    it('a file that never ends', async function() {
+      if (process.platform === 'win32') this.skip();
+      expect(await codeOf('/dev/zero', SMALL)).to.equal('OXCEL_MEMORY');
+    });
+  });
+
+  describe('an error says what happened', () => {
+    it('for files that nobody can read', async () => {
+      const junk = await errorOf(Buffer.from('this is no zip'));
+      expect(junk).to.be.an.instanceof(ExcelJS.IsolatedReadError);
+      expect(junk).to.be.an.instanceof(Error);
+      const ordinary = await load(Buffer.from('this is no zip')).catch(error => error);
+      expect([junk.code, junk.message]).to.deep.equal(['OXCEL_INVALID_FILE', ordinary.message]);
+      expect(await codeOf(Buffer.alloc(0))).to.equal('OXCEL_INVALID_FILE');
+      const JSZip = require('jszip');
+      const document = await new JSZip().file('word/document.xml', '<document/>').generateAsync({type: 'nodebuffer'});
+      expect(await codeOf(document)).to.equal('OXCEL_INVALID_FILE');
+      expect(await codeOf(path.join(folder(), 'none.xlsx'))).to.equal('ENOENT');
+      expect(await codeOf(path.join(folder(), 'none.csv'))).to.equal('ENOENT');
+      expect(await codeOf(folder())).to.be.oneOf(['EISDIR', 'EPERM']);
+    });
+
+    it('for a file with a password', async () => {
+      const locked = X.container({EncryptionInfo: Buffer.alloc(100), EncryptedPackage: Buffer.alloc(5000)});
+      expect(await codeOf(locked)).to.equal('OXCEL_PASSWORD');
+      if (!isRust) return;
+      const old = X.container({Workbook: X.stream({globals: [X.record(0x2f, Buffer.alloc(54))], sheets: [{name: 'a', records: []}]})});
+      expect(await codeOf(old)).to.equal('OXCEL_PASSWORD');
+    });
+
+    const act = (name, options) => codeOf(Buffer.from(`do:${name}`), {...SMALL, ...options});
+    beforeEach(() => {
+      process.env.OXCEL_CHILD = CHILD;
+    });
+
+    it('for a loop without an end', async () => {
+      const start = Date.now();
+      expect(await act('loop', {timeoutMs: 400})).to.equal('OXCEL_TIMEOUT');
+      expect(Date.now() - start).to.be.within(390, 2500);
+    });
+
+    it('for a process that breaks', async () => {
+      expect(await act('abort')).to.equal('OXCEL_CRASHED');
+      expect(await act('exit')).to.equal('OXCEL_CRASHED');
+      expect(await act('noise')).to.equal('OXCEL_CRASHED');
+      expect(await act('half')).to.equal('OXCEL_CRASHED');
+      expect(await act('frame', {timeoutMs: 5000})).to.equal('OXCEL_CRASHED');
+    });
+
+    describe('for a process that a file has taken over', () => {
+      const [SHEET_FRAME, ROWS, ERROR, END] = [2, 3, 4, 5];
+      const one = [SHEET_FRAME, '[1,"one","visible"]'];
+      const row = cells => [ROWS, `[0,1,${JSON.stringify(cells)}]`];
+      const send = (frames, options) => act(`send${JSON.stringify(frames)}`, {timeoutMs: 20000, ...options});
+
+      it('that sends what is right', async () => {
+        process.env.OXCEL_CHILD = CHILD;
+        const cells = [[1], 1.5, null, ['n', 'NaN'], ['n', '-0'], ['d', 0], ['u'], {richText: ['a', {text: 'x'}]}];
+        const source = Buffer.from(`do:send${JSON.stringify([one, row(cells), [END, 'null']])}`);
+        const {sheets} = await all(source);
+        expect(sheets.one[1]).to.deep.equal([, 1.5, null, NaN, -0, new Date(0), undefined, {richText: [{text: 'x'}]}]);
+        expect(await send([one, [ERROR, '{"message":"no"}']])).to.equal('OXCEL_INVALID_FILE');
+        // only the system has such a code
+        expect(await send([[ERROR, '{"message":"no","code":"x","isPath":true}']])).to.equal('OXCEL_INVALID_FILE');
+      });
+
+      const wrong = {
+        'no JSON': [one, [ROWS, 'abc']],
+        'a kind that is not there': [[9, 'null']],
+        'rows without a sheet': [row([1])],
+        'an end that has something': [one, [END, '{}']],
+        'a sheet that is no list': [[SHEET_FRAME, '{"name":"one"}']],
+        'a sheet without a name': [[SHEET_FRAME, '[1,5,"visible"]']],
+        'a sheet with more': [[SHEET_FRAME, '[1,"one","visible",1]']],
+        'an error without a text': [[ERROR, '{"message":{}}']],
+        'an error that is null': [[ERROR, 'null']],
+        'rows that are no list': [one, [ROWS, '{"length":3}']],
+        'no rows': [one, [ROWS, '[0]']],
+        'half a row': [one, [ROWS, '[0,1]']],
+        'cells that are no list': [one, [ROWS, '[0,1,{"length":4294967295}]']],
+        'a number that is no number': [one, [ROWS, '[0,"1",[1]]']],
+        'a row that comes twice': [one, [ROWS, '[0,2,[1],2,[1]]']],
+        'a row that goes back': [one, [ROWS, '[0,2,[1]]'], [ROWS, '[0,1,[1]]']],
+        'a wrong count of formulas': [one, [ROWS, '[5,1,[1]]']],
+        'a list that says it is huge': [one, row([[4294967295], 1])],
+        'many holes, again and again': [one, row([[16384], 1, [16384]])],
+        'a hole that goes back': [one, row([1, [-1]])],
+        'too many columns': [one, [ROWS, '1,', 20000, '[0,1,[', '1]]']],
+        'too many rows': [one, [ROWS, `[0,${Array.from({length: 1001}, (item, i) => `${i + 1},[1]`)}]`]],
+        'rows that are nearly all holes': [one, [ROWS, `[0,${Array.from({length: 1000}, (item, i) => `${i + 1},[[16384]]`)}]`]],
+        'warnings that are no list': [[6, '{}'], one],
+        'a warning without a text': [[6, '[{"feature":"parts","count":1}]'], one],
+        'a warning with more': [[6, '[{"feature":"parts","count":1,"message":"a","more":{}}]'], one],
+        'a warning that is null': [[6, '[null]'], one],
+        'warnings after a sheet': [one, [6, '[]']],
+        'warnings twice': [[6, '[]'], [6, '[]']],
+        'an error with a part that is no text': [[ERROR, '{"message":"a","part":{}}']],
+        'an unknown value': [one, row([['x', 1]])],
+        'a date that is a text': [one, row([['d', '2026']])],
+        'an object that wants to be another': [one, [ROWS, '[0,1,[{"__proto__":{"a":1}}]]']],
+        'objects in objects': [one, [ROWS, '{"a":', 5000, '[0,1,[', `1${'}'.repeat(5000)}]]`]],
+      };
+      Object.entries(wrong).forEach(([name, frames]) => {
+        it(`that sends ${name}`, async () => {
+          expect(await send(frames)).to.equal('OXCEL_CRASHED');
+        });
+      });
+
+      it('that sends more than the limits', async () => {
+        const two = [one, row([1, 2]), [SHEET_FRAME, '[2,"two","visible"]'], row([1, 2])];
+        for (const limit of [{maxSheets: 1}, {maxCells: 3}, {maxCols: 0.5}, {maxResultMB: 0.00005}]) {
+          expect(await send(two, limit), JSON.stringify(limit)).to.equal('OXCEL_CRASHED');
+        }
+      });
+
+      it('that sends objects in a plain read', async () => {
+        for (const cells of [[{a: 1}], [{error: {}}], [{error: '#N/A', a: 1}], [['a', 1]], [['u']], [[1], 1]]) {
+          expect(await send([one, row(cells)], {values: 'plain'}), JSON.stringify(cells)).to.equal('OXCEL_CRASHED');
+        }
+      });
+
+      it('that sends little that becomes a lot', async () => {
+        const before = process.memoryUsage().rss;
+        // 90 MB of empty objects would need 2 GB. As bytes they are here twice
+        expect(await send([one, [ROWS, '{},', 30e6, '[0,1,[', '{}]]']], {memoryMB: 400})).to.equal('OXCEL_CRASHED');
+        expect(await send([[SHEET_FRAME, '{},', 30e6, '[', '{}]']], {memoryMB: 400})).to.equal('OXCEL_CRASHED');
+        expect(process.memoryUsage().rss - before).to.be.below(800 * MB);
+      });
+    });
+
+    it('for a process that wants all the memory', async () => {
+      expect(await act('memory')).to.equal('OXCEL_MEMORY');
+      expect(await act('objects')).to.equal('OXCEL_MEMORY');
+    });
+
+    it('when the file of the child is not there', async () => {
+      process.env.OXCEL_CHILD = path.join(folder(), 'none.js');
+      const error = await errorOf(Buffer.from('a'));
+      expect([error.code, /OXCEL_CHILD/.test(error.message)]).to.deep.equal(['OXCEL_NOT_STARTED', true]);
+    });
+
+    it('when there is no Node or Bun to start', async () => {
+      const real = Object.getOwnPropertyDescriptor(process, 'execPath');
+      Object.defineProperty(process, 'execPath', {value: path.join(folder(), 'none'), configurable: true, writable: true});
+      try {
+        expect(await act('loop')).to.equal('OXCEL_NOT_STARTED');
+      } finally {
+        Object.defineProperty(process, 'execPath', real);
+      }
+    });
+
+    it('and the next read works', async () => {
+      for (let i = 0; i < 3; i++) await act('exit', {maxProcesses: 1});
+      expect((await all(await fileOf([[1]]), {maxProcesses: 1})).sheets.one[1][1]).to.equal(1);
+    });
+  });
+
+  describe('the process', () => {
+    beforeEach(() => {
+      process.env.OXCEL_CHILD = CHILD;
+    });
+
+    const look = async (options = {}) => {
+      const {sheets} = await all(Buffer.from('do:look'), options);
+      const [, env, argv, cwd, pid] = sheets.look[1];
+      return {env: JSON.parse(env), argv: JSON.parse(argv), cwd, pid};
+    };
+
+    it('does not get the secrets of the server, and it is gone after the read', async () => {
+      Object.assign(process.env, {DATABASE_URL: 'secret', NODE_OPTIONS: '', AWS_SECRET: 'secret', OXCEL_THREADS: '2', OXCEL_SOMETHING: 'secret'});
+      const {env, argv, pid} = await look();
+      expect(JSON.stringify(env)).not.to.include('secret');
+      expect(env).to.have.property('OXCEL_THREADS', '2');
+      expect(env).not.to.have.property('NODE_OPTIONS');
+      expect(argv.slice(2)).to.have.length(1);
+      expect(argv[2]).to.match(/^\d+$/);
+      expect(await ends(pid)).to.equal(true);
+    });
+
+    // Bun reads it without being asked
+    it('does not read an .env', async () => {
+      const dir = folder();
+      fs.writeFileSync(path.join(dir, '.env'), 'IN_A_FILE=secret\n');
+      fs.writeFileSync(path.join(dir, 'child.js'), `require(${JSON.stringify(CHILD)});\n`);
+      process.env.OXCEL_CHILD = path.join(dir, 'child.js');
+      const {env, cwd} = await look();
+      expect(fs.realpathSync(cwd)).to.equal(fs.realpathSync(dir));
+      expect(env).not.to.have.property('IN_A_FILE');
+      expect(fs.readdirSync(dir).sort()).to.deep.equal(['.env', 'child.js']);
+    });
+
+    it('keeps OXCEL_MAX_UNPACKED_MB', async function() {
+      // the original code has no limit
+      if (!engine) this.skip();
+      process.env.OXCEL_MAX_UNPACKED_MB = '1';
+      const error = await errorOf(await withBomb(3 * MB));
+      expect([error.code, /limit is 1 MB/.test(error.message)]).to.deep.equal(['OXCEL_MEMORY', true]);
+    });
+
+    // a script that is a server. It says the number of the child, and does `after`
+    const server = (after, file = 'do:loop') => `
+      const childProcess = require('child_process');
+      const {spawn} = childProcess;
+      childProcess.spawn = (...args) => {
+        const child = spawn(...args);
+        console.log(child.pid);
+        ${after}
+        return child;
+      };
+      const {readRows} = require(${JSON.stringify(ROOT)});
+      (async () => {
+        for await (const {rows} of readRows(Buffer.from(${JSON.stringify(file)}))) console.log(rows.length);
+      })().catch(error => console.log(error.code));
+    `;
+
+    [['killed', 'SIGKILL'], ['stopped', 'SIGTERM']].forEach(([name, signal]) =>
+      it(`ends if the server is ${name}, even in a loop`, async () => {
+        const parent = spawn(process.execPath, ['-e', server('')], {stdio: ['ignore', 'pipe', 'inherit']});
+        const pid = await new Promise(resolve => parent.stdout.once('data', data => resolve(+data)));
+        await later(400);
+        expect(isAlive(pid)).to.equal(true);
+        parent.kill(signal);
+        expect(await ends(pid)).to.equal(true);
+      })
+    );
+
+    it('ends if the server ends by itself', async () => {
+      const {stdout} = spawnSync(process.execPath, ['-e', server('setTimeout(() => process.exit(), 300);')], {encoding: 'utf8'});
+      expect(await ends(+stdout)).to.equal(true);
+    });
+
+    it('does not keep the server from its end', async () => {
+      delete process.env.OXCEL_CHILD;
+      const file = path.join(folder(), 'a.xlsx');
+      fs.writeFileSync(file, await fileOf([[1], [2]]));
+      const script = server('').replace(/Buffer\.from\([^)]*\)/, () => JSON.stringify(file));
+      const {stdout, status} = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: 10000});
+      expect([status, stdout.trim().split('\n').pop()]).to.deep.equal([0, '2']);
+    });
+  });
+
+  it('works in a server that is bundled, on another machine', function() {
+    if (!process.versions.bun || !isRust) this.skip();
+    this.timeout(60000);
+    const dir = folder();
+    const run = (...args) => {
+      const {stdout, stderr} = spawnSync(process.execPath, args, {encoding: 'utf8', cwd: dir, env: process.env});
+      return stdout + stderr;
+    };
+    fs.writeFileSync(
+      path.join(dir, 'server.js'),
+      `const {readRows} = require(${JSON.stringify(ROOT)});
+      (async () => {
+        for await (const {rows} of readRows(Buffer.from('a,b\\n1,2\\n'), {format: 'csv'})) console.log('rows', rows.length);
+      })().catch(error => console.log(error.code));`
+    );
+    run('build', 'server.js', path.join(ROOT, 'lib/isolated/oxcel-child.js'), '--target=bun', '--outdir=out', '--entry-naming=[name].[ext]');
+    // Bun writes the folder of each file into the bundle
+    const moved = fs.readFileSync(path.join(dir, 'out/server.js'), 'utf8').split(JSON.stringify(path.join(ROOT, 'lib/isolated')));
+    expect(moved.length).to.be.above(1);
+    fs.writeFileSync(path.join(dir, 'out/server.js'), moved.join('"/not/here"'));
+    process.env.OXCEL_BINARY = process.env.OXCEL_BINARY || path.join(ROOT, `native/oxcel.${verquire('engine/platform')()}.node`);
+    expect(run('out/server.js').trim()).to.equal('rows 2');
+    fs.renameSync(path.join(dir, 'out/oxcel-child.js'), path.join(dir, 'child.js'));
+    expect(run('out/server.js').trim()).to.equal('OXCEL_NOT_STARTED');
+    process.env.OXCEL_CHILD = path.join(dir, 'child.js');
+    expect(run('out/server.js').trim()).to.equal('rows 2');
+  });
+
+  describe('the caller', () => {
+    let file;
+    before(async () => {
+      const rows = [];
+      for (let i = 0; i < 30000; i++) rows.push([i, `text ${i}`]);
+      file = await fileOf(rows);
+    });
+
+    // the numbers of the children that this process starts
+    const childrenOf = async work => {
+      const childProcess = require('child_process');
+      const {ChildProcess} = childProcess;
+      const {kill} = ChildProcess.prototype;
+      const pids = new Set();
+      ChildProcess.prototype.kill = function(...args) {
+        pids.add(this.pid);
+        return kill.apply(this, args);
+      };
+      try {
+        await work();
+      } finally {
+        ChildProcess.prototype.kill = kill;
+      }
+      return [...pids];
+    };
+
+    it('may leave the loop, and the process ends at once', async () => {
+      const pids = await childrenOf(async () => {
+        for await (const {rows} of readRows(file)) if (rows.length) break;
+      });
+      expect(pids).to.have.length(1);
+      // `break` waits for it
+      expect(isAlive(pids[0])).to.equal(false);
+    });
+
+    it('may break in the loop, and the process ends at once', async () => {
+      const pids = await childrenOf(async () => {
+        try {
+          for await (const {rows} of readRows(file)) if (rows.length) throw new Error('of the caller');
+        } catch (error) {
+          expect(error.message).to.equal('of the caller');
+        }
+      });
+      expect(isAlive(pids[0])).to.equal(false);
+    });
+
+    it('may stop it with a signal: before, while it reads and between two blocks', async () => {
+      const reason = new Error('enough');
+      const stopped = new AbortController();
+      stopped.abort(reason);
+      expect(await errorOf(file, {signal: stopped.signal})).to.equal(reason);
+
+      process.env.OXCEL_CHILD = CHILD;
+      const reading = new AbortController();
+      setTimeout(() => reading.abort(), 200);
+      expect((await errorOf(Buffer.from('do:loop'), {signal: reading.signal})).name).to.equal('AbortError');
+      delete process.env.OXCEL_CHILD;
+
+      const between = new AbortController();
+      let blocks = 0;
+      const error = await (async () => {
+        for await (const {rows} of readRows(file, {signal: between.signal})) {
+          blocks += rows.length ? 1 : 0;
+          between.abort(reason);
+        }
+        return undefined;
+      })().catch(e => e);
+      expect([error, blocks]).to.deep.equal([reason, 1]);
+    });
+
+    it('may take its time with the rows', async () => {
+      let count = 0;
+      for await (const {rows} of readRows(file, {timeoutMs: 1500})) {
+        count += rows.length;
+        if (count <= 4000) await later(500);
+      }
+      expect(count).to.equal(30000);
+    });
+
+    it('waits for a place, for so long', async () => {
+      process.env.OXCEL_CHILD = CHILD;
+      const loop = Buffer.from('do:loop');
+      const first = codeOf(loop, {maxProcesses: 1, timeoutMs: 1000});
+      const busy = codeOf(loop, {maxProcesses: 1, timeoutMs: 300});
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new Error('enough')), 100);
+      const gone = errorOf(loop, {maxProcesses: 1, signal: controller.signal});
+      const next = all(file, {maxProcesses: 1, timeoutMs: 10000});
+      expect((await gone).message).to.equal('enough');
+      expect(await busy).to.equal('OXCEL_BUSY');
+      expect(await first).to.equal('OXCEL_TIMEOUT');
+      expect(Object.keys((await next).sheets.one)).to.have.length(30000);
+    });
+
+    it('may ask for many at the same time', async () => {
+      const small = await fileOf([[7]]);
+      const results = await Promise.all(Array.from({length: 8}, () => all(small, {maxProcesses: 3})));
+      results.forEach(({sheets}) => expect(sheets.one[1][1]).to.equal(7));
+    });
+  });
+});
