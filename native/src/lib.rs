@@ -307,16 +307,24 @@ impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
         let mut more = self.more.iter().flatten();
         let (mut text, mut at) = (self.text.as_str(), 0);
+        let is_ascii = |byte: u8| byte.is_ascii();
+        let mut ascii = write::Good::new(text, is_ascii);
         self.lengths
             .iter()
             .map(|length| {
                 // there is a character after each string, so this is the end of a piece
                 if at == text.len() {
                     text = more.next().map_or("", String::as_str);
+                    ascii = write::Good::new(text, is_ascii);
                     at = 0;
                 }
                 let from = at;
-                let to = from + bytes_of(&text.as_bytes()[from..], *length as usize);
+                let units = *length as usize;
+                let to = from
+                    + match ascii.has(from, from + units) {
+                        true => units,
+                        false => bytes_of(&text.as_bytes()[from..], units),
+                    };
                 at = to + 1;
                 &text[from..to]
             })
@@ -393,6 +401,7 @@ impl WritePart {
         if let Some(s) = &self.strings {
             return write::Data::Strings(write::Strings {
                 count: s.count,
+                whole: &s.list.text,
                 has_repeats: s.has_repeats,
                 list: s.list.list(),
                 rich: s

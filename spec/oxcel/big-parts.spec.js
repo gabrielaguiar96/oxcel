@@ -91,7 +91,7 @@ describe('a part that is too long for a string', () => {
         expect([strings.get(0), strings.get(1)]).to.deep.equal(['one', 'two']);
         const list = ['one', 'two'];
         const [part] = await older.write([{name: 'a', data: {strings: {count: 2, list, rich: new Map()}}}], 1);
-        expect(part.strings.list).to.deep.equal({text: 'one\ntwo\n', lengths: new Uint32Array([3, 3])});
+        expect(part.strings.list).to.deep.equal({text: 'one two ', lengths: new Uint32Array([3, 3])});
       } finally {
         if (before === undefined) delete process.env.OXCEL_BINARY;
         else process.env.OXCEL_BINARY = before;
