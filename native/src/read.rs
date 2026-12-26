@@ -705,7 +705,8 @@ fn parse_cell(
                     kind = if t == T::Str { RESULT } else { ERROR };
                     Some(s.strings.push(&decode(text)?) as f64)
                 }
-                T::Inline | T::Date => None,
+                // a shared string may be the result of a formula too
+                T::Inline | T::Date | T::Shared => None,
                 _ => {
                     kind = NUMBER;
                     to_number(text)
