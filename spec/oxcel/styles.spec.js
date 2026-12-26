@@ -381,6 +381,45 @@ describe('styles', () => {
     expect((await load(off)).worksheets[0].getCell('A1').alignment).to.deep.equal({horizontal: 'distributed'});
   });
 
+  it('of a row without cells stay', async () => {
+    const FILL = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFF0000'}};
+    const buffer = await patch(
+      await fileOf(ws => {
+        ws.addRow(['x']);
+        ws.getCell('B1').fill = FILL;
+      }),
+      {[SHEET]: xml => xml.replace('</sheetData>', `<row r="20" customFormat="1" s="${/r="B1" s="(\d+)"/.exec(xml)[1]}"/><row r="21"/></sheetData>`)}
+    );
+    const copy = await load(buffer);
+    const sheet = copy.addWorksheet('Copy');
+    sheet.model = {...copy.worksheets[0].model, id: sheet.id, name: 'Copy'};
+    expect(sheet.findRow(20).fill).to.deep.equal(FILL);
+
+    const wb = await load(buffer);
+    const [ws] = wb.worksheets;
+    expect(ws.findRow(20).fill).to.deep.equal(FILL);
+    ws.getRow(30).font = {bold: true};
+    const streamed = await streamOut(out => {
+      out.addRow(['x']).commit();
+      const row = out.getRow(20);
+      row.fill = FILL;
+      row.commit();
+      out.getRow(30).font = {bold: true};
+      out.getRow(30).commit();
+    });
+    const written = await wb.xlsx.writeBuffer();
+    for (const file of [written, streamed]) {
+      await check(file);
+      const all = await texts(file);
+      expect(all[SHEET].match(/<row r="\d+"/g)).to.deep.equal(['<row r="1"', '<row r="20"', '<row r="30"']);
+      const [read] = (await load(file)).worksheets;
+      expect(read.getRow(20).fill).to.deep.equal(FILL);
+      expect(read.getRow(30).font).to.deep.equal({bold: true});
+      expect(read.getCell('C20').fill).to.deep.equal(FILL);
+      expect(read.actualRowCount).to.equal(1);
+    }
+  });
+
   describe('and the theme', () => {
     const withoutTheme = async () =>
       patch(await fileOf(ws => ws.addRow([1])), {

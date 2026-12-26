@@ -188,7 +188,7 @@ All are environment variables, and all are optional.
 - A formula with the result `0`, `false` or `''` has it in `cell.value`, in `cell.text` and in a CSV. ExcelJS leaves it out, so a copy of the value loses it.
 - `cell.text` is a string for a link with rich text, and for the empty cells of a merge. ExcelJS gives an object or fails.
 - `copy.model = worksheet.model` copies the merges too, and the borders of all their cells. `mergeCells` is not needed any more.
-- A row that is hidden or in a group is in the file even if it has no cells. ExcelJS shows it again.
+- A row that is hidden, in a group or with a style is in the file even if it has no cells. ExcelJS shows it again, or loses the style.
 - A column with a width of 9 has it in the file, and a column with only a style has `defaultColWidth`. In ExcelJS the first one is lost, because 9 is what a column without a width says, and the second one gets 9. A width that Excel cannot read (`'20px'`, or more than 255) is left out or made smaller.
 - `worksheet.columns.push({...})` works like `worksheet.columns = [...]`.
 - Dynamic array formulas (`FILTER`, `SORT`, `UNIQUE`...) are still dynamic after you read a file and write it, with `isDynamic: true` in their value. ExcelJS makes them array formulas that fill only the cells of last time. The what-if data tables of a file stay too.
