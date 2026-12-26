@@ -355,13 +355,19 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
  formulas of tables, links like `#Old!A1`, charts, and what is kept from a file.
 
 * Without `workbook.moveFormulas` only the file changes. `cell.formula` still says `Old!A1`, also if you write again.
-* A name changes only if no sheet has it when you write the file. So formulas that you write yourself stay, and if you
-  add another sheet `Old`, the formulas are about that one.
-* So a name that goes from one sheet to another is about the new one. After `Feb` is `Mar` and `Jan` is `Feb`, a formula
-  with `Feb!A1` stays as it is, because `Feb` is there. The same goes for two sheets that change their names with each
-  other. Use `workbook.moveFormulas` for this. The charts go with their sheets.
+* A formula is read as in the last moment in which there was a sheet for each name in it. If all the names are there when
+  you write the file, that is now, and the formula stays. So formulas that you write yourself stay, and if you add
+  another sheet `Old`, the formulas are about that one.
+* If one of the names is gone, the formula is older, and all its names go with the sheets of that time. After `Feb` is
+  `Mar` and `Jan` is `Feb`, `Jan!A1+Feb!A1` is `Feb!A1+Mar!A1` in the file.
+* A formula with only `Feb!A1` stays as it is then, because `Feb` is there, and it is about another sheet than before. The
+  same goes for two sheets that change their names with each other. oxcel cannot know if you want that, so
+  `workbook.warnings` has an item with the feature `formulas` and the number of these formulas and links like `#Feb!A1`. With
+  `workbook.moveFormulas` they follow their sheets. The charts always do.
+* If the sheet with the old name was removed, there is no warning: the new sheet is in its place. Only if a formula knows
+  both of them, the one that is gone is `#REF!`.
 * With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
-  name can go from one sheet to another too. The links change only in the file, by the rule above.
+  name can go from one sheet to another too. The links change only in the file, by the rule above, with the same warning.
 * In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
   rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
 
@@ -2880,7 +2886,7 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to. |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to. |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`. |
-| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. |
+| useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. The styles of conditional formats are always written. |
 | defaultFont      | The font of the cells that have no font of their own. It can also be set later as `workbook.defaultFont`, before the first row is committed. Default is Calibri 11. |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 

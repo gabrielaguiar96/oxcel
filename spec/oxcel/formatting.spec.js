@@ -295,5 +295,38 @@ describe('conditional formatting', () => {
       expect(extRulesOf(streamed).length).to.equal(2);
       expect((await load(Buffer.concat(chunks))).worksheets[0].conditionalFormattings[0].rules.length).to.equal(3);
     });
+
+    // the style is of the rule, and not of a cell
+    ['a stream', 'a file'].forEach(way =>
+      it(`has its style without useStyles too, in ${way}`, async () => {
+        const styles = [
+          {font: {bold: true, color: {argb: 'FFFF0000'}}, numFmt: '0.000 "kg"'},
+          {fill: {type: 'pattern', pattern: 'solid', bgColor: {argb: 'FF00FF00'}}, numFmt: '0.00'},
+          {border: {top: {style: 'thin'}}, numFmt: '0.000 "kg"'},
+        ];
+        const chunks = [];
+        const stream = new PassThrough();
+        stream.on('data', chunk => chunks.push(chunk));
+        const isStream = way === 'a stream';
+        const writer = isStream ? new ExcelJS.stream.xlsx.WorkbookWriter({stream}) : new ExcelJS.Workbook();
+        const sheet = writer.addWorksheet('S');
+        sheet.getCell('A1').value = 5;
+        sheet.getCell('A1').font = {bold: true};
+        sheet.getCell('A2').value = new Date(Date.UTC(2026, 0, 2));
+        const rules = styles.map((style, i) => ({type: 'expression', priority: i + 1, formulae: [`A1>${i}`], style}));
+        sheet.addConditionalFormatting({ref: 'A1:A5', rules});
+        if (isStream) await writer.commit();
+        else chunks.push(await writer.xlsx.writeBuffer({useStyles: false}));
+        const [read] = (await load(Buffer.concat(chunks))).worksheets;
+        const found = read.conditionalFormattings[0].rules.map(({style}) => style);
+        expect(found[0].font).to.deep.equal({bold: true, color: {argb: 'FFFF0000'}});
+        expect(found[1].fill.bgColor).to.deep.equal({argb: 'FF00FF00'});
+        expect(found[2].border.top.style).to.equal('thin');
+        const formats = found.map(({numFmt}) => numFmt.formatCode || numFmt);
+        expect(formats).to.deep.equal(['0.000 "kg"', '0.00', '0.000 "kg"']);
+        expect((read.getCell('A1').font || {}).bold).to.equal(undefined);
+        expect(read.getCell('A2').value).to.be.an.instanceof(Date);
+      })
+    );
   });
 });
