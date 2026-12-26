@@ -16,7 +16,8 @@ const CHANGES = [
   [/^\[Content_Types\]/, xml => xml.replace(/image\/x-(emf|wmf)/g, 'image/$1')],
   [/^xl\/drawings\/drawing\d+\.xml$/, drawing],
   [/^xl\/drawings\/_rels\//, () => ''],
-  // ExcelJS gives all notes the same size
+  // ExcelJS gives all notes the same size, and the same author
+  [/^xl\/comments\d+\.xml$/, xml => xml.replace(/<authors>.*?<\/authors>/, '').replace(/authorId="\d+"/g, '')],
   [/^xl\/drawings\/vmlDrawing\d+\.vml$/, xml => xml.replace(/width:[\d.]+pt;height:[\d.]+pt/g, '').replace(/<x:Anchor>[^<]*/g, '')],
 ];
 

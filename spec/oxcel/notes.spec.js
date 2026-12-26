@@ -206,3 +206,50 @@ describe('the size of a note', () => {
     }
   });
 });
+
+describe('the author of a note', () => {
+  const authors = ({text}) => {
+    const all = [...text(COMMENTS).matchAll(/<author>(.*?)<\/author>/g)].map(([, name]) => name);
+    return [all, [...text(COMMENTS).matchAll(/authorId="(\d+)"/g)].map(([, id]) => all[id])];
+  };
+  const fill = ws => {
+    const texts = [{text: 'a'}, {text: 'b'}];
+    [1, 2, 3, 4].forEach(n => ws.addRow([n]));
+    ws.getCell('A1').note = 'x';
+    ws.getCell('A2').note = {texts, author: 'Ana & Bia'};
+    ws.getCell('A3').note = {texts: [{text: 'y'}], author: 'Rui'};
+    ws.getCell('A4').note = {texts, author: 'Ana & Bia'};
+  };
+  const EXPECTED = [['Author', 'Ana &amp; Bia', 'Rui'], ['Author', 'Ana &amp; Bia', 'Rui', 'Ana &amp; Bia']];
+
+  it('is there after load and write', async () => {
+    const wb = new ExcelJS.Workbook();
+    fill(wb.addWorksheet('S'));
+    expect(authors(await write(wb))).to.deep.equal(EXPECTED);
+    const again = await load(await wb.xlsx.writeBuffer());
+    const ws = again.worksheets[0];
+    expect(ws.getCell('A1').note).to.equal('x');
+    expect(ws.getCell('A2').note.author).to.equal('Ana & Bia');
+    expect(ws.getCell('A3').note).to.equal('y');
+    expect(authors(await write(again))).to.deep.equal(EXPECTED);
+  });
+
+  it('is there in a streaming writer', async () => {
+    const buffer = await streamed(wb => {
+      const ws = wb.addWorksheet('S');
+      fill(ws);
+      ws.commit();
+    });
+    expect(authors(await check(buffer))).to.deep.equal(EXPECTED);
+  });
+
+  it('can be missing in a file', async () => {
+    const buffer = await patchFile(await file(), {
+      [COMMENTS]: xml => xml.replace(/<authors>.*<\/authors>/, '<authors><author/><author>Z</author></authors>').replace('authorId="0"', 'authorId="7"'),
+    });
+    const again = await load(buffer);
+    expect(again.worksheets[0].getCell('A1').note).not.to.have.property('author');
+    expect(again.worksheets[0].getCell('B9').note).not.to.have.property('author');
+    expect(authors(await write(again))).to.deep.equal([['Author'], ['Author', 'Author']]);
+  });
+});

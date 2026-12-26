@@ -405,6 +405,7 @@ export type CellValue =
 		margins?: Partial<CommentMargins>;
 		protection?: Partial<CommentProtection>;
 		editAs?: CommentEditAs;
+		author?: string;
 		/**
 		 * the size of the box, in pixels at 96 dpi
 		 */

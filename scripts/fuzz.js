@@ -99,9 +99,10 @@ const breakPart = async (bytes, next) => {
   return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
-// the order of the keys does not matter. ExcelJS has no `preserved` and no `look`, and no `size` of a note: it loses what is there
+// the order of the keys does not matter. ExcelJS has no `preserved` and no `look`, and no `size` and no `author` of a note: it loses what is there
 const LOST = ['preserved', 'look', 'size'];
 const sorted = (key, value) => {
+  if (key === 'author') return undefined;
   if (LOST.includes(key) && value && typeof value === 'object' && !Array.isArray(value)) return undefined;
   return value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))

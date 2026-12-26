@@ -1160,6 +1160,7 @@ The following table defines the properties supported by cell comments.
 | margins | N        | {}  | Determines the value of margins for automatic or custom cell comments
 | protection   | N        | {} | Specifying the lock status of objects and object text using protection attributes |
 | editAs   | N        | 'absolute' | Use the 'editAs' attribute to specify how the annotation is anchored to the cell  |
+| author   | N        | 'Author' | Who wrote the comment |
 | size     | N        | {width: 124, height: 82} | The size of the box of the comment, in pixels at 96 dpi |
 
 ### Cell Comments Size
@@ -1173,7 +1174,7 @@ ws.getCell('B1').note = {
 };
 ```
 
-Note: after a file is read, a comment that is only text is a string. It has no `size` then, but the file that is written has the same size.
+Note: after a file is read, a comment that is only text is a string. It has no `size` and no `author` then, but the file that is written has the same ones.
 
 ### Cell Comments Margins
 
