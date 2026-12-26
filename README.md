@@ -2,7 +2,7 @@
 
 A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a Rust engine. Same API, same content in the files, a fraction of the time and memory.
 
-> **Beta.** Test it with your own files before you rely on it. The numbers below are provisional.
+> **Not released yet.** The main package is not on npm, so the install commands below do not work for now. The numbers are provisional too.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/gabrielaguiar96/oxcel/main/docs/benchmark-dark.svg">
