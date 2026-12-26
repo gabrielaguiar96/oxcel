@@ -389,6 +389,31 @@ describe('WorkbookWriter, the same as ExcelJS', function() {
     expectSameParts(await parts(Buffer.concat(chunks)), expected);
   });
 
+  it('more rows without a style than the list of them has room for', async () => {
+    const MANY = 100010;
+    await same({useStyles: true}, wb => {
+      const ws = wb.addWorksheet('a');
+      for (let i = 1; i <= MANY; i++) {
+        const row = ws.getRow(i);
+        row.getCell(1).value = i < MANY - 5 ? i : DATE;
+        row.commit();
+      }
+    });
+  });
+
+  it('wide rows, then many with one cell, then wide ones again', async () => {
+    await same({}, wb => {
+      const ws = wb.addWorksheet('a');
+      const add = (count, width) => {
+        for (let i = 0; i < count; i++) ws.addRow(Array.from({length: width}, (_, c) => i * c)).commit();
+      };
+      add(600, 20);
+      add(30000, 1);
+      add(10, 9000);
+      add(3000, 3);
+    });
+  });
+
   it('commit fails if the output does', async () => {
     const stream = new Writable({
       write(chunk, encoding, callback) {

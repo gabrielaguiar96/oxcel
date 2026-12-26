@@ -296,6 +296,13 @@ describe('conditional formatting', () => {
       expect((await load(Buffer.concat(chunks))).worksheets[0].conditionalFormattings[0].rules.length).to.equal(3);
     });
 
+    it('takes the number format of a cell away', async () => {
+      const style = {numFmt: 'General'};
+      const bytes = await book({type: 'expression', formulae: ['A1>5'], style}).xlsx.writeBuffer();
+      const xml = await rawXmlOf(await load(bytes), 'xl/styles.xml');
+      expect(xml).to.contain('<dxf><numFmt numFmtId="0" formatCode="General"/></dxf>');
+    });
+
     // the style is of the rule, and not of a cell
     ['a stream', 'a file'].forEach(way =>
       it(`has its style without useStyles too, in ${way}`, async () => {
