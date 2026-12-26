@@ -52,6 +52,52 @@ describe('the index of ranges', () => {
       }
     }
   });
+
+  it('knows the ranges that go and come back many times without a look, and keeps no old ones', () => {
+    const index = new RangeIndex();
+    const all = Array.from({length: 50}, (_, i) => ({top: i + 1, left: 1, bottom: i + 1, right: 3}));
+    all.forEach(range => index.add(range));
+    for (let round = 0; round < 40; round++) {
+      // from the second time on, some of them stay
+      all.forEach((range, i) => {
+        if (round && i % 7 === round % 7) return;
+        index.remove(range);
+        range.top += 1;
+        range.bottom += 1;
+        index.add(range);
+      });
+      if (round % 13 === 5) all.forEach(({top}) => expect(index.findAt(top, 2)).to.include({top}));
+      // eslint-disable-next-line no-underscore-dangle
+      expect(index._waiting.length).to.be.below(170);
+    }
+    expect(index.size).to.equal(50);
+    const tops = new Set(all.map(({top}) => top));
+    for (let row = 1; row < 100; row++) expect(!!index.findAt(row, 1), `row ${row}`).to.equal(tops.has(row));
+    all.forEach(range => index.remove(range));
+    expect(index.findAt(all[0].top, 1)).to.equal(undefined);
+  });
+
+  it('finds one that moves only in its new place', () => {
+    const index = new RangeIndex();
+    const range = {top: 63, left: 1, bottom: 63, right: 2};
+    index.add(range);
+    expect(index.findAt(63, 2)).to.equal(range);
+    [64, 63, 5000, 1].forEach(to => {
+      const from = range.top;
+      index.lift(range);
+      expect(index.findAt(from, 1)).to.equal(undefined);
+      range.top = to;
+      range.bottom = to;
+      expect(index.findAt(to, 1)).to.equal(undefined);
+      index.put(range);
+      if (to === 63) return;
+      expect(index.findAt(from, 1)).to.equal(undefined);
+      expect(index.findAt(to, 1)).to.equal(range);
+    });
+    index.remove(range);
+    expect(index.findAt(1, 1)).to.equal(undefined);
+    expect(index.size).to.equal(0);
+  });
 });
 
 describe('merged cells', function() {
