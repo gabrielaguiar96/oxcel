@@ -153,37 +153,70 @@ const boxText = (text, runs = [[0, 0], [text.length, 0]], flags = 0x212) =>
     record(0x3c, characters(text)),
     record(0x3c, ...runs.map(([at, id]) => u16(at, id, 0, 0)))
   );
-// `shapes` is a list of {type, flags, props, anchor, object, text}
-const drawing = shapes => {
-  // the text comes after an empty piece at the end of the shape, and has a record for that piece
-  const mark = art(0xf00d, 0, 0);
-  const pieces = shapes.map(({type = 75, flags = 0xa00, props = [], more = [], anchor, text}, i) =>
-    art(
-      0xf004,
-      0,
-      15,
-      art(0xf00a, type, 2, u32(1025 + i, flags)),
+// The rules of the lines that hold on to other shapes: {line, from: [shape, point], to: [shape, point]}
+const connections = rules =>
+  art(
+    0xf005,
+    rules.length,
+    15,
+    ...rules.map(({line, from, to}, i) => art(0xf012, 0, 1, u32(i + 1, from[0], to[0], line, from[1], to[1])))
+  );
+// `shapes` is a list of {type, flags, id, props, anchor or child, object, text}. One with `children` is a
+// group, and `box` is its size for them. What is for Excel is in records of its own, that cut the drawing
+const drawing = (shapes, rules) => {
+  let last = 1024;
+  // each part is some bytes, or {record}
+  const join = (kind, instance, version, parts) => {
+    const size = parts.reduce((sum, {record: own, length}) => sum + (own ? 0 : length), 0);
+    return [cat(u16((instance << 4) | version, kind), u32(size)), ...parts];
+  };
+  const shapeOf = shape => {
+    const {type = 75, props = [], more = [], anchor, child, object: own, text, children, box} = shape;
+    const {flags = children ? 0x201 : 0xa00, id = ++last} = shape;
+    const parts = join(0xf004, 0, 15, [
+      ...(children ? [art(0xf009, 0, 1, u32(...box))] : []),
+      art(0xf00a, children ? 0 : type, 2, u32(id, flags)),
       options(props),
       ...more,
-      art(0xf010, 0, 0, u16(...anchor)),
+      child ? art(0xf00f, 0, 0, u32(...child)) : art(0xf010, 0, 0, u16(...anchor)),
       art(0xf011, 0, 0),
-      text ? mark : Buffer.alloc(0)
-    )
-  );
+      {record: own},
+      ...(text ? [art(0xf00d, 0, 0), {record: text}] : []),
+    ]);
+    return children ? join(0xf003, 0, 15, [...parts, ...children.flatMap(shapeOf)]) : parts;
+  };
   const root = art(0xf004, 0, 15, art(0xf009, 0, 1, u32(0, 0, 0, 0)), art(0xf00a, 0, 2, u32(1024, 5)));
-  const info = art(0xf008, 1, 0, u32(shapes.length + 1, 1024 + shapes.length));
-  const all = art(0xf002, 0, 15, info, art(0xf003, 0, 15, root, ...pieces));
-  const start = all.subarray(0, all.length - cat(...pieces).length);
-  return cat(
-    ...shapes.map(({object: own, text}, i) => {
-      const piece = i ? pieces[i] : cat(start, pieces[i]);
-      if (!text) return cat(record(0xec, piece), own);
-      return cat(record(0xec, piece.subarray(0, piece.length - mark.length)), own, record(0xec, mark), text);
-    })
-  );
+  const pieces = shapes.flatMap(shapeOf);
+  const info = art(0xf008, 1, 0, u32(last - 1023, last));
+  const all = join(0xf002, 0, 15, [
+    info,
+    ...join(0xf003, 0, 15, [root, ...pieces]),
+    ...(rules ? [connections(rules)] : []),
+  ]);
+  const records = [];
+  let bytes = [];
+  const flush = () => {
+    if (bytes.length) records.push(record(0xec, ...bytes));
+    bytes = [];
+  };
+  all.forEach(part => {
+    if (!part.record) {
+      bytes.push(part);
+      return;
+    }
+    flush();
+    records.push(part.record);
+  });
+  flush();
+  return cat(...records);
 };
+// What all the shapes of the workbook look like if they do not say it
+const usualShape = props => record(0xeb, art(0xf000, 0, 15, options(props)));
+// a list in a property
+const list = (each, ...values) =>
+  cat(u16(values.length / (each === 8 ? 2 : 1), values.length, each), ...values.map(value => (each === 2 ? u16(value) : u32(value))));
 // the pictures of the workbook. Each is {kind, instance, data}
-const pictures = list =>
+const pictures = blips =>
   record(
     0xeb,
     art(
@@ -192,9 +225,9 @@ const pictures = list =>
       15,
       art(
         0xf001,
-        list.length,
+        blips.length,
         15,
-        ...list.map(({kind, instance, data}) => {
+        ...blips.map(({kind, instance, data}) => {
           const blip = art(kind, instance, 0, data);
           return art(0xf007, 6, 2, u8(6, 6), Buffer.alloc(16), u16(255), u32(blip.length, 1, 0), u8(0, 0, 0, 0), blip);
         })
@@ -207,5 +240,7 @@ module.exports = {
   object,
   boxText,
   drawing,
+  usualShape,
+  list,
   pictures,
 u8, u16, u32, f64, cat, record, characters, text8, text16, BOF, EOF, font, format, xf, number, label, shared, formula, container, stream, file};
