@@ -566,6 +566,13 @@ describe('the .xls of Excel 97 to 2003', () => {
       const workbook = await load(X.file([X.number(0, 0, 1), merge([0, 2, 0, 2], [1, 5, 1, 5], [4, 3, 0, 0], [7, 7, 0, 1])]));
       expect(workbook.worksheets[0].model.merges).to.deep.equal(['A1:C3', 'A8:B8']);
       expect(workbook.warnings[0]).to.include({feature: 'mergedCells', count: 2});
+      // it knows them as the ones of any other sheet
+      const [worksheet] = workbook.worksheets;
+      expect(() => worksheet.mergeCells('C3:D4')).to.throw('already merged');
+      worksheet.unMergeCells('B2');
+      expect(worksheet.model.merges).to.deep.equal(['A8:B8']);
+      worksheet.mergeCells('C3:D4');
+      expect(worksheet.getCell('D4').master.address).to.equal('C3');
       await load(await workbook.xlsx.writeBuffer());
     });
 

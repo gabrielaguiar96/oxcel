@@ -54,4 +54,47 @@ describe('cells', () => {
     worksheet.getCell('E1').value = {sharedFormula: 'D1', result: 0};
     expect((await workbook.csv.writeBuffer()).toString()).to.equal('0,false,,0,0');
   });
+
+  it('keep what the model of another says, and do not share it', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const source = workbook.addWorksheet('S');
+    const date = new Date(Date.UTC(2020, 1, 3));
+    const values = ['text', '', 5, 0, true, false, date, {richText: [{text: 'rich'}]}, {error: '#N/A'}, {text: 'x', hyperlink: 'http://a.b'}, {formula: 'A9', result: 7}, {formula: 'A9'}];
+    source.addRow(values);
+    source.getCell('A1').font = {bold: true};
+    source.getCell('C1').note = 'note';
+    const copy = workbook.addWorksheet('copy');
+    copy.model = {...source.model, name: 'copy'};
+    const look = worksheet => worksheet.getRow(1).values.slice(1);
+    expect(look(copy)).to.deep.equal(values);
+    expect(copy.getCell('A1').font).to.deep.equal({bold: true});
+    expect(copy.getCell('C1').note).to.equal('note');
+    expect(copy.model.rows).to.deep.equal(source.model.rows);
+    source.insertRow(1, ['new']);
+    source.getCell('A2').value = 'other';
+    expect(look(copy)).to.deep.equal(values);
+    expect(copy.model.rows[0].cells.map(({address}) => address)).to.deep.equal([...'ABCDEFGHIJKL'].map(letter => `${letter}1`));
+    const again = await load(await workbook.xlsx.writeBuffer());
+    expect(again.getWorksheet('copy').getCell('A1').value).to.equal('text');
+    expect(again.getWorksheet('copy').getCell('G1').value).to.deep.equal(date);
+  });
+
+  it('have the model that the user gives, as in ExcelJS', () => {
+    const {ValueType: Types} = ExcelJS;
+    const cell = sheet().getCell('B2');
+    const models = [
+      {address: 'B2', type: Types.Number, value: 5, style: {}},
+      {address: 'C7', type: Types.Number, value: 5, style: {}},
+      {type: Types.String, value: 'x', style: {}},
+      {address: 'B2', type: Types.String, value: 5, style: {}},
+      {address: 'B2', type: Types.Number, value: 5, style: {}, extra: 1},
+    ];
+    models.forEach(model => {
+      cell.value = {formula: 'A1'};
+      cell.model = model;
+      expect(cell.model).to.deep.equal(model);
+      expect(cell.value).to.equal(model.value);
+      expect(cell.address).to.equal('B2');
+    });
+  });
 });

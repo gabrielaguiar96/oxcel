@@ -83,4 +83,28 @@ describe('XmlStream', () => {
     xmlStream.closeNode();
     expect(xmlStream.xml).to.equal('<root in="1" also="2"><valid/></root>');
   });
+
+  it('rolls back to where it was in a long document', () => {
+    const long = 'a'.repeat(1000);
+    const xmlStream = new XmlStream();
+    xmlStream.openNode('root');
+    xmlStream.leafNode('first', undefined, long);
+    xmlStream.leafNode('second', {n: 1});
+    const {cursor} = xmlStream;
+    expect(xmlStream.addRollback()).to.equal(cursor);
+    for (let i = 0; i < 5; i++) xmlStream.leafNode('gone', {i}, long);
+    xmlStream.openNode('open');
+    expect(xmlStream.cursor).to.be.above(cursor + 5000);
+    xmlStream.rollback();
+    expect(xmlStream.cursor).to.equal(cursor);
+    xmlStream.leafNode('third', undefined, 0);
+    expect(xmlStream.xml).to.equal(`<root><first>${long}</first><second n="1"/><third>0</third></root>`);
+  });
+
+  it('keeps the lines of an attribute, and drops what XML does not take', () => {
+    const xmlStream = new XmlStream();
+    xmlStream.openNode('root', {a: 'x\ty\r\nz', b: undefined, c: false, d: 0, e: '', f: '\u0001\uffff.'});
+    xmlStream.writeText('x\ty\nz\u0001 < 1');
+    expect(xmlStream.xml).to.equal('<root a="x&#9;y&#13;&#10;z" c="false" d="0" e="" f=".">x\ty\nz &lt; 1</root>');
+  });
 });
