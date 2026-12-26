@@ -636,6 +636,32 @@ describe('what an .xls has around its cells', () => {
       expect(breaksOf(files.parts)).to.deep.equal(breaksOf(files.originalParts));
     });
 
+    it('the new file has the criteria of the filters, the breaks of columns and the password', () => {
+      [1, 2].forEach(i => {
+        const [old, now] = [files.originalParts, files.parts].map(parts => parts[`xl/worksheets/sheet${i}.xml`]);
+        expect(find(now, 'sheetPr')).to.include('filterMode="1"');
+        // LibreOffice wrote only the first value of the list with `a` and `b`
+        const valuesOf = xml => find(xml, 'autoFilter').match(/(ref|colId|val|and|blank)="[^"]*"/g);
+        expect(valuesOf(now)).to.deep.equal(valuesOf(old).filter(value => value !== 'val="b"'));
+      });
+      const [old, now] = [files.originalParts, files.parts].map(parts => parts['xl/worksheets/sheet3.xml']);
+      expect(find(old, 'sheetProtection')).to.include('password="DAA7"');
+      expect(find(now, 'sheetProtection')).to.include('password="DAA7"');
+      const breaksOf = xml => find(xml, 'colBreaks').match(/<brk id="\d+"/g);
+      expect(breaksOf(old)).to.have.length(2);
+      expect(breaksOf(now)).to.deep.equal(breaksOf(old));
+    });
+
+    it('the new file has the properties that the user made', () => {
+      const valueOf = (parts, name) => (new RegExp(`name="${name}"><vt:\\w+>([^<]*)<`).exec(parts['docProps/custom.xml']) || [])[1];
+      ['Checked', 'Num'].forEach(name => {
+        expect(valueOf(files.originalParts, name)).to.be.a('string');
+        expect(valueOf(files.parts, name)).to.equal(valueOf(files.originalParts, name));
+      });
+      expect(files.parts['_rels/.rels']).to.include('docProps/custom.xml');
+      expect(files.parts['[Content_Types].xml']).to.include('/docProps/custom.xml');
+    });
+
     it('title, author and the properties of the user', () => {
       ['title', 'subject', 'creator', 'keywords', 'description'].forEach(name => {
         expect(files.workbook[name]).to.equal(files.original[name]);
