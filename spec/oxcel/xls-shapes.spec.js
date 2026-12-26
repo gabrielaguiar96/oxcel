@@ -469,6 +469,10 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
       expect(xml.match(/<a:pattFill prst="\w+"/g).map(text => text.slice(18, -1))).to.deep.equal(['wdUpDiag', 'pct25', 'pct25']);
       expect(find(xml, 'a:pattFill')).to.match(/FF0000.*00FF00/);
       expect(warningsOf(workbook)).to.deep.equal([['shapeParts', 1]]);
+      // without a name of its own, Excel 2003 has it in the text for the blind
+      const other = await save([X.drawing([box([[384, 1], [390, 1], [897, wide('Weave')]])])], {globals});
+      expect(other.xml).to.include('<a:pattFill prst="weave">');
+      expect(warningsOf(other.workbook)).to.deep.equal([]);
     });
 
     it('those that are not read are in the warnings, and the others are there', async () => {
