@@ -194,7 +194,7 @@ app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (reque
 });
 ```
 
-It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
+It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state, type}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
 
 | Option | What it does | Default |
 | --- | --- | --- |
@@ -203,10 +203,10 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `maxProcesses` | How many files are read at the same time. The others wait for their turn, for `timeoutMs` at most. | 2 |
 | `maxResultMB` | About how much memory all the rows may need in your server, if you keep them. A small file can repeat a long text in millions of cells. | `memoryMB` |
 | `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. In merged cells each one has the value of the first. | No limit |
-| `sheets` | Only these, by name or by place from 1: `['Data', 2]`. The cells of the others are not read, and `maxSheets` does not count them. One that is not there is an error. | All |
+| `sheets` | Only these, by name or by place from 1: `['Data', 2]`. The places are those of `listSheets`. The cells of the others are not read, and `maxSheets` does not count them. One that is not there, or that has no rows, like a chart sheet, is an error. | All worksheets |
 | `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. | |
 | `format` | `'csv'` or `'excel'`. Only the name of a path that ends with `.csv` says that it is a CSV, so a `Buffer` with one needs this. | `'excel'` |
-| `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`. No functions: they cannot go to another process. | |
+| `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`, for example `{parserOptions: {delimiter: ';', encoding: 'windows-1252'}}`. No functions: they cannot go to another process. An option that is not known is an error. | [See below](#a-csv) |
 | `signal` | An `AbortSignal` that stops the read. | |
 
 | `error.code` | What happened |
@@ -214,7 +214,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_MEMORY` | The file needs more memory than `memoryMB`, or grows more than `OXCEL_MAX_UNPACKED_MB`, or its rows have more than `maxResultMB` |
 | `OXCEL_TIMEOUT` | It took longer than `timeoutMs` |
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
-| `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for |
+| `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for, or that sheet has no rows |
 | `OXCEL_PASSWORD` | It has a password |
 | `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
@@ -227,11 +227,13 @@ A path that cannot be opened has the code of the system, like `ENOENT`. An abort
 
 ```js
 const {sheets, hasMacros} = await listSheets(file);
-// [{id: 1, name: 'Data', state: 'visible'}, {id: 2, name: 'Lists', state: 'hidden'}]
+// [{id: 1, name: 'Data', state: 'visible', type: 'worksheet'}, {id: 2, name: 'Panel', state: 'visible', type: 'chartsheet'}]
 if (hasMacros) throw new Error('Send a file without macros');
-const visible = sheets.filter(({state}) => state === 'visible').map(({name}) => name);
+const visible = sheets.filter(({state, type}) => state === 'visible' && type === 'worksheet').map(({name}) => name);
 for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 ```
+
+The list has the sheets in the order of Excel, also those without rows: their `type` is `chartsheet`, `dialogsheet` or `macrosheet`. A `readRows` without `sheets` leaves these out, and `maxSheets` does not count them. In a "Strict Open XML" file they are not in the list.
 
 `hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
@@ -242,6 +244,17 @@ for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 - **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files. Your server does not trust it: what it sends is JSON, and the server checks its size, its order and each value, and counts your limits again.
 - **Time.** Each read has a new process, and nothing of a file is there for the next one. That costs 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
 - It is not in the browser. It is tested with Node 18, 20 and 24 and with Bun.
+
+### A CSV
+
+A CSV does not say how it was written, and Excel writes it in the way of each country. So `readRows` looks at the file first. Each block has what it took: `csv: {delimiter: ';', encoding: 'utf8'}`.
+
+- **Delimiter.** It is the one of `parserOptions`, if there is one. Else it is that of a first line `sep=;`, that only Excel knows and that is no row. Else the first line with a text decides: if it has no comma out of quotes, but semicolons or tabs, it is the one that it has more of. All others have a comma. If that is not sure, because more lines have as many semicolons or tabs, like `10,5;20` or the lines after a title, each block has a warning with the feature `delimiter`. Then pass a `delimiter`.
+- **Encoding.** A file that starts with the mark of UTF-8 or UTF-16 is read in that one, whatever you say. The others are in UTF-8, or in the `encoding` of `parserOptions`: `utf8`, `utf16le`, `utf16be`, `latin1` or `windows-1252`. Nobody can be sure of the encoding of a file without a mark, so `readRows` does not guess. If the text is not in UTF-8, each block has a warning with the feature `encoding`, that says what to do.
+- A number like `1.234,50` stays a text, and so does a date that is not in `dateFormats`.
+- `05-03-2026` is the 3rd of May, as in ExcelJS. For the dates of Brazil and most of Europe, pass `csv: {dateFormats: ['DD/MM/YYYY', 'DD-MM-YYYY', 'YYYY-MM-DD']}`.
+
+`workbook.csv` does none of this: it has a comma and UTF-8 if you do not say something else, like ExcelJS.
 
 ### In a bundle
 
