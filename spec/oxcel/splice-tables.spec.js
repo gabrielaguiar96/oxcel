@@ -187,6 +187,61 @@ describe('the tables of a sheet', () => {
     });
   });
 
+  Object.keys(KINDS).forEach(kind => {
+    it(`follow with their formulas where nothing else moves: ${kind}`, async () => {
+      const rows = [['x', 1, {formula: '$G$50', result: 5}]];
+      const {workbook, worksheet, table} = await KINDS[kind]({rows});
+      workbook.moveFormulas = true;
+      table.getColumn(2).calculatedColumnFormula = 'S!$G$50*2';
+      table.commit();
+      const other = workbook.addWorksheet('Other');
+      other.addTable({
+        name: 'Two',
+        ref: 'A1',
+        columns: [{name: 'a', calculatedColumnFormula: 'S!$G$50+G50'}],
+        rows: [[{formula: 'S!$G$50+G50', result: 5}]],
+      });
+      const two = other.getTable('Two');
+      worksheet.insertRow(20, ['x']);
+      // it is still to do if the option is off then
+      workbook.moveFormulas = false;
+      worksheet.insertRow(1, ['x']);
+      expect(table.getColumn(2).calculatedColumnFormula).to.equal('S!$G$51*2');
+      expect(two.getColumn(0).calculatedColumnFormula).to.equal('S!$G$51+G50');
+      table.addRow(['y', 2, 3]);
+      table.commit();
+      two.addRow([1]);
+      two.commit();
+      expect(worksheet.getCell('D4').value).to.deep.equal({formula: '$G$51', result: 5});
+      expect(other.getCell('A2').value).to.deep.equal({formula: 'S!$G$51+G50', result: 5});
+    });
+
+    [true, false].forEach(isOn => {
+      it(`lose a column that others use, ${isOn ? 'with' : 'without'} the option: ${kind}`, async () => {
+        const formula = 'Sales[[#This Row],[b]]*2';
+        const columns = [{name: 'a'}, {name: 'b'}, {name: 'c', calculatedColumnFormula: formula}, {name: 'd'}];
+        const list = [...columns];
+        const {workbook, worksheet, table} = await KINDS[kind]({
+          columns,
+          rows: [['x', 1, {formula, result: 2}, 4], ['y', 2, {formula, result: 4}, 5]],
+        });
+        workbook.moveFormulas = isOn;
+        worksheet.getCell('D3').font = {bold: true};
+        worksheet.getCell('D4').note = 'note';
+        worksheet.getCell('E3').value = {formula: 'D3', result: 2};
+        worksheet.spliceColumns(3, 1);
+        expect(columns).to.deep.equal(list);
+        expect(table.getColumn(1).calculatedColumnFormula).to.equal('#REF!*2');
+        table.addRow(['z', 1, 1]);
+        table.commit();
+        expect(worksheet.getCell('C3').font).to.deep.equal({bold: true});
+        expect(worksheet.getCell('C4').note).to.equal('note');
+        expect(worksheet.getCell('C4').formula).to.equal(isOn ? '#REF!*2' : formula);
+        expect(worksheet.getCell('D5').value).to.equal(1);
+      });
+    });
+  });
+
   it('do not go over the end of the sheet', () => {
     const {worksheet, table} = make({ref: 'B1048573'});
     expect(() => worksheet.insertRow(1, ['x'])).to.throw('there is no space for the table Sales at the end of the sheet');
