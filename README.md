@@ -201,6 +201,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `maxProcesses` | How many files are read at the same time. The others wait for their turn, for `timeoutMs` at most. | 2 |
 | `maxResultMB` | About how much memory all the rows may need in your server, if you keep them. A small file can repeat a long text in millions of cells. | `memoryMB` |
 | `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. In merged cells each one has the value of the first. | No limit |
+| `sheets` | Only these, by name or by place from 1: `['Data', 2]`. The cells of the others are not read, and `maxSheets` does not count them. One that is not there is an error. | All |
 | `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. | |
 | `format` | `'csv'` or `'excel'`. Only the name of a path that ends with `.csv` says that it is a CSV, so a `Buffer` with one needs this. | `'excel'` |
 | `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`. No functions: they cannot go to another process. | |
@@ -211,6 +212,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_MEMORY` | The file needs more memory than `memoryMB`, or grows more than `OXCEL_MAX_UNPACKED_MB`, or its rows have more than `maxResultMB` |
 | `OXCEL_TIMEOUT` | It took longer than `timeoutMs` |
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
+| `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for |
 | `OXCEL_PASSWORD` | It has a password |
 | `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
@@ -218,6 +220,18 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_NOT_STARTED` | The process did not start, or [its file](#in-a-bundle) is not there |
 
 A path that cannot be opened has the code of the system, like `ENOENT`. An abort gives the reason of the signal.
+
+`listSheets` tells you what is in a file before you read its rows. It does not read the cells, so it is quick for a big file too. It has the same process, the same errors, and the options `memoryMB`, `timeoutMs`, `maxProcesses`, `maxSheets`, `signal`, `format` and `csv`.
+
+```js
+const {sheets, hasMacros} = await listSheets(file);
+// [{id: 1, name: 'Data', state: 'visible'}, {id: 2, name: 'Lists', state: 'hidden'}]
+if (hasMacros) throw new Error('Send a file without macros');
+const visible = sheets.filter(({state}) => state === 'visible').map(({name}) => name);
+for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
+```
+
+`hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
 - **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
 - **Dates** of a CSV are in UTC, as those of an Excel file always are. `workbook.csv.read` uses the time zone of the server.

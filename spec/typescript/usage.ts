@@ -9,7 +9,9 @@ import {
   Column,
   Image,
   ImagePosition,
+  IsolatedReadError,
   PaperSize,
+  PlainValue,
   Range,
   Row,
   TableProperties,
@@ -17,6 +19,8 @@ import {
   Workbook,
   Worksheet,
   stream,
+  listSheets,
+  readRows,
 } from '../../index';
 import * as Index from '../../index';
 
@@ -173,4 +177,19 @@ export function charts(): Chart[] {
   new stream.xlsx.WorkbookWriter({}).addWorksheet('one').addChart(options, {tl: {col: 1, row}});
   worksheet.removeChart(chart);
   return worksheet.getCharts();
+}
+
+export async function strangers(file: Uint8Array): Promise<PlainValue[]> {
+  const {sheets, hasMacros} = await listSheets(file, {timeoutMs: 5000});
+  if (hasMacros || sheets[0].state !== 'visible') return [];
+  const found: PlainValue[] = [];
+  try {
+    for await (const {sheet, rows} of readRows(file, {values: 'plain', sheets: [sheets[0].name, 2], maxRows: 100})) {
+      for (const {number, values} of rows) found.push(sheet.name, number, values[1]);
+    }
+    for await (const {rows} of readRows('a.csv', {format: 'csv'})) rows[0].values[1] = {formula: 'A1'};
+  } catch (error) {
+    if (!(error instanceof IsolatedReadError) || error.code !== 'OXCEL_LIMIT') throw error;
+  }
+  return found;
 }

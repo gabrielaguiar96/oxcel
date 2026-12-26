@@ -49,6 +49,7 @@ pub struct XlsWorkbook {
 pub struct XlsTask {
     input: Vec<u8>,
     limits: Limits,
+    only: Option<Vec<u32>>,
 }
 
 impl Task for XlsTask {
@@ -56,7 +57,7 @@ impl Task for XlsTask {
     type JsValue = XlsWorkbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        guard(|| xls::read(&self.input, self.limits))
+        guard(|| xls::read(&self.input, self.limits, self.only.as_deref()))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -86,9 +87,8 @@ impl Task for XlsTask {
     }
 }
 
-#[napi]
-pub fn read_xls(input: &[u8], limits: ReadLimits) -> AsyncTask<XlsTask> {
-    let limits = Limits {
+fn limits_of(limits: ReadLimits) -> Limits {
+    Limits {
         max_rows: limits.max_rows as usize,
         max_cols: limits.max_cols as usize,
         max_total: limits.max_total as usize,
@@ -96,8 +96,46 @@ pub fn read_xls(input: &[u8], limits: ReadLimits) -> AsyncTask<XlsTask> {
         filled: limits.filled.map(MaxFilled::from),
         is_stream: false,
         after: 0,
-    };
+    }
+}
+
+/// `only`: the places of the sheets whose cells somebody wants
+#[napi]
+pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>) -> AsyncTask<XlsTask> {
     // a copy, as in `read`
     let input = input.to_vec();
-    AsyncTask::new(XlsTask { input, limits })
+    AsyncTask::new(XlsTask {
+        input,
+        limits: limits_of(limits),
+        only,
+    })
+}
+
+#[napi(object)]
+pub struct XlsSheetName {
+    pub index: u32,
+    pub name: String,
+    pub state: u32,
+}
+
+#[napi(object)]
+pub struct XlsSheets {
+    pub sheets: Vec<XlsSheetName>,
+    pub has_macros: bool,
+}
+
+/// It is quick, so it needs no thread. Only lib/isolated calls it, in a process of its own
+#[napi]
+pub fn xls_sheets(input: &[u8], limits: ReadLimits) -> Result<XlsSheets> {
+    let limits = limits_of(limits);
+    let (sheets, has_macros) = guard(|| xls::sheets(input, limits))?;
+    let sheets = sheets.into_iter().map(|sheet| XlsSheetName {
+        index: sheet.index,
+        name: sheet.name,
+        state: sheet.state.into(),
+    });
+    Ok(XlsSheets {
+        sheets: sheets.collect(),
+        has_macros,
+    })
 }

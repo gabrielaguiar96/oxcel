@@ -1963,6 +1963,11 @@ export interface ReadRowsOptions {
 	/** stops the read. The error is the reason of the signal */
 	signal?: AbortSignal;
 
+	/**
+	 * only the sheets with these names, or in these places. The first place is 1. The cells of the
+	 * others are not read, and `maxSheets` does not count them
+	 */
+	sheets?: (string | number)[];
 	/** more sheets than these are an error */
 	maxSheets?: number;
 	/** more rows with a value than these in a sheet are an error */
@@ -1984,9 +1989,16 @@ export interface ReadRowsOptions {
 	};
 }
 
+/** A sheet, without its cells */
+export interface SheetInfo {
+	id: number;
+	name: string;
+	state: WorksheetState;
+}
+
 /** Some rows of a sheet */
 export interface RowBlock<Value = CellValue> {
-	sheet: {id: number; name: string; state: WorksheetState};
+	sheet: SheetInfo;
 	/** `values[1]` is the cell in column A, as in `Row.values` */
 	rows: {number: number; values: Value[]}[];
 	/** how many formulas of these rows have no result in the file. With `plain` their value is null */
@@ -2003,11 +2015,20 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options: Rea
 // @ts-ignore
 export function readRows(source: string | ArrayBuffer | Uint8Array, options?: ReadRowsOptions): AsyncGenerator<RowBlock, void, undefined>;
 
-/** The error of `readRows`. A file that is not there has the code of the system, like ENOENT */
+/**
+ * The sheets of a file, in their order, and whether it has macros. It reads no cells. The process and
+ * the errors are those of `readRows`
+ */
+export function listSheets(
+	source: string | ArrayBuffer | Uint8Array,
+	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
+): Promise<{sheets: SheetInfo[]; hasMacros: boolean}>;
+
+/** The error of `readRows` and `listSheets`. A file that is not there has the code of the system, like ENOENT */
 export class IsolatedReadError extends Error {
 	code:
 		| 'OXCEL_MEMORY' | 'OXCEL_TIMEOUT' | 'OXCEL_LIMIT' | 'OXCEL_INVALID_FILE' | 'OXCEL_PASSWORD'
-		| 'OXCEL_CRASHED' | 'OXCEL_BUSY' | 'OXCEL_NOT_STARTED' | string;
+		| 'OXCEL_NO_SHEET' | 'OXCEL_CRASHED' | 'OXCEL_BUSY' | 'OXCEL_NOT_STARTED' | string;
 }
 
 export interface CsvWriteOptions {

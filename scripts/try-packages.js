@@ -42,6 +42,7 @@ const fs = require('fs');
   assert.strictEqual(rows, 5000);
   let isolated = 0;
   for await (const {rows} of ExcelJS.readRows('a.xlsx', {memoryMB: 128})) isolated += rows.length;
+  if ((await ExcelJS.listSheets('a.xlsx')).hasMacros !== false) throw new Error('listSheets');
   assert.strictEqual(isolated, 5000);
   const writer = new ExcelJS.stream.xlsx.WorkbookWriter({filename: 'b.xlsx'});
   writer.addWorksheet('x').addRow(['ok']).commit();

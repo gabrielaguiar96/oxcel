@@ -11,7 +11,7 @@ const ExcelJS = verquire('exceljs');
 const {engine} = verquire('engine');
 const {load, patch} = require('./files');
 
-const {readRows} = ExcelJS;
+const {readRows, listSheets} = ExcelJS;
 const isRust = !!engine && engine.name === 'rust';
 const ROOT = path.join(__dirname, '../..');
 const CHILD = path.join(__dirname, '../utils/isolated-child.js');
@@ -206,11 +206,143 @@ describe('Reading in another process', () => {
         {format: 'pdf'},
         {values: 'all'},
         {maxRow: 5},
+        {sheets: 'one'},
+        {sheets: []},
+        {sheets: [0]},
         {format: 'csv', csv: {map: value => value}},
       ];
       for (const options of wrong) expect((await errorOf(bytes, options)).name).to.equal('TypeError');
       expect((await errorOf(5)).name).to.equal('TypeError');
       expect((await errorOf(undefined)).name).to.equal('TypeError');
+    });
+  });
+
+  describe('the sheets', () => {
+    const DATA = path.join(__dirname, 'data/xls');
+    const listed = async (source, options) => {
+      const {sheets, hasMacros} = await listSheets(source, options);
+      return [sheets.map(({name, state}) => `${name} ${state}`).join(), hasMacros];
+    };
+    const three = async () => {
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet('a').addRow(['in a']);
+      workbook.addWorksheet('b & <c>', {state: 'hidden'}).addRow(['in b']);
+      workbook.addWorksheet('d', {state: 'veryHidden'}).addRow(['in d']);
+      return Buffer.from(await workbook.xlsx.writeBuffer());
+    };
+    const old = (kind = 0, others = {}) =>
+      X.container({
+        Workbook: X.stream({
+          sheets: [
+            {name: 'a', records: [X.label(0, 0, 'in a')]},
+            {name: 'b', state: 1, kind, records: [X.label(0, 0, 'in b')]},
+            {name: 'c', state: 2, records: [X.label(0, 0, 'in c')]},
+          ],
+        }),
+        ...others,
+      });
+
+    it('have a list, in their order, without their cells', async () => {
+      expect(await listed(await three())).to.deep.equal(['a visible,b & <c> hidden,d veryHidden', false]);
+      expect(await listed(Buffer.from('1,2'), {format: 'csv'})).to.deep.equal(['sheet1 visible', false]);
+      expect(await listed(Buffer.from('1,2'), {format: 'csv', csv: {sheetName: 'x'}})).to.deep.equal(['x visible', false]);
+      if (isRust) expect(await listed(old())).to.deep.equal(['a visible,b hidden,c veryHidden', false]);
+      // millions of cells are not in the way
+      const file = await withRows(`<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(30000));
+      expect(await listed(file, {memoryMB: isRust ? 20 : 64})).to.deep.equal(['one visible', false]);
+    });
+
+    it('are the same as those of the rows', async () => {
+      const folders = [DATA, path.join(__dirname, '../integration/data')];
+      const files = [].concat(...folders.map(dir => fs.readdirSync(dir).map(name => path.join(dir, name))));
+      for (const file of files.filter(name => /\.(xlsx|xlsm|xls)$/.test(name))) {
+        const seen = [];
+        try {
+          for await (const {sheet} of readRows(file, {memoryMB: 1000})) if (!seen.some(({id}) => id === sheet.id)) seen.push(sheet);
+        } catch (error) {
+          continue;
+        }
+        expect((await listSheets(file)).sheets, path.basename(file)).to.deep.equal(seen);
+      }
+    }).timeout(90000);
+
+    it('say if there are macros', async () => {
+      const hasMacros = async (...args) => (await listed(...args))[1];
+      expect(await hasMacros(path.join(DATA, 'macros.xlsm'))).to.equal(true);
+      expect(await hasMacros(path.join(DATA, 'page.xlsx'))).to.equal(false);
+      const TYPES = '[Content_Types].xml';
+      const types = override => async () => patch(await three(), {[TYPES]: text => text.replace('</Types>', `${override}</Types>`)});
+      const odd = types('<Override PartName="/xl/a.bin" ContentType="application/vnd.ms-office.vba&#80;roject"/>');
+      expect(await hasMacros(await odd())).to.equal(true);
+      const sheet = types('<Override PartName="/xl/a.xml" ContentType="application/vnd.ms-excel.macrosheet+xml"/>');
+      expect(await hasMacros(await sheet())).to.equal(true);
+      if (!isRust) return;
+      expect(await hasMacros(path.join(DATA, 'macros.xls'))).to.equal(true);
+      expect(await hasMacros(path.join(DATA, 'page.xls'))).to.equal(false);
+      // a sheet with macros of Excel 4.0
+      expect(await listed(old(1))).to.deep.equal(['a visible,c veryHidden', true]);
+    });
+
+    it('may be only some, by their name or place, and nobody reads the others', async () => {
+      const sources = [[await three(), 'b & <c>', 'd']];
+      if (isRust) sources.push([old(), 'b', 'c']);
+      for (const [file, second, third] of sources) {
+        const names = async sheets => Object.keys((await all(file, {sheets, maxSheets: 2})).sheets);
+        expect(await names([second])).to.deep.equal([second]);
+        expect(await names([2])).to.deep.equal([second]);
+        expect(await names([3, 'a'])).to.deep.equal(['a', third]);
+        expect(await names([1, 'a'])).to.deep.equal(['a']);
+        expect((await all(file, {sheets: [2]})).sheets[second][1][1]).to.equal('in b');
+        expect(await codeOf(file, {sheets: [1, 2, 3], maxSheets: 2})).to.equal('OXCEL_LIMIT');
+        for (const missing of ['A', 4]) {
+          const error = await errorOf(file, {sheets: ['a', missing]});
+          expect([error.code, error.message.includes(missing)]).to.deep.equal(['OXCEL_NO_SHEET', true]);
+        }
+      }
+      const csv = Buffer.from('1,2');
+      expect((await all(csv, {format: 'csv', sheets: [1]})).sheets.sheet1[1][2]).to.equal(2);
+      expect(await codeOf(csv, {format: 'csv', sheets: ['x']})).to.equal('OXCEL_NO_SHEET');
+      if (!engine) return;
+      // the one that is not wanted has too much
+      const workbook = new ExcelJS.Workbook();
+      ['big', 'small'].forEach(name => workbook.addWorksheet(name).addRow([1]));
+      const row = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`;
+      const file = await patch(Buffer.from(await workbook.xlsx.writeBuffer()), {
+        [SHEET]: text => text.replace(/<sheetData>.*<\/sheetData>/, () => `<sheetData>${row.repeat(30000)}</sheetData>`),
+      });
+      const options = {memoryMB: isRust ? 25 : 80, maxCells: 1};
+      expect((await all(file, {...options, sheets: ['small']})).sheets).to.deep.equal({small: {1: [, 1]}});
+      expect(await codeOf(file, {...options, sheets: [1]})).to.be.oneOf(['OXCEL_LIMIT', 'OXCEL_MEMORY']);
+    });
+
+    it('are counted before their cells', async function() {
+      if (!engine) this.skip();
+      const file = await withRows(`<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(30000));
+      const two = await patch(file, {
+        'xl/workbook.xml': text => text.replace(/(<sheet )([^>]*)(\/>)/, (all_, a, b, c) => `${all_}${a}${b.replace(/name="[^"]*"/, 'name="x"')}${c}`),
+      });
+      expect(await codeOf(two, {memoryMB: isRust ? 25 : 80, maxSheets: 1})).to.equal('OXCEL_LIMIT');
+    });
+
+    it('have no list if the file is wrong', async () => {
+      const code = async (...args) => {
+        try {
+          await listSheets(...args);
+        } catch (error) {
+          return error.code || error.name;
+        }
+        return undefined;
+      };
+      expect(await code(Buffer.from('junk'))).to.equal('OXCEL_INVALID_FILE');
+      expect(await code(path.join(folder(), 'none.xlsx'))).to.equal('ENOENT');
+      expect(await code(X.container({EncryptionInfo: Buffer.alloc(100), EncryptedPackage: Buffer.alloc(5000)}))).to.equal('OXCEL_PASSWORD');
+      expect(await code(await three(), {maxSheets: 2})).to.equal('OXCEL_LIMIT');
+      expect(await code(await three(), {maxRows: 2})).to.equal('TypeError');
+      const start = Date.now();
+      process.env.OXCEL_CHILD = CHILD;
+      expect(await code(Buffer.from('do:list[[2,"[1,\\"a\\",\\"visible\\"]"],[3,"[0,1,[1]]"]]'), {timeoutMs: 5000})).to.equal('OXCEL_CRASHED');
+      expect(await code(Buffer.from('do:list[[5,"null"]]'), {timeoutMs: 5000})).to.equal('OXCEL_CRASHED');
+      expect(Date.now() - start).to.be.below(5000);
     });
   });
 
