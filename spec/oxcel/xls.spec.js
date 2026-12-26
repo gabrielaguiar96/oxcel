@@ -177,6 +177,11 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(await failure(X.file([], {globals}))).to.match(/has a password/);
     });
 
+    it('a sheet keeps its name, also one that a new sheet may not have', async () => {
+      const workbook = await load(X.container({Workbook: X.stream({sheets: [{name: 'History', records: []}]})}));
+      expect(workbook.worksheets[0].name).to.equal('History');
+    });
+
     it('the option ignoreNodes works', async () => {
       const records = [X.number(0, 0, 1), X.number(1, 1, 1), record(0xe5, u16(1, 0, 1, 0, 1))];
       const workbook = await load(X.file(records), {ignoreNodes: ['mergeCells']});
