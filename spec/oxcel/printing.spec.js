@@ -87,3 +87,17 @@ describe('the print area', () => {
     expect(pageSetup.printTitlesColumn).to.equal('A:A');
   });
 });
+
+describe('the properties of a sheet', () => {
+  it('are in the order of the format', async () => {
+    const options = {
+      properties: {tabColor: {argb: 'FFFF0000'}, outlineProperties: {summaryBelow: false, summaryRight: false}},
+      pageSetup: {fitToPage: true, fitToHeight: 0},
+    };
+    const fromStream = await streamed(wb => wb.addWorksheet('S', options).addRow([1]).commit());
+    for (const file of [await write(create(options).wb), await check(fromStream)]) {
+      const [xml] = /<sheetPr>.*<\/sheetPr>/.exec(file.text('xl/worksheets/sheet1.xml'));
+      expect(xml.match(/<\w+(?=[ />])/g)).to.deep.equal(['<sheetPr', '<tabColor', '<outlinePr', '<pageSetUpPr']);
+    }
+  });
+});
