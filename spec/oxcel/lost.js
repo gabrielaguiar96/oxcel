@@ -52,7 +52,7 @@ const ALLOWED = [
 
   [/^styles styleSheet\/(fonts|fills|borders|cellXfs|cellStyleXfs|cellStyles|numFmts)\b/, 'the lists of the formats are new ones, and tested elsewhere'],
   [/@count=/, 'counted again'],
-  [/^table table@(totalsRowShown|headerRowCount|totalsRowCount|insertRow)=/, 'a default that oxcel writes in another way'],
+  [/^table table@(totalsRowShown=(1|true)$|headerRowCount=|totalsRowCount=|insertRow=)/, 'a default that oxcel writes in another way'],
   [/^table .*@dxfId=|@dataDxfId=/, 'the list of the formats may be a new one'],
 
   [/^comments .*\/comment@(authorId|shapeId)=/, 'the list of the authors is a new one'],

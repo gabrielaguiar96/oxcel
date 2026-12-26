@@ -305,3 +305,19 @@ describe('what goes with rows and columns', () => {
     expect(groupsOf(await write(workbook)).rows[0]).to.deep.equal([1, 1, 1]);
   });
 });
+
+describe('a table that never had a row of totals', () => {
+  it('stays so until it has one', async () => {
+    const TABLE = 'xl/tables/table1.xml';
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('S').addTable({name: 'T', ref: 'A1', columns: [{name: 'x'}, {name: 'y'}], rows: [[1, 2]]});
+    const buffer = await patch(await workbook.xlsx.writeBuffer(), {[TABLE]: xml => xml.replace('totalsRowShown="1"', 'totalsRowShown="0"')});
+    const shownIn = async wb => (/ totalsRow(?:Shown|Count)="[^"]*"/g.exec((await check(await wb.xlsx.writeBuffer())).text(TABLE)) || []).join();
+    const read = await load(buffer);
+    expect(await shownIn(read)).to.equal(' totalsRowShown="0"');
+    const table = read.getWorksheet('S').getTable('T');
+    table.totalsRow = true;
+    table.commit();
+    expect(await shownIn(read)).to.equal(' totalsRowCount="1"');
+  });
+});
