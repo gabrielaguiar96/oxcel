@@ -964,6 +964,7 @@ fn sheet<'a>(
     let mut rules = Rules::default();
     let mut filters = Filters::default();
     let mut extras = Extras::default();
+    let mut data_tables: HashMap<(u16, u16), DataTable> = HashMap::new();
     let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
@@ -1154,7 +1155,15 @@ fn sheet<'a>(
                 }
                 groups.push(group);
             }
-            0x0236 => not_read.add("dataTables", 1),
+            0x0236 => match data_table(&r) {
+                Some((first, table)) => {
+                    budget.spend(LINK_SIZE)?;
+                    if data_tables.insert(first, table).is_some() {
+                        not_read.add("dataTables", 1);
+                    }
+                }
+                None => not_read.add("dataTables", 1),
+            },
 
             // rows and columns
             0x0208 => {
@@ -1354,7 +1363,9 @@ fn sheet<'a>(
     }
     let mut out = read::Sheet::default();
     out.strings = strings;
-    formulas(&g.context, &mut cells, &groups, &group_at, &mut out, &mut not_read, budget)?;
+    let tables = formulas(&g.context, &mut cells, &groups, &group_at, &mut data_tables, &mut out, &mut not_read, budget)?;
+    // those without their first cell
+    not_read.add("dataTables", data_tables.len());
     let row_info = join_rows(&cells.rows, rows, default_height, limits, &mut out)?;
     out.cols = cells.cols.iter().map(|col| u32::from(*col) + 1).collect();
     out.types = cells.types;
@@ -1401,7 +1412,7 @@ fn sheet<'a>(
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"dataTables\":[{tables}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
@@ -1513,12 +1524,14 @@ fn formulas(
     cells: &mut Cells,
     groups: &[Group],
     group_at: &HashMap<(u16, u16), usize>,
+    data_tables: &mut HashMap<(u16, u16), DataTable>,
     out: &mut read::Sheet,
     not_read: &mut NotRead,
     budget: &mut Budget,
-) -> Result<()> {
+) -> Result<String> {
     /// if the place is wrong, the group is one of the last ones
     const NEAR: usize = 16;
+    let mut tables = String::new();
     for (cell, own) in std::mem::take(&mut cells.formulas) {
         let i = cell as usize;
         let at = (cells.rows[i], cells.cols[i]);
@@ -1540,7 +1553,23 @@ fn formulas(
                     }
                 }
             } else if own.tokens.first() == Some(&0x02) {
-                // the result of a data table
+                // the result of a data table, and the first cell says what the table is
+                if let Some(table) = data_tables.remove(&at) {
+                    let index = budget.push(&mut out.formulas, "")?;
+                    let first = address(at);
+                    let is_one = at == table.last;
+                    let reference = if is_one { first.clone() } else { format!("{first}:{}", address(table.last)) };
+                    out.shares.push(Share {
+                        at: index as u32,
+                        cell,
+                        kind: Some("dataTable".to_string()),
+                        si: None,
+                        reference: Some(reference),
+                    });
+                    separate(&mut tables);
+                    let _ = write!(tables, "[\"{first}\",{}]", table.text);
+                    continue;
+                }
                 is_value = true;
             } else {
                 text = formula::decode(context, own.tokens, own.extra, at);
@@ -1567,7 +1596,32 @@ fn formulas(
             }
         }
     }
-    Ok(())
+    Ok(tables)
+}
+
+/// A what-if data table: the last of its cells, and `flags,"first input","second input"`
+struct DataTable {
+    last: (u16, u16),
+    text: String,
+}
+
+/// The first cell of the table too, or None if it is damaged. MS-XLS 2.4.319
+fn data_table(r: &Record) -> Option<((u16, u16), DataTable)> {
+    let (first, last) = ((r.u16(0)?, u16::from(r.u8(4)?)), (r.u16(2)?, u16::from(r.u8(5)?)));
+    let flags = r.u16(6)?;
+    let mut text = flags.to_string();
+    for (at, gone, is_there) in [(8, 16, true), (12, 32, flags & 8 != 0)] {
+        let cell = (r.u16(at)?, r.u16(at + 2)?);
+        // one that the user took away has no place
+        if !is_there || flags & gone != 0 {
+            text.push_str(",null");
+        } else if cell.1 > 255 {
+            return None;
+        } else {
+            let _ = write!(text, ",\"{}\"", address(cell));
+        }
+    }
+    (first.0 <= last.0 && first.1 <= last.1).then_some((first, DataTable { last, text }))
 }
 
 /// zero-based row and column
