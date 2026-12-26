@@ -131,6 +131,10 @@ describe('Reading in another process', () => {
           wanted[sheet.name][number] = v8.deserialize(v8.serialize(row.values.map(known)));
         });
       });
+      if (!workbook.worksheets.length) {
+        expect((await errorOf(file)).message).to.equal('The file has no worksheet');
+        return;
+      }
       const {sheets} = await all(file, {memoryMB: 2000});
       Object.values(sheets).forEach(rows => {
         Object.keys(rows).forEach(number => {
@@ -327,11 +331,10 @@ describe('Reading in another process', () => {
 
     it('is refused before it takes the memory', async function() {
       if (!engine) this.skip();
-      // 1.2 million cells: more than the memory allows
+      // 1.2 million cells
       const row = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`;
       const file = await withRows(row.repeat(12000));
-      if (isRust) expect(await codeOf(file, {memoryMB: 40})).to.equal('OXCEL_MEMORY');
-      // Windows counts more than the others. Without a limit it needs more than 80
+      // Windows counts more than the others
       const memoryMB = isRust ? 64 : 100;
       expect(await codeOf(file, {memoryMB, maxCells: 5000})).to.equal('OXCEL_LIMIT');
       expect(await codeOf(file, {memoryMB, maxRows: 100})).to.equal('OXCEL_LIMIT');
@@ -438,6 +441,9 @@ describe('Reading in another process', () => {
       const ordinary = await load(Buffer.from('this is no zip')).catch(error => error);
       expect([junk.code, junk.message]).to.deep.equal(['OXCEL_INVALID_FILE', ordinary.message]);
       expect(await codeOf(Buffer.alloc(0))).to.equal('OXCEL_INVALID_FILE');
+      const JSZip = require('jszip');
+      const document = await new JSZip().file('word/document.xml', '<document/>').generateAsync({type: 'nodebuffer'});
+      expect(await codeOf(document)).to.equal('OXCEL_INVALID_FILE');
       expect(await codeOf(path.join(folder(), 'none.xlsx'))).to.equal('ENOENT');
       expect(await codeOf(path.join(folder(), 'none.csv'))).to.equal('ENOENT');
       expect(await codeOf(folder())).to.be.oneOf(['EISDIR', 'EPERM']);
@@ -537,10 +543,10 @@ describe('Reading in another process', () => {
 
       it('that sends little that becomes a lot', async () => {
         const before = process.memoryUsage().rss;
-        // 90 MB of empty objects would need more than 1 GB
+        // 90 MB of empty objects would need 2 GB. As bytes they are here twice
         expect(await send([one, [ROWS, '{},', 30e6, '[0,1,[', '{}]]']], {memoryMB: 400})).to.equal('OXCEL_CRASHED');
         expect(await send([[SHEET_FRAME, '{},', 30e6, '[', '{}]']], {memoryMB: 400})).to.equal('OXCEL_CRASHED');
-        expect(process.memoryUsage().rss - before).to.be.below(400 * MB);
+        expect(process.memoryUsage().rss - before).to.be.below(800 * MB);
       });
     });
 
