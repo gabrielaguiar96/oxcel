@@ -1,5 +1,6 @@
 // A common use: read a file made before, take its rows away and fill it again. Nothing comes in the place
 // of the rows, so all that is around the cells stays, as in ExcelJS
+const JSZip = require('jszip');
 const {load, partOf, SHEET} = require('./edit-xml');
 const {TABLE, xmlOf} = require('./patch');
 
@@ -105,6 +106,118 @@ describe('a sheet that is emptied and filled again', () => {
     }
   });
 
+  // the rows of `fill`, with other calls
+  const rows = Array.from({length: 9}, (_, i) => [i + 2, i + 2]);
+  const ways = {
+    'insertRows(2, rows)': worksheet => worksheet.insertRows(2, rows),
+    'insertRow from 2 to 10': worksheet => rows.forEach((row, i) => worksheet.insertRow(i + 2, row)),
+    'spliceRows(2, 0, ...rows)': worksheet => worksheet.spliceRows(2, 0, ...rows),
+  };
+  Object.keys(ways).forEach(way => {
+    it(`keeps what is around its cells when nothing is pushed: ${way}`, async () => {
+      const expected = await template();
+      const before = around(expected);
+      expected.getWorksheet('S').spliceRows(2, 9);
+      fill(expected.getWorksheet('S'), 2);
+
+      const workbook = await template();
+      const worksheet = workbook.getWorksheet('S');
+      worksheet.spliceRows(2, 9);
+      ways[way](worksheet);
+      expect(around(workbook)).to.deep.equal(before);
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect(around(again)).to.deep.equal(before);
+      expect(again.getWorksheet('S').getSheetValues()).to.deep.equal(expected.getWorksheet('S').getSheetValues());
+    });
+  });
+
+  it('is the same for columns, also one by one', async () => {
+    const values = Array.from({length: 10}, (_, i) => i || 'b');
+    const inserts = [
+      worksheet => worksheet.spliceColumns(2, 0, values),
+      worksheet => worksheet.spliceColumns(2, 0, values, values),
+      worksheet => [2, 3, 4].forEach(column => worksheet.spliceColumns(column, 0, values)),
+    ];
+    for (const insert of inserts) {
+      // eslint-disable-next-line no-await-in-loop
+      const workbook = await template();
+      const before = around(workbook);
+      const worksheet = workbook.getWorksheet('S');
+      worksheet.spliceColumns(2, 4);
+      insert(worksheet);
+      expect(around(workbook), `${insert}`).to.deep.equal(before);
+      // eslint-disable-next-line no-await-in-loop
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect(around(again), `${insert}`).to.deep.equal(before);
+      expect(again.getWorksheet('S').getCell('B10').value).to.equal(9);
+    }
+  });
+
+  it('follows as in Excel if a new row or column pushes a value, a note or a merge', async () => {
+    const contents = [
+      worksheet => (worksheet.getCell('H12').value = 1),
+      worksheet => (worksheet.getCell('H12').note = 'note'),
+      worksheet => worksheet.mergeCells('H12:I12'),
+    ];
+    for (const content of contents) {
+      // eslint-disable-next-line no-await-in-loop
+      const workbook = await template();
+      const worksheet = workbook.getWorksheet('S');
+      worksheet.spliceRows(3, 8);
+      content(worksheet);
+      worksheet.insertRow(3, [3, 3]);
+      worksheet.spliceColumns(2, 0, []);
+      const {table, formats, filter, print, breaks, images} = around(workbook);
+      expect([table[0][0], formats[0][0][0], filter, print[0], breaks, images], `${content}`).to.deep.equal([
+        'A1:C11',
+        'A2:A11',
+        'E1:F11',
+        'A1:C11',
+        [6],
+        [[5, 9]],
+      ]);
+    }
+    // the second row pushes the first one
+    const workbook = await template();
+    const worksheet = workbook.getWorksheet('S');
+    worksheet.spliceRows(2, 9);
+    worksheet.insertRow(2, [3, 3]);
+    worksheet.insertRow(2, [2, 2]);
+    expect(around(workbook).table[0][0]).to.equal('A1:B11');
+    expect(around(workbook).formats[0][0][0]).to.equal('A3:A11');
+  });
+
+  it('gives the copies of the last row its rules, and moves nothing', async () => {
+    for (const moveFormulas of [false, true]) {
+      const workbook = new ExcelJS.Workbook();
+      workbook.moveFormulas = moveFormulas;
+      const worksheet = workbook.addWorksheet('S');
+      worksheet.addRows([['a', 'b'], [1, 2]]);
+      const rule = {type: 'whole', operator: 'greaterThan', formulae: ['A2']};
+      worksheet.dataValidations.model = {'A2': rule, 'B2:B3': rule, 'C2:C20': rule, 'D3:D9': rule};
+      ['A2', 'B1:B20'].forEach(ref => {
+        worksheet.addConditionalFormatting({ref, rules: [{type: 'expression', formulae: ['A2>1'], style: {}}]});
+      });
+      worksheet.autoFilter = 'A1:B20';
+      worksheet.pageSetup.printArea = 'A1:B20';
+      worksheet.duplicateRow(2, 3, true);
+      const has = ['A', 'B', 'C', 'D'].map(column =>
+        Array.from({length: 22}, (_, i) => i + 1).filter(row => worksheet.dataValidations.find(`${column}${row}`))
+      );
+      expect(has.map(list => [list[0], list[list.length - 1], list.length])).to.deep.equal([
+        [2, 5, 4],
+        [2, 5, 4],
+        [2, 20, 19],
+        [3, 9, 7],
+      ]);
+      expect(worksheet.conditionalFormattings.map(({ref, rules}) => [ref, rules[0].formulae])).to.deep.equal([
+        ['A2:A5', ['A2>1']],
+        ['B1:B20', ['A2>1']],
+      ]);
+      expect([worksheet.autoFilter, worksheet.pageSetup.printArea]).to.deep.equal(['A1:B20', 'A1:B20']);
+    }
+  });
+
   it('follows as in Excel if a value, a note or a merge comes up', async () => {
     const contents = [
       worksheet => (worksheet.getCell('H12').value = 1),
@@ -159,6 +272,53 @@ describe('a sheet that is emptied and filled again', () => {
     ['S', 'Copy'].forEach(name => {
       expect(again.getWorksheet(name).getRow(1).values, name).to.deep.equal([, '2026', 'A name']);
       expect(again.getWorksheet(name).getTables()[0].table.columns.map(column => column.name)).to.deep.equal(['2026', 'A name']);
+    });
+  });
+
+  // the parts of a file, as text
+  const partsOf = async workbook => {
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const names = Object.keys(zip.files).filter(name => !zip.files[name].dir);
+    const texts = await Promise.all(names.map(name => zip.file(name).async('string')));
+    return Object.fromEntries(names.map((name, i) => [name, texts[i]]));
+  };
+  const headers = {
+    'no cells': () => {},
+    'only some cells': worksheet => worksheet.addRow([undefined, 'a']),
+    'numbers': worksheet => worksheet.addRow([2026, 2027]),
+    'the same name twice': worksheet => worksheet.addRow(['x', 'X']),
+    'a formula and a date': worksheet => worksheet.addRow([{formula: '1+1', result: 2}, new Date(Date.UTC(2026, 0, 1))]),
+    'formats in the text': worksheet =>
+      worksheet.addRow([{richText: [{text: 'Unit '}, {text: 'price', font: {bold: true}}]}, 'b']),
+    'a link': worksheet => worksheet.addRow([{text: 'site', hyperlink: 'https://example.com/'}, 'b']),
+  };
+  Object.keys(headers).forEach(name => {
+    it(`does not change the sheet when the file is written, and writes it again the same: ${name}`, async () => {
+      const workbook = await template({totalsRow: true});
+      workbook.modified = new Date(Date.UTC(2026, 0, 1));
+      const worksheet = workbook.getWorksheet('S');
+      worksheet.spliceRows(1, 10);
+      headers[name](worksheet);
+      const state = () => [worksheet.rowCount, worksheet.getSheetValues(), worksheet.columnCount];
+      const before = state();
+      const first = await partsOf(workbook);
+      expect(state()).to.deep.equal(before);
+      expect(await partsOf(workbook)).to.deep.equal(first);
+      expect(state()).to.deep.equal(before);
+
+      // the names of the columns are the texts of the header
+      const again = (await load(await workbook.xlsx.writeBuffer())).getWorksheet('S');
+      const texts = [1, 2].map(column => again.getCell(1, column).text);
+      expect(again.getTables()[0].table.columns.map(column => column.name)).to.deep.equal(texts);
+      if (name === 'formats in the text') {
+        expect(again.getCell('A1').value.richText[1].font.bold).to.equal(true);
+      }
+
+      // the next row is where it would be without a file
+      const row = worksheet.rowCount + 1;
+      worksheet.addRow(['c', 'd']);
+      expect(worksheet.getCell(row, 1).value).to.equal('c');
+      if (row === 1) expect(await xmlOf(workbook, TABLE)).to.contain('name="c"');
     });
   });
 
