@@ -23,6 +23,7 @@ mod xls_parts;
 mod xls_props;
 mod xls_records;
 mod xls_rules;
+mod xls_tables;
 mod xls_text;
 mod zip;
 

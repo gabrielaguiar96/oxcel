@@ -326,6 +326,18 @@ describe('what an .xls has around its cells', () => {
       expect(saved.map(({formatCode}) => formatCode)).to.deep.equal(formats);
     });
 
+    it('a conditional format with the usual color of a text', async () => {
+      const font = Buffer.alloc(118);
+      u32(0xffffffff, 2, 400, 0).copy(font, 64);
+      u32(0x7fff, 0, 0x9a, 1, 1, 1).copy(font, 80);
+      const {workbook, parts} = await save([
+        record(0x1b0, u16(1, 2), u16(0, 0, 0, 0), u16(1, 0, 0, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(0x043fffff), u16(0), font, u8(0x1d, 1)),
+      ]);
+      expect(workbook.worksheets[0].conditionalFormattings[0].rules[0].style.font.color).to.deep.equal({auto: true});
+      expect(parts['xl/styles.xml']).to.include('<color auto="1"/>');
+    });
+
     it('a conditional format that takes something away from a cell', async () => {
       // bold, italic, struck and underlined: what the format says about each one, and what it leaves as it is
       const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0]}) =>

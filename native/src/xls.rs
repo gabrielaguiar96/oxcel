@@ -21,6 +21,7 @@ use crate::xls_macros;
 use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
+use crate::xls_tables::Tables;
 use crate::xls_text::{quote, CodePage};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -584,6 +585,7 @@ fn globals<'a>(
                 continue;
             }
             0x00fc => strings(&mut g, &r, budget)?,
+            0x088f => g.not_read.add("tableStyles", 1),
             _ => {}
         }
         // the text of the numbers is up to three times as long
@@ -964,6 +966,7 @@ fn sheet<'a>(
     let mut rules = Rules::default();
     let mut filters = Filters::default();
     let mut extras = Extras::default();
+    let mut tables = Tables::default();
     let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
@@ -1323,7 +1326,9 @@ fn sheet<'a>(
             }
             0x087b => rules.more(&r, budget)?,
             0x00b0 => not_read.add("pivotTables", 1),
-            0x0872 | 0x0878 => not_read.add("tables", 1),
+            0x0872 | 0x0878 => tables.start(&g.context, &r, budget)?,
+            0x0875 => tables.go_on(&r, budget)?,
+            0x0877 => tables.more(&g.context, &r, budget)?,
             0x00ae => list(&mut meta, "scenario", words(&r, 3).skip(1)),
             0x00af => {
                 if !filters.scenario(&g.context, &r, budget)? {
@@ -1397,11 +1402,14 @@ fn sheet<'a>(
     if rules.missing > 0 {
         not_read.add("conditionalFormattings", rules.missing);
     }
+    tables.finish(&g.context, budget)?;
+    not_read.add("tables", tables.lost);
+    not_read.add("tableParts", tables.parts);
     drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
@@ -1413,6 +1421,7 @@ fn sheet<'a>(
         extras.features,
         extras.watches,
         extras.sorts,
+        tables.json,
         charts
     );
     Ok(Sheet {
