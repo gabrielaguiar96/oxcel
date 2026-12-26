@@ -1,6 +1,7 @@
 // What the streaming writer got wrong in ExcelJS too.
 const {PassThrough} = require('stream');
 const {parts} = require('./oracle');
+const {random} = require('./random-sheet');
 
 const ExcelJS = verquire('exceljs');
 
@@ -133,6 +134,127 @@ describe('streaming writer, corrections', () => {
         expect(texts).to.deep.equal(['Bold regular', 'Just another', 'Bold regular', '[object Object]', 'onemore', 'changedmore']);
         expect(book.getWorksheet('a').getCell('A2').value).to.deep.equal(rich('Just', ' another'));
         if (useSharedStrings) expect(files['xl/sharedStrings.xml'].match(/<si>/g).length).to.equal(5);
+      });
+    });
+  });
+
+  describe('shared formulas', () => {
+    // {address: formula} of all the cells, as a program that opens the file sees them
+    const formulas = book => {
+      const all = {};
+      book.worksheets[0].eachRow(row =>
+        row.eachCell(cell => {
+          if (cell.formula) all[cell.address] = cell.formula;
+        })
+      );
+      return all;
+    };
+    const shares = xml => (xml.match(/<f [^>]*>/g) || []).map(tag => tag.replace(/<f |\/?>/g, ''));
+
+    it('from the documentation', async () => {
+      const {book, files} = await write(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.getCell('B1').value = {formula: 'A1*2'};
+        for (let i = 2; i <= 4; i++) ws.getCell(`B${i}`).value = {sharedFormula: 'B1', result: i};
+        expect(ws.getCell('B3').formula).to.equal('A3*2');
+      });
+      expect(formulas(book)).to.deep.equal({B1: 'A1*2', B2: 'A2*2', B3: 'A3*2', B4: 'A4*2'});
+      expect(book.worksheets[0].getCell('B3').result).to.equal(3);
+      // no clone without a master
+      expect(shares(files[SHEET])).to.deep.equal([]);
+    });
+
+    it('with rows that are gone, and with a style', async () => {
+      const {book} = await write(
+        wb => {
+          const ws = wb.addWorksheet('a');
+          const row = ws.addRow([1, {formula: 'A1+$A$1', result: 2}, {formula: 'B1&"x"', result: '2x'}]);
+          row.getCell(3).font = {bold: true};
+          row.commit();
+          for (let i = 2; i < 6000; i++) ws.addRow([i, {sharedFormula: 'B1', result: i + 1}, {sharedFormula: 'C1'}]).commit();
+        },
+        {useStyles: true}
+      );
+      const all = formulas(book);
+      expect([all.B2, all.C2, all.B5999, all.C5999]).to.deep.equal(['A2+$A$1', 'B2&"x"', 'A5999+$A$1', 'B5999&"x"']);
+    });
+
+    it('with a range the clones stay small, and each range has a number of its own', async () => {
+      const {book, files} = await write(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.addRow([1, {formula: 'A1*2', shareType: 'shared', ref: 'B1:B2'}]).commit();
+        ws.addRow([1, {sharedFormula: 'B1'}, {formula: 'A2*3', shareType: 'shared', ref: 'C2:C3'}]).commit();
+        // B3 is out of the range of B1
+        ws.addRow([1, {sharedFormula: 'B1'}, {sharedFormula: 'C2'}]).commit();
+      });
+      expect(formulas(book)).to.deep.equal({B1: 'A1*2', B2: 'A2*2', C2: 'A2*3', B3: 'A3*2', C3: 'A3*3'});
+      expect(shares(files[SHEET])).to.deep.equal([
+        't="shared" ref="B1:B2" si="0"',
+        't="shared" si="0"',
+        't="shared" ref="C2:C3" si="1"',
+        't="shared" si="1"',
+      ]);
+    });
+
+    it('in one row', async () => {
+      const {book} = await write(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.addRow([1, 2, 3]).commit();
+        ws.addRow([{formula: 'A1*2'}, {sharedFormula: 'A2'}, {sharedFormula: 'A2'}]).commit();
+        ws.addRow([{sharedFormula: 'A2'}, {sharedFormula: 'A2'}]).commit();
+      });
+      expect(formulas(book)).to.deep.equal({A2: 'A1*2', B2: 'B1*2', C2: 'C1*2', A3: 'A2*2', B3: 'B2*2'});
+    });
+
+    it('that goes out of the sheet', async () => {
+      const {book} = await write(wb => {
+        const ws = wb.addWorksheet('a');
+        ws.addRow([]);
+        ws.addRow([1, {formula: 'A1+$A2+A$1'}]).commit();
+        ws.addRow([{sharedFormula: 'B2'}]).commit();
+      });
+      expect(formulas(book)).to.deep.equal({B2: 'A1+$A2+A$1', A3: '#REF!+$A3+#REF!'});
+    });
+
+    it('random ones', async () => {
+      const {slideFormula} = verquire('utils/shared-formula');
+      const letter = c => 'ABCDEFGH'[c - 1];
+      for (let seed = 1; seed <= 20; seed++) {
+        const r = random(seed);
+        const int = max => Math.floor(r() * max);
+        const expected = {};
+        const {book, files} = await write(wb => {
+          const ws = wb.addWorksheet('a');
+          const masters = [];
+          for (let i = 2; i < 40; i++) {
+            const row = ws.getRow(i);
+            for (let c = 1; c <= 8; c++) {
+              const address = `${letter(c)}${i}`;
+              const master = masters[int(masters.length)];
+              if (r() < 0.2) {
+                const formula = `A1+${letter(c)}${i - 1}*$B$1`;
+                const last = `${letter(c + int(9 - c))}${i + int(4)}`;
+                row.getCell(c).value = r() < 0.5 ? {formula} : {formula, shareType: 'shared', ref: `${address}:${last}`};
+                masters.push(address);
+                expected[address] = formula;
+              } else if (master && r() < 0.6) {
+                row.getCell(c).value = {sharedFormula: master, result: i};
+                expected[address] = slideFormula(expected[master], master, address);
+              }
+            }
+            row.commit();
+          }
+        });
+        expect(formulas(book), `seed ${seed}`).to.deep.equal(expected);
+        const numbers = shares(files[SHEET]).filter(share => share.includes('ref=')).map(share => /si="\d+"/.exec(share)[0]);
+        expect(new Set(numbers).size).to.equal(numbers.length);
+      }
+    });
+
+    it('without a master is still an error', async () => {
+      await write(wb => {
+        const row = wb.addWorksheet('a').addRow([{sharedFormula: 'C9'}]);
+        expect(() => row.commit()).to.throw(/master must exist/);
       });
     });
   });
