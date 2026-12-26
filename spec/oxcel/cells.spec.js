@@ -43,4 +43,15 @@ describe('cells', () => {
       expect(ws.getCell('A1').value.text).to.deep.equal({richText});
     });
   });
+
+  it('writes the results that are 0 or false to a CSV', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('S');
+    worksheet.getCell('A1').value = {formula: '1-1', result: 0};
+    worksheet.getCell('B1').value = {formula: '1>2', result: false};
+    worksheet.getCell('C1').value = {formula: 'X1'};
+    worksheet.getCell('D1').value = {formula: '1-1', shareType: 'shared', ref: 'D1:E1', result: 0};
+    worksheet.getCell('E1').value = {sharedFormula: 'D1', result: 0};
+    expect((await workbook.csv.writeBuffer()).toString()).to.equal('0,false,,0,0');
+  });
 });
