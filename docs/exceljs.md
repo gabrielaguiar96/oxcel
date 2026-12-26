@@ -2289,7 +2289,7 @@ The range says where the chart is, as in `addImage`: `'F2:M18'`, `{tl, br}` or `
 
 ### Chart Types[⬆](#contents)<!-- Link generated with jump2header -->
 
-`type` is `column`, `bar` (columns that lie on their side), `line`, `area`, `pie`, `doughnut` or `scatter`. In the first four, `grouping: 'stacked'` puts the series on top of each other, and `'percentStacked'` does so up to 100%.
+`type` is `column`, `bar` (columns that lie on their side), `line`, `area`, `pie`, `doughnut`, `scatter`, `bubble`, `radar` or `stock`. In the first four, `grouping: 'stacked'` puts the series on top of each other, and `'percentStacked'` does so up to 100%.
 
 Each series can have a type and an axis of its own. `column`, `line` and `area` go together, and `scatter` goes with them if one of them is on `axis: 'secondary'`:
 
@@ -2335,6 +2335,60 @@ sheet.addChart({
 }, {tl: {col: 14, row: 19}, ext: {width: 480, height: 320}});
 ```
 
+A `bubble` chart also has `sizes`. In its `data`, the first column is X, and then come two for each series: the values and the sizes.
+
+```javascript
+sheet.addChart({
+  type: 'bubble',
+  bubbleScale: 40,
+  series: [{name: 'Months', categories: 'B2:B13', values: 'C2:C13', sizes: 'D2:D13'}],
+}, 'F56');
+```
+
+A `radar` chart has lines around a middle. `radarStyle: 'marker'` shows the points too, and `'filled'` makes areas of them.
+
+A `stock` chart has three series, in this order: high, low and close. With four, the first one is open. To have the volume below them, put it in columns on the other axis. If the columns of the sheet `Prices` are day, volume, open, high, low and close:
+
+```javascript
+const side = {axis: 'secondary'};
+const prices = {type: 'stock', data: 'Prices!A1:F6', series: [{type: 'column'}, side, side, side, side]};
+sheet.addChart({...prices, yAxis: {title: 'Volume', max: 5000}, y2Axis: {title: 'Price'}}, 'O56');
+```
+
+### Trendlines and Error Bars[⬆](#contents)<!-- Link generated with jump2header -->
+
+Excel calculates both. The types with axes can have them, except `radar`, and there is no trendline for series on top of each other.
+
+```javascript
+sheet.addChart({
+  type: 'scatter',
+  series: [{
+    name: 'Costs',
+    categories: 'B2:B13',
+    values: 'C2:C13',
+    trendline: {type: 'linear', forward: 10, equation: true, rSquared: true},
+    errorBars: {type: 'percentage', value: 5},
+  }],
+}, 'F74');
+```
+
+### Chart Sheets[⬆](#contents)<!-- Link generated with jump2header -->
+
+A sheet that is only a chart comes after the sheets that there are when you add it. Its cells need the name of their sheet. The last argument can be left out:
+
+```javascript
+const panel = workbook.addChartsheet('Panel', {type: 'line', data: 'Data!A1:C13'}, {
+  state: 'visible',
+  properties: {tabColor: {argb: 'FFC00000'}},
+});
+panel.name = 'Sales';
+panel.chart.options = {...panel.chart.options, title: 'Sales and costs'};
+
+workbook.chartsheets; // those of addChartsheet. removeChartsheet(panel) takes one away
+```
+
+It is not in `workbook.worksheets`, for it has no cells. A `WorkbookWriter` has no chart sheets, and those of a file are kept and are not in `workbook.chartsheets`.
+
 ### Chart Data[⬆](#contents)<!-- Link generated with jump2header -->
 
 Cells are a text, as in a formula:
@@ -2370,20 +2424,42 @@ A wrong option is an error of `addChart` that says where it is, such as `Chart: 
 | font, fill, border, plotFill | Of the whole chart. `plotFill` is behind the series only |
 | gapWidth, overlap | Of columns and bars, in %: 0 to 500, and -100 to 100 |
 | holeSize, firstSliceAngle | 10 to 90 (%) for a doughnut, and 0 to 360 degrees |
+| bubbleScale | The size of the bubbles, 0 to 300 (%) |
+| radarStyle | `'standard'` (default), `'marker'` or `'filled'` |
 | emptyCells | `'gap'` (default), `'zero'` or `'connect'` |
 | showHiddenCells | `true` to show the values of hidden rows and columns |
 | name, altText | The name in Excel, and a text for those who do not see the chart |
 
 | Of a series | |
 | ------------ | ----------- |
-| name, categories, values | See above. Only `values` is needed |
+| name, categories, values | See above. Only `values` is needed, and in a `scatter` and a `bubble` the `categories` too |
+| sizes | The cells with the sizes of a `bubble`, that needs them |
 | type, axis | Another type than the one of the chart, and `'primary'` (default) or `'secondary'` |
 | color, line | The color, and `{color, width, dash}` or `false` |
-| marker | Of `line` and `scatter`: `true`, `false` or `{symbol, size, color, line}` |
+| marker | Of `line`, `scatter`, `radar` and `stock`: `true`, `false` or `{symbol, size, color, line}` |
 | smooth | `true` for a line without corners |
-| labels | `true` for the values, or `{value, category, series, percent, legendKey, separator, position, numFmt, font, fill, border}` |
+| labels | `true` for the values, or `{value, category, series, percent, size, legendKey, separator, position, numFmt, font, fill, border}` |
 | points | What is different in some points: `{index, color, line, marker, explosion}`. The first one is 0 |
 | explosion | How far the slices are from the middle, 0 to 400 |
+| trendline | See below |
+| errorBars, xErrorBars | See below. `xErrorBars` are along X, for a `scatter` and a `bubble` |
+
+| Of a trendline | |
+| ------------ | ----------- |
+| type | `'linear'`, `'exponential'`, `'logarithmic'`, `'power'`, `'polynomial'` or `'movingAverage'` |
+| order, period | 2 (default) to 6 for a polynomial, and 2 (default) to 255 values for a moving average |
+| forward, backward | How far it goes on after the last value and before the first one |
+| intercept | Where it crosses the axis of the values. For `'linear'`, `'exponential'` and `'polynomial'` |
+| equation, rSquared | `true` to write them in the chart |
+| name, line | The name in the legend, and `{color, width, dash}` |
+
+| Of error bars | |
+| ------------ | ----------- |
+| type | `'fixed'`, `'percentage'`, `'standardDeviation'`, `'standardError'` or `'custom'` |
+| value | A number, that the first three need |
+| plus, minus | The cells with the lengths, for `'custom'` |
+| direction | `'both'` (default), `'plus'` or `'minus'` |
+| endCap, line | `false` for no line at the end, and `{color, width, dash}` |
 
 | Of an axis | |
 | ------------ | ----------- |
@@ -2410,13 +2486,24 @@ A color is `'#C00000'`, `{argb: 'FFC00000'}` or `{theme: 4, tint: 0.4}`, a font 
 const chart = sheet.addChart({type: 'line', data: 'A1:C13'}, 'F38');
 chart.options = {...chart.options, title: 'Sales and costs'};
 
-sheet.getCharts(); // those of addChart, in their order
+sheet.getCharts(); // those of the file, and then those of addChart
 sheet.removeChart(chart);
 ```
 
 The `series` of `chart.options` are all there, also those that came from a range in `data`. So for another range, give `data` without them: `chart.options = {...chart.options, series: undefined, data: 'A1:C25'}`.
 
-A chart that came with a file is not in `getCharts()`. It is kept as it is, next to the new ones.
+### Charts of a File[⬆](#contents)<!-- Link generated with jump2header -->
+
+A chart that came with a file is kept as it is, next to the new ones. `getCharts()` has it too, to be read:
+
+```javascript
+sheet.getCharts().filter(chart => chart.isFromFile).forEach(chart => {
+  console.log(chart.name, chart.type, chart.title, chart.range);
+  chart.series.forEach(({type, name, categories, values, sizes}) => console.log(type, name, categories, values, sizes));
+});
+```
+
+The names of the sheets and the cells are those of now, also if they have changed since. `title` and `name` of a series are a text, or `{formula}` if they come from a cell. A type that `addChart` does not have is the one of the file, such as `bar3D`, `surface` or `waterfall`. The range is `undefined` if the chart is not at a cell. To change such a chart, or to remove it with `removeChart`, is an error. Those of the chart sheets of a file are in no list.
 
 ### Charts in a Streaming Writer[⬆](#contents)<!-- Link generated with jump2header -->
 

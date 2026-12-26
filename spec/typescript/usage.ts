@@ -5,6 +5,8 @@ import {
   Buffer as ExcelBuffer,
   Chart,
   ChartOptions,
+  Chartsheet,
+  FileChart,
   Color,
   Column,
   Image,
@@ -138,7 +140,7 @@ export function read(position: ImagePosition, image: Image, style: TableStylePro
   return [col, buffer, theme, added, stored];
 }
 
-export function charts(): Chart[] {
+export function charts(): Array<Chart | FileChart> {
   worksheet.addChart({type: 'column', data: 'A1:C13'}, 'F2:M18');
   worksheet.addChart(
     {
@@ -172,5 +174,34 @@ export function charts(): Chart[] {
   const row: number = chart.range.tl.row;
   new stream.xlsx.WorkbookWriter({}).addWorksheet('one').addChart(options, {tl: {col: 1, row}});
   worksheet.removeChart(chart);
+  worksheet.addChart(
+    {
+      type: 'bubble',
+      bubbleScale: 40,
+      series: [
+        {
+          categories: 'A2:A9',
+          values: 'B2:B9',
+          sizes: 'C2:C9',
+          labels: {size: true},
+          trendline: {type: 'polynomial', order: 3, line: {dash: 'dash'}},
+          errorBars: {type: 'custom', plus: 'D2:D9', direction: 'plus'},
+          xErrorBars: {type: 'fixed', value: 1, endCap: false},
+        },
+      ],
+    },
+    'E2'
+  );
+  const panel: Chartsheet = workbook.addChartsheet('Panel', {type: 'radar', radarStyle: 'filled', data: 'Data!A1:C9'}, {state: 'hidden'});
+  panel.chart.options = {...panel.chart.options, title: 'New'};
+  workbook.chartsheets.forEach(sheet => workbook.removeChartsheet(sheet));
+  worksheet.getCharts().forEach(own => {
+    if (own.isFromFile) {
+      const cells: string | undefined = own.series[0].values;
+      return [own.type === 'waterfall', own.type === 'column', own.title, own.range && own.range.tl.col, cells];
+    }
+    worksheet.removeChart(own);
+    return own.options.series;
+  });
   return worksheet.getCharts();
 }

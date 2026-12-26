@@ -88,11 +88,11 @@ sheet.addRows([['Month', 'Sales', 'Costs'], ['Jan', 120, 80], ['Feb', 150, 95], 
 sheet.addChart({type: 'column', data: 'A1:C4', title: 'Sales and costs'}, 'E2:L18');
 ```
 
-There are columns, bars, lines, areas, pies, doughnuts and scatter charts, two types in one chart, second axes, axes of dates, labels, colors and fonts. It works in `WorkbookWriter` and in the browser too. [All the options](docs/exceljs.md#charts) are in the documentation. The charts of a file are not changed, only kept, as the next part says.
+There are columns, bars, lines, areas, pies, doughnuts, scatter, bubble, radar and stock charts, two types in one chart, second axes, axes of dates, trendlines, error bars, labels, colors and fonts. It works in `WorkbookWriter` and in the browser too. `workbook.addChartsheet` makes a sheet that is only a chart. [All the options](docs/exceljs.md#charts) are in the documentation. The charts of a file are not changed, only kept, as the next part says, and `getCharts()` tells what they are about.
 
 ## Charts and macros of a file
 
-oxcel has no API for the charts that a file already has, nor for macros, slicers and much more, but it does not lose them: read a file, change cells, write it, and they are there. All that it does not know is kept as it is, and it never runs or opens any of it. Excel may ask to update the links to other workbooks, as it does with the first file.
+oxcel cannot change the charts that a file already has, and has no API for macros, slicers and much more, but it does not lose them: read a file, change cells, write it, and they are there. All that it does not know is kept as it is, and it never runs or opens any of it. Excel may ask to update the links to other workbooks, as it does with the first file.
 
 ```js
 await workbook.xlsx.readFile('report.xlsm');
@@ -173,7 +173,7 @@ All are environment variables, and all are optional.
 - The parts of the file are the same, but they are compressed in another way, which is several times as fast. A file is usually between 15% smaller and 13% bigger than with ExcelJS, and up to 20% bigger for a very wide table. Bun 1.5 on Linux has a better zlib than Node, so there a file of the streaming writer with a lot of text can be 30% bigger than with ExcelJS. For the smallest file, ask for it: `writeBuffer({zip: {compression: 'DEFLATE', compressionOptions: {level: 9}}})`.
 - ExcelJS breaks an emoji now and then in a file with a lot of text. oxcel does not.
 - A sheet with a table and a note written by ExcelJS is a damaged file for Excel ([#1369](https://github.com/exceljs/exceljs/issues/1369), [#1429](https://github.com/exceljs/exceljs/issues/1429)), because two elements are in the wrong order. oxcel writes them in the order of the format, in the streaming writer too.
-- `addChart`, `getCharts` and `removeChart` of a worksheet make [charts](#charts). ExcelJS has none. The model of a worksheet has a list `charts` only if there is one.
+- `addChart`, `getCharts` and `removeChart` of a worksheet, and `addChartsheet`, `chartsheets` and `removeChartsheet` of a workbook, make [charts](#charts). ExcelJS has none. The model of a worksheet has a list `charts`, and that of a workbook a list `chartsheets`, only if there is one.
 - The charts of a file, pivot tables, slicers, controls, sparklines, macros and all else that oxcel has no API for are still there after you read a file and write it. ExcelJS loses them, so a file of oxcel has more parts. See [Charts and macros of a file](#charts-and-macros-of-a-file).
 - `writeFile` with a name that ends with `.xlsm`, `.xltm` or `.xlam` writes a file of that type. The one of ExcelJS does not open in Excel.
 - A drawing with other prefixes than those of Excel (openpyxl writes such files) is an error in ExcelJS. oxcel reads the file and keeps the drawing. Its pictures are not in `getImages()`.
