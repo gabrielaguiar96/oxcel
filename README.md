@@ -49,7 +49,7 @@ It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and mu
 <!-- /table -->
 
 - *Write plain values* is `addRow` and `writeBuffer`, with the values ready. *Write a formatted export* starts from text: it also converts dates and money, and sets formats, widths, a header and a filter. *Read every cell* is `load` and a look at each cell.
-- The times are the median of separate processes, after a first call. The first call has its own column, because the runtime has yet to compile the code.
+- The times are the median of separate processes, after a first call. The first call has its own column, with the time that the library takes to load, because the runtime has yet to compile the code.
 - There is no database and no network in these numbers. If your export takes 5 s and 3 s of them are the query, oxcel can only help with the other 2.
 - The peak memory is that of a whole process that does the work once. About 100 MB of it (70 MB when reading) is Node and the input data, which are there before the work starts.
 - [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/51959075703) did the same work, and the table is the one in the middle. With Node, the gains on the three were 18.2× to 20.2×, 13.1× to 15.2× and 7.0× to 7.1×. All the results are in [bench/results](bench/results).
