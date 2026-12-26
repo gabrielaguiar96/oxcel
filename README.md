@@ -2,7 +2,7 @@
 
 A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a Rust engine. Same API, same content in the files, a fraction of the time and memory.
 
-> **Beta.** Test it with your own files before you rely on it.
+> oxcel is new. Test it with your own files before you rely on it, and please [tell me](https://github.com/gabrielaguiar96/oxcel/issues) if one comes out different.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/gabrielaguiar96/oxcel/main/docs/benchmark-dark.svg">
@@ -12,13 +12,13 @@ A drop-in replacement for [ExcelJS](https://github.com/exceljs/exceljs) with a R
 ## Install
 
 ```sh
-npm install @oxcel/exceljs@beta
+npm install @oxcel/exceljs
 ```
 
 If you use ExcelJS already, you can install it under that name, and nothing changes in your code:
 
 ```sh
-npm install exceljs@npm:@oxcel/exceljs@beta
+npm install exceljs@npm:@oxcel/exceljs
 ```
 
 ```js
@@ -70,7 +70,7 @@ The same work on the same machine with Node 24, after a first call. Each library
 | [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.58 s | 790 MB | 2.67 s | 795 MB | 1.53 s | 409 MB |
 | [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.77 s | 320 MB | 0.92 s | 373 MB | 0.80 s | 387 MB |
 | [documonster](https://github.com/documonster/documonster) 0.36.0 | 1.39 s | 435 MB | 1.47 s | 439 MB | 1.39 s | 348 MB |
-| oxcel 0.1.0-beta.0 | 0.16 s | 168 MB | 0.18 s | 200 MB | 0.19 s | 153 MB |
+| oxcel | 0.16 s | 168 MB | 0.18 s | 200 MB | 0.19 s | 153 MB |
 <!-- /others -->
 
 hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as ODS or PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.

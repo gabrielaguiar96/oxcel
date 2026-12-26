@@ -107,7 +107,7 @@ const others = [
   `| | ${onNode.results.map(row => `${NAMES[row.case]} | Peak memory`).join(' | ')} |`,
   `| ---${' | ---'.repeat(onNode.results.length * 2)} |`,
   ...Object.keys(LIBS).map(
-    lib => `| ${LIBS[lib]} ${versions[lib]} | ${onNode.results.map(row => `${seconds(row[lib].warm)} | ${row[lib].peak} MB`).join(' | ')} |`
+    lib => `| ${LIBS[lib]}${lib === 'oxcel' ? '' : ` ${versions[lib]}`} | ${onNode.results.map(row => `${seconds(row[lib].warm)} | ${row[lib].peak} MB`).join(' | ')} |`
   ),
 ].join('\n');
 
