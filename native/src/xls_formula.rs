@@ -622,25 +622,11 @@ impl Decoder<'_> {
     }
 }
 
-/// Excel 2007 writes a function that is newer than the format as `_xlfn.IFERROR`. In an .xlsx the
-/// functions of 2007 have their plain name, and only the later ones have the prefix
+/// A function that is newer than the format is in the file as `_xlfn.IFERROR`. In an .xlsx those of
+/// Excel 2007, that are in the table, have their plain name, and only the later ones the prefix
 fn plain_name(name: &str) -> &str {
-    const OF_2007: [&str; 12] = [
-        "AVERAGEIF",
-        "AVERAGEIFS",
-        "COUNTIFS",
-        "CUBEKPIMEMBER",
-        "CUBEMEMBER",
-        "CUBEMEMBERPROPERTY",
-        "CUBERANKEDMEMBER",
-        "CUBESET",
-        "CUBESETCOUNT",
-        "CUBEVALUE",
-        "IFERROR",
-        "SUMIFS",
-    ];
     match name.strip_prefix("_xlfn.") {
-        Some(plain) if OF_2007.contains(&plain) => plain,
+        Some(plain) if FUNCTIONS.iter().any(|(known, _)| *known == plain) => plain,
         _ => name,
     }
 }

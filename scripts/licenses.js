@@ -24,12 +24,7 @@ const visit = id => {
 visit(resolve.root);
 linked.delete(resolve.root);
 
-const NAPI = `MIT License
-
-Copyright (c) 2020-present LongYinan
-Copyright (c) 2018 GitHub
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
+const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
@@ -46,6 +41,27 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.`;
+
+const NAPI = `MIT License
+
+Copyright (c) 2020-present LongYinan
+Copyright (c) 2018 GitHub
+
+${MIT}`;
+
+// Not a package: some files of native/src started as a copy of its code, and they say it. This is
+// its LICENSE-MIT.md
+const CALAMINE = `calamine 0.41.0, changed, in the reader of the .xls (native/src/xls*.rs)
+License: MIT
+https://github.com/tafia/calamine
+
+--- LICENSE-MIT.md
+
+The MIT License (MIT)
+
+Copyright (c) 2016 Johann Tuffe
+
+${MIT}`;
 
 const NAMES = /^(licen[cs]e|copying|notice|unlicense)/i;
 const without = [];
@@ -70,6 +86,6 @@ const texts = [...linked]
 
 const line = `\n\n${'='.repeat(80)}\n\n`;
 const head = 'The Rust engine of oxcel has code of the projects below, and of the Rust\nstandard library (MIT OR Apache-2.0, https://github.com/rust-lang/rust).';
-fs.writeFileSync(path.join(native, 'THIRD-PARTY-LICENSES.txt'), `${[head, ...texts].join(line)}\n`);
+fs.writeFileSync(path.join(native, 'THIRD-PARTY-LICENSES.txt'), `${[head, CALAMINE, ...texts].join(line)}\n`);
 console.log(`${linked.size} packages`);
 if (without.length) console.log(`without a license file: ${without.join(', ')}`);
