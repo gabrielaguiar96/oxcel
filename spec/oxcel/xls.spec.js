@@ -4,6 +4,7 @@ const path = require('path');
 const JSZip = require('jszip');
 const X = require('./xls-file');
 const make = require('./xls-formats');
+const fuzz = require('../../scripts/fuzz-xls');
 
 const ExcelJS = verquire('exceljs');
 const {engine} = verquire('engine');
@@ -577,6 +578,20 @@ describe('the .xls of Excel 97 to 2003', () => {
         stream.writeUInt32LE(first, at + 4);
       }
       expect(await failure(X.container({Workbook: stream}))).to.match(/two sheets are in the same place/);
+    });
+
+    it('500 files broken at random give a workbook or a clear error', async () => {
+      const {workbooks, errors, bad} = await fuzz(1, 500);
+      expect(bad).to.deep.equal([]);
+      expect(workbooks).to.be.above(100);
+      expect(errors).to.be.above(100);
+    });
+
+    // a sheet name that is not possible, and a view that starts out of the sheet
+    [106972, 112615, 114416].forEach(seed => {
+      it(`the file of seed ${seed}`, async () => {
+        expect((await fuzz(seed, 1)).bad).to.deep.equal([]);
+      });
     });
 
     it('stops at OXCEL_MAX_UNPACKED_MB', async () => {
