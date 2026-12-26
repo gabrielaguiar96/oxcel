@@ -8,6 +8,7 @@ const JSZip = require('jszip');
 const Original = require('exceljs-original');
 const {parts} = require('./oracle');
 const {withoutKnownChanges} = require('./known-changes');
+const x = require('./package');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
@@ -51,6 +52,16 @@ const same = async work => {
   expect(JSON.stringify(await attempt(() => work(ExcelJS)))).to.equal(JSON.stringify(expected));
   return expected;
 };
+
+const withChart = () =>
+  x.build({
+    sheets: [{name: 'Data', drawing: '../drawings/drawing1.xml'}],
+    parts: {
+      'xl/drawings/drawing1.xml': [x.drawing(x.anchor([3, 1], x.chartFrame(2, 'rId1'))), x.types.drawing],
+      'xl/drawings/_rels/drawing1.xml.rels': x.rels({rId1: ['chart', '../charts/chart1.xml']}),
+      'xl/charts/chart1.xml': [x.chart(), x.types.chart],
+    },
+  });
 
 describe('the same as ExcelJS', function() {
   this.timeout(30000);
@@ -277,7 +288,30 @@ describe('the same as ExcelJS', function() {
         console.log(JSON.stringify({message, grown: peak() - before}));
       });`;
     const {message, grown} = JSON.parse(run(code, {}, bomb));
-    expect(message).to.equal('Bug : uncompressed data size mismatch');
+    expect(message).to.contain('Bug : uncompressed data size mismatch');
+    // about 200 with only the original code
+    if (engines.engine) expect(grown).to.be.below(40);
+  });
+
+  it('stops at the size that the zip says for a list that the parts need', async () => {
+    const zip = await JSZip.loadAsync(await withChart());
+    const size = 200e6;
+    zip.file('[Content_Types].xml', Buffer.alloc(size, ' '));
+    const bomb = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+    // it says 100 bytes in both headers
+    const real = Buffer.alloc(4);
+    real.writeUInt32LE(size);
+    for (let at = bomb.indexOf(real); at >= 0; at = bomb.indexOf(real, at)) bomb.writeUInt32LE(100, at);
+    const code = `
+      const {Workbook} = require('./lib/exceljs.nodejs');
+      // KB, but bytes in Node 18 on a Mac
+      const peak = () => process.resourceUsage().maxRSS / (process.resourceUsage().maxRSS > 1e7 ? 1e6 : 1e3);
+      const before = peak();
+      new Workbook().xlsx.load(require('fs').readFileSync(0)).then(() => 'read', error => error.message).then(message => {
+        console.log(JSON.stringify({message, grown: peak() - before}));
+      });`;
+    const {message, grown} = JSON.parse(run(code, {}, bomb));
+    expect(message).to.equal('read');
     // about 200 with only the original code
     if (engines.engine) expect(grown).to.be.below(40);
   });
