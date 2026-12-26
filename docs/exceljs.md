@@ -1077,6 +1077,13 @@ worksheet.getCell('A1').dataValidation = {
   formulae: ['$D$5:$F$5']
 };
 
+// A list without the arrow. The name is the one of the file, and it says the opposite
+worksheet.getCell('A1').dataValidation = {
+  type: 'list',
+  showDropDown: true,
+  formulae: ['"One,Two"']
+};
+
 // Specify Cell must be a whole number that is not 5.
 // Show the user an appropriate error message if they get it wrong
 worksheet.getCell('A1').dataValidation = {

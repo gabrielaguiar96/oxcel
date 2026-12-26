@@ -317,6 +317,11 @@ export interface DataValidation {
 	promptTitle?: string;
 	showErrorMessage?: boolean;
 	showInputMessage?: boolean;
+	/**
+	 * As in the file: true hides the arrow of a list
+	 */
+	showDropDown?: boolean;
+	imeMode?: 'noControl' | 'off' | 'on' | 'disabled' | 'hiragana' | 'fullKatakana' | 'halfKatakana' | 'fullAlpha' | 'halfAlpha' | 'fullHangul' | 'halfHangul';
 }
 
 export declare enum ErrorValue {

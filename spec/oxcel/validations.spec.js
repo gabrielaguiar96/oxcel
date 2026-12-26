@@ -230,6 +230,20 @@ describe('data validations', () => {
     });
   });
 
+  it('keep a list without its arrow, and the input method', async () => {
+    const attributes = 'type="list" allowBlank="1" showDropDown="1" imeMode="hiragana"';
+    const workbook = await load(await file(`<dataValidation ${attributes} sqref="B1:B9">${LIST}</dataValidation>`));
+    const {dataValidation} = workbook.worksheets[0].getCell('B2');
+    expect(dataValidation).to.include({showDropDown: true, imeMode: 'hiragana'});
+    const other = book();
+    other.sheet.getCell('A1').dataValidation = dataValidation;
+    const all = await Promise.all([workbook, other.workbook].map(source => xmlOf(source)));
+    all.forEach(xml => {
+      expect(xml).to.contain(' showDropDown="1"');
+      expect(xml).to.contain(' imeMode="hiragana"');
+    });
+  });
+
   it('take no time for a text made to be slow', async () => {
     const LENGTH = 100000;
     const {workbook, sheet} = book();
