@@ -284,6 +284,8 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
+    meta.push_str(",\"usualShape\":");
+    meta.push_str(&drawing::usual(&globals.drawings, budget)?);
     meta.push_str(",\"props\":");
     match container {
         Some(container) => xls_props::read(container, &mut meta),
@@ -1229,15 +1231,16 @@ fn sheet<'a>(
                 None => not_read.add("images", 1),
             },
             0x00ec => drawing.add(&r, budget)?,
-            0x005d if g.context.is_biff8 => drawing.object(&r, budget)?,
+            0x005d if g.context.is_biff8 => drawing.object(&g.context, &r, budget)?,
             0x005d => match r.u16(4) {
                 Some(5) => drawing.old_chart(&r, budget)?,
                 // a comment is here once more, and so is the arrow of a list
                 Some(0x19 | 0x14) => {}
                 Some(8) => not_read.add("images", 1),
+                Some(7 | 0x0b..=0x13) => not_read.add("formControls", 1),
                 _ => not_read.add("shapes", 1),
             },
-            0x01b6 => drawing.text(&r, budget)?,
+            0x01b6 => drawing.text(&g.context, &r, budget)?,
             _ => {}
         }
         if matches!(r.kind, 0x0014 | 0x0015 | 0x01ba | 0x001a | 0x001b | 0x089c) {
@@ -1300,8 +1303,9 @@ fn sheet<'a>(
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
         drawing.json(budget)?,
+        drawing.connections(budget)?,
         notes.json,
         rules.validations,
         rules.conditions,
