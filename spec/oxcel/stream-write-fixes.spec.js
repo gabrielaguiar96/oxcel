@@ -103,4 +103,12 @@ describe('streaming writer, corrections', () => {
       expect(Object.keys(files).filter(name => /sheet\d/.test(name))).to.deep.equal([SHEET, 'xl/worksheets/sheet2.xml']);
     });
   });
+
+  it('calcProperties of the workbook', async () => {
+    const {files} = await write(wb => {
+      wb.calcProperties.fullCalcOnLoad = true;
+      wb.addWorksheet('a');
+    });
+    expect(files['xl/workbook.xml']).to.match(/<calcPr [^>]*fullCalcOnLoad="1"/);
+  });
 });
