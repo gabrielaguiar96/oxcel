@@ -7,6 +7,7 @@ const path = require('path');
 const JSZip = require('jszip');
 const Original = require('exceljs-original');
 const {parts} = require('./oracle');
+const {withoutKnownChanges} = require('./known-changes');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
@@ -42,7 +43,7 @@ const attempt = async work => {
   }
 };
 
-const sheetXml = async wb => (await parts(await wb.xlsx.writeBuffer()))['xl/worksheets/sheet1.xml'].toString();
+const sheetXml = async wb => withoutKnownChanges('xl/worksheets/sheet1.xml', await parts(await wb.xlsx.writeBuffer()));
 
 // `work` gets a library and gives something to compare
 const same = async work => {
