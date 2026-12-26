@@ -353,11 +353,11 @@ fn workbook(
         return error("The .xls file has no worksheet");
     }
 
-    let mut media = drawing::media(&globals.drawings, budget)?;
+    let mut media = drawing::media(&globals.drawings, false, budget)?;
     let mut meta = std::mem::take(&mut globals.meta);
     // the pictures of the headers come after the others
     let _ = write!(meta, ",\"pictures\":{}", media.len());
-    media.append(&mut drawing::media(&globals.header_drawings, budget)?);
+    media.append(&mut drawing::media(&globals.header_drawings, true, budget)?);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
     meta.push_str(",\"usualShape\":");

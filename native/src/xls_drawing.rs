@@ -38,6 +38,8 @@ struct Atom<'a> {
     data: &'a [u8],
     /// where it ends, in all the bytes
     end: usize,
+    /// it says that it has more
+    is_cut: bool,
 }
 
 /// The records in a box. The last one may be cut
@@ -76,6 +78,7 @@ impl<'a> Iterator for Atoms<'a> {
             kind,
             data: self.bytes.get(from..end)?,
             end: self.base + end,
+            is_cut: end - from < size,
         })
     }
 }
@@ -87,12 +90,14 @@ pub struct Medium {
 }
 
 /// All the pictures of the workbook. A shape has the number of one, from 1
-pub fn media(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Medium>> {
+/// If it `is_strict`, one with less than it says is damaged
+pub fn media(bytes: &[u8], is_strict: bool, budget: &mut Budget) -> Result<Vec<Medium>> {
     let mut media = Vec::new();
     for group in Atoms::of(bytes).filter(|atom| atom.kind == 0xf000) {
         for store in Atoms::inside(&group).filter(|atom| atom.kind == 0xf001) {
             for entry in Atoms::inside(&store) {
                 budget.spend(200)?;
+                let is_cut = is_strict && entry.is_cut;
                 let picture = if entry.kind == 0xf007 {
                     let name = usize::from(entry.data.get(33).copied().unwrap_or(0));
                     Atoms::of(entry.data.get(36 + name..).unwrap_or(b"")).next()
@@ -100,6 +105,7 @@ pub fn media(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Medium>> {
                     Some(entry)
                 };
                 let medium = match picture {
+                    Some(picture) if is_cut || is_strict && picture.is_cut => None,
                     Some(picture) => medium(&picture, budget)?,
                     None => None,
                 };
@@ -366,8 +372,7 @@ impl Drawing {
     /// have no other record
     pub fn is_damaged(&self) -> bool {
         let is_sheet = |atom: &Atom| atom.kind == 0xf002 && Atoms::inside(atom).any(|atom| atom.kind == 0xf003);
-        let is_cut = u32_at(&self.bytes, 4).is_none_or(|size| (size as usize) > self.bytes.len() - 8);
-        !self.bytes.is_empty() && (is_cut || !Atoms::of(&self.bytes).any(|atom| is_sheet(&atom)))
+        !self.bytes.is_empty() && !Atoms::of(&self.bytes).any(|atom| !atom.is_cut && is_sheet(&atom))
     }
 
     /// The shapes as JSON. The pictures in what Excel 2007 says about them go to `media`

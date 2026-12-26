@@ -178,8 +178,29 @@ const SHORT = {size: [75, 30], title: '', looks: {}};
     }
   });
 
+  it('go to a copy of their sheet', async () => {
+    const {workbook, parts, partsAgain} = await save(fileOf([[text(0x14, '&L&G'), header(imageOf('LH', 1))]]), undefined, book => {
+      book.addWorksheet('Copy').model = {...book.worksheets[0].model, name: 'Copy'};
+    });
+    expect(workbook.worksheets).to.have.length(2);
+    for (const all of [parts, partsAgain]) {
+      const sheets = Object.keys(all).filter(name => /^xl\/worksheets\/[^/]*\.xml$/.test(name));
+      expect(sheets.map(name => imagesOf(all, name))).to.deep.equal([1, 2].map(() => [{id: 'LH', ...SHORT, bytes: png(1)}]));
+    }
+  });
+
+  it('keep their shape or not, as in the file', async () => {
+    const locks = [[], [[127, 0x800080]], [[127, 0x800000]]];
+    const {parts} = await save(fileOf(locks.map(more => [header(imageOf('LH', 1, {more}))])));
+    const said = Object.keys(parts)
+      .filter(name => /HF[^/]*\.vml$/.test(name))
+      .map(name => (/<o:lock [^>]*rotation[^>]*>/.exec(parts[name])[0].match(/aspectratio="f"/) || []).length);
+    expect(said).to.deep.equal([0, 0, 1]);
+  });
+
   it('go away with their sheet, and with ignoreNodes', async () => {
     const bytes = fileOf([[header(imageOf('LH', 1))], []]);
+    // the pictures stay in the workbook, as those of the cells do
     const has = ({parts}) => Object.keys(parts).some(name => /HF/.test(name));
     expect(has(await save(bytes))).to.equal(true);
     expect(has(await save(bytes, undefined, workbook => workbook.removeWorksheet(1)))).to.equal(false);
@@ -226,7 +247,14 @@ const SHORT = {size: [75, 30], title: '', looks: {}};
       }
       for (let size = 0; size < pictures.length; size += 7) {
         const [warnings, images] = await lost([header(imageOf('LH', 1))], [part(pictures.subarray(0, size), 2)]);
-        expect(warnings.length + images.length, `${size} bytes`).to.equal(1);
+        expect([warnings, images], `${size} bytes`).to.deep.equal([[['headerImages', 1]], []]);
+      }
+      // a picture with less than it had is not that picture
+      const two = groupOf(1, 2);
+      for (let less = 1; less <= png(2).length + 1; less++) {
+        const {workbook, parts} = await save(fileOf([[header(imageOf('LH', 1), imageOf('RF', 2))]], [part(two.subarray(0, -less), 2)]));
+        expect(warningsOf(workbook), `${less} bytes less`).to.deep.equal([['headerImages', 1]]);
+        expect(imagesOf(parts, sheetName(1)).map(({bytes}) => bytes)).to.deep.equal([png(1)]);
       }
     });
 
