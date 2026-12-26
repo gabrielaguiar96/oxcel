@@ -36,12 +36,20 @@ pub struct XlsSheet {
 }
 
 #[napi(object)]
+pub struct XlsCache {
+    pub meta: String,
+    pub fields: Buffer,
+    pub records: Buffer,
+}
+
+#[napi(object)]
 pub struct XlsWorkbook {
     pub meta: String,
     pub strings: Texts,
     pub runs: Uint32Array,
     pub sheets: Vec<XlsSheet>,
     pub media: Vec<XlsMedium>,
+    pub caches: Vec<XlsCache>,
     pub theme: Buffer,
     pub macros: Buffer,
     pub signature: Buffer,
@@ -79,6 +87,15 @@ impl Task for XlsTask {
                     rows: sheet.rows.into(),
                     merges: sheet.merges.into(),
                     links: sheet.links.into(),
+                })
+                .collect(),
+            caches: output
+                .caches
+                .into_iter()
+                .map(|cache| XlsCache {
+                    meta: cache.meta,
+                    fields: cache.fields.into_bytes().into(),
+                    records: cache.records.into_bytes().into(),
                 })
                 .collect(),
             theme: output.theme.into(),

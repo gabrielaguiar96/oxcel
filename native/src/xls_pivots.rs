@@ -1,0 +1,1145 @@
+//! Pivot tables: where their data comes from, the copy of it that the file has (a cache), and how a
+//! sheet shows it. What is long comes out as the XML of an .xlsx, and the rest as JSON for
+//! lib/xls/pivots.js. Nothing is calculated. MS-XLS 2.1.7.12, 2.1.7.20.3 and 2.1.7.20.5
+//!
+//! A pivot table where something does not fit is not read: Excel would say that the file is damaged.
+use crate::kinds::*;
+use crate::xls::Budget;
+use crate::xls_cfb::{u16_at, Container};
+use crate::xls_formula::{self as formula, error_text, Context};
+use crate::xls_records::{Bytes, Record, Records};
+use crate::xls_text::quote;
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// About what a pivot table, its data, and each thing that they have need in JavaScript
+const PIVOT_SIZE: usize = 8000;
+const PART_SIZE: usize = 300;
+
+/// The folder with the data
+const FOLDER: &str = "_SX_DB_CUR";
+
+/// the field where the names of the values are
+const VALUES: i16 = -2;
+/// no item
+const NOTHING: i16 = 0x7fff;
+
+enum Why {
+    Damaged,
+    Fail(Fail),
+}
+
+impl From<Fail> for Why {
+    fn from(fail: Fail) -> Self {
+        Why::Fail(fail)
+    }
+}
+
+type Read<T> = std::result::Result<T, Why>;
+
+fn need<T>(value: Option<T>) -> Read<T> {
+    value.ok_or(Why::Damaged)
+}
+
+fn check(is_good: bool) -> Read<()> {
+    need(is_good.then_some(()))
+}
+
+/// None if it is damaged
+fn or_none<T>(read: Read<T>) -> Result<Option<T>> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(Why::Damaged) => Ok(None),
+        Err(Why::Fail(fail)) => Err(fail),
+    }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    quote(text, &mut out);
+    out
+}
+
+fn join(list: &mut String, text: &str) {
+    if !list.is_empty() {
+        list.push(',');
+    }
+    list.push_str(text);
+}
+
+/// The value of an attribute, where _x000D_ is the character with that number
+fn escape(text: &str, out: &mut String) {
+    let bytes = text.as_bytes();
+    for (at, c) in text.char_indices() {
+        match c {
+            '"' => out.push_str("&quot;"),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\0'..='\x1f' | '\u{fffe}' | '\u{ffff}' => {
+                let _ = write!(out, "_x{:04X}_", c as u32);
+            }
+            '_' => {
+                let is_code = bytes.get(at + 1) == Some(&b'x')
+                    && bytes.get(at + 6) == Some(&b'_')
+                    && bytes[at + 2..at + 6].iter().all(u8::is_ascii_hexdigit);
+                out.push_str(if is_code { "_x005F_" } else { "_" });
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+fn number(value: f64) -> String {
+    ryu_js::Buffer::new().format(value).to_uppercase()
+}
+
+/// `count` characters after a byte that says how wide they are, or nothing if the count is 0xffff
+fn characters(bytes: &mut Bytes, count: u16) -> Option<Option<String>> {
+    if count == 0xffff {
+        return Some(None);
+    }
+    let count = usize::from(count);
+    let mut text = String::new();
+    if count > 0 {
+        let is_wide = bytes.u8()? & 1 != 0;
+        let taken = bytes.take(if is_wide { count * 2 } else { count })?;
+        if is_wide {
+            crate::xls_text::utf16(taken, &mut text);
+        } else {
+            crate::xls_text::latin1(taken, &mut text);
+        }
+    }
+    Some(Some(text))
+}
+
+fn or_null(text: &Option<String>) -> String {
+    text.as_deref().map_or("null".to_string(), quoted)
+}
+
+/// Where the data of the pivot tables comes from: a list in the globals of the workbook. A pivot table
+/// has the position of its own in it
+#[derive(Default)]
+pub struct Sources(Vec<Source>);
+
+#[derive(Default)]
+struct Source {
+    /// the number of the stream with the data
+    id: u16,
+    kind: u16,
+    /// `["ref",[top,bottom,left,right],"file"]` or `["name","name","file"]`
+    place: Option<String>,
+    is_twice: bool,
+    /// how many old items to keep, and the versions of Excel that read it last, that can, and that made it
+    keeps: i32,
+    versions: [u8; 3],
+    /// Excel 2007 says here whether it can be read again, and whether it must
+    real: Option<u8>,
+    /// a program that does not know the records of Excel 2007 wrote after it
+    is_old: bool,
+}
+
+impl Sources {
+    pub fn add(&mut self, r: &Record, budget: &mut Budget) -> Result<()> {
+        budget.spend(PART_SIZE + r.data.len() * 3)?;
+        if r.kind == 0x00d5 {
+            self.0.push(Source { id: r.u16(0).unwrap_or(0), keeps: -1, ..Source::default() });
+            return Ok(());
+        }
+        if let Some(source) = self.0.last_mut() {
+            // what is damaged is not there
+            let _ = source.add(r);
+        }
+        Ok(())
+    }
+
+    /// `[kind,place,keeps,[versions],real]` for each, and its data
+    pub fn read(self, context: &Context, container: Option<&Container>, budget: &mut Budget) -> Result<Vec<Cache>> {
+        let mut streams = HashMap::new();
+        let folder = container.and_then(|container| Some((container, container.find(FOLDER)?)));
+        if let Some((container, folder)) = folder.filter(|(_, folder)| folder.is_folder()) {
+            for entry in container.folder(folder).filter(|entry| !entry.is_folder()) {
+                let id = Some(&entry.name).filter(|name| name.len() == 4);
+                if let Some(id) = id.and_then(|name| u16::from_str_radix(name, 16).ok()) {
+                    streams.insert(id, entry);
+                }
+            }
+        }
+        let mut caches = Vec::new();
+        for source in self.0 {
+            budget.spend(PIVOT_SIZE)?;
+            // two with the same number would read the same bytes, and there may be many
+            let mut cache = match (container, streams.remove(&source.id)) {
+                (Some(container), Some(entry)) => or_none(cache(context, &container.read(entry), budget))?,
+                _ => None,
+            }
+            .unwrap_or_default();
+            let [last, min, made] = source.versions;
+            let _ = write!(
+                cache.meta,
+                "{}\"source\":[{},{},{},[{last},{min},{made}],{}]}}",
+                if cache.meta.is_empty() { "{\"isLost\":1," } else { "," },
+                source.kind,
+                source.place.as_deref().filter(|_| !source.is_twice).unwrap_or("null"),
+                source.keeps,
+                source.real.map_or("null".to_string(), |real| real.to_string()),
+            );
+            caches.push(cache);
+        }
+        Ok(caches)
+    }
+}
+
+impl Source {
+    fn add(&mut self, r: &Record) -> Option<()> {
+        let data = r.whole(0);
+        let mut bytes = Bytes(&data);
+        match r.kind {
+            0x00e3 => self.kind = bytes.u16()?,
+            0x0051 | 0x0052 => {
+                let place = if r.kind == 0x0051 {
+                    let (top, bottom, left, right) = (bytes.u16()?, bytes.u16()?, bytes.u8()?, bytes.u8()?);
+                    format!("[\"ref\",[{top},{bottom},{left},{right}]")
+                } else {
+                    let count = bytes.u16()?;
+                    format!("[\"name\",{}", quoted(&characters(&mut bytes, count)??))
+                };
+                let count = bytes.u16()?;
+                let file = characters(&mut bytes, count)??;
+                self.is_twice = self.place.is_some();
+                self.place = Some(format!("{place},{}]", quoted(&file)));
+            }
+            0x0864 if bytes.0.get(4) == Some(&3) => {
+                bytes.take(5)?;
+                let kind = bytes.u8()?;
+                if kind == 0x01 {
+                    let version = bytes.u16()?;
+                    self.is_old = version != 0xff && version >= u16::from(self.versions[0]);
+                } else if !self.is_old {
+                    match kind {
+                        0x02 => {
+                            bytes.take(6)?;
+                            self.keeps = bytes.u32()? as i32;
+                            self.versions[0] = bytes.u8()?;
+                            self.versions[1] = bytes.u8()?;
+                        }
+                        0x18 => self.versions[2] = bytes.u8()?,
+                        0x34 => self.real = Some(bytes.u8()? & 3),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+}
+
+/// The data of some pivot tables
+#[derive(Default)]
+pub struct Cache {
+    pub meta: String,
+    /// `<cacheField>` for each
+    pub fields: String,
+    /// `<r>` for each
+    pub records: String,
+}
+
+enum Value {
+    Nothing,
+    Number(f64),
+    Bool(bool),
+    Error(&'static str),
+    Text(String),
+    /// year, month, day, hour, minute, second
+    Date([u16; 6]),
+}
+
+impl Value {
+    fn of(r: &Record) -> Option<Value> {
+        Some(match r.kind {
+            0x00cf => Value::Nothing,
+            0x00c9 => match r.f64(0)? {
+                number if number.is_finite() => Value::Number(number),
+                _ => Value::Error("#NUM!"),
+            },
+            0x00ca => Value::Bool(r.u16(0)? != 0),
+            0x00cb => Value::Error(error_text(r.u8(0)?)),
+            0x00cd => {
+                let mut text = String::new();
+                let mut reader = r.reader(0);
+                let count = usize::from(reader.u16()?);
+                if count > 0 && count < 0xffff {
+                    let is_wide = reader.u8()? & 1 != 0;
+                    reader.wide(count, is_wide, &mut text)?;
+                }
+                Value::Text(text)
+            }
+            0x00ce => {
+                let (year, month) = (r.u16(0)?, r.u16(2)?);
+                let [day, hour, minute, second] = [4, 5, 6, 7].map(|at| r.u8(at).map(u16::from));
+                let (day, hour, minute, second) = (day?, hour?, minute?, second?);
+                let is_date = year <= 9999 && (1..=12).contains(&month) && day <= 31;
+                if !is_date || hour > 23 || minute > 59 || second > 59 {
+                    return None;
+                }
+                // the day zero of Excel
+                let (year, month, day) = if day == 0 { (1899, 12, 31) } else { (year, month, day) };
+                Value::Date([year, month, day, hour, minute, second])
+            }
+            _ => return None,
+        })
+    }
+
+    fn put(&self, out: &mut String) {
+        let _ = match self {
+            Value::Nothing => write!(out, "<m/>"),
+            Value::Number(value) => write!(out, "<n v=\"{}\"/>", number(*value)),
+            Value::Bool(value) => write!(out, "<b v=\"{}\"/>", u8::from(*value)),
+            Value::Error(text) => write!(out, "<e v=\"{text}\"/>"),
+            Value::Text(text) => {
+                out.push_str("<s v=\"");
+                escape(text, out);
+                write!(out, "\"/>")
+            }
+            Value::Date(date) => write!(out, "<d v=\"{}\"/>", iso(date)),
+        };
+    }
+}
+
+fn iso([year, month, day, hour, minute, second]: &[u16; 6]) -> String {
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
+}
+
+fn day_after([year, month, day, ..]: [u16; 6]) -> [u16; 6] {
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 if is_leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    match (month, day) {
+        (12, day) if day >= last => [year + 1, 1, 1, 0, 0, 0],
+        (_, day) if day >= last => [year, month + 1, 1, 0, 0, 0],
+        _ => [year, month, day + 1, 0, 0, 0],
+    }
+}
+
+/// What kinds of values a field has. Excel does not open a file that says it wrong
+#[derive(Default)]
+struct Kinds {
+    has_nothing: bool,
+    /// texts, errors, and true or false
+    has_others: bool,
+    is_long: bool,
+    has_fractions: bool,
+    has_times: bool,
+    numbers: Option<(f64, f64)>,
+    dates: Option<([u16; 6], [u16; 6])>,
+}
+
+impl Kinds {
+    fn add(&mut self, value: &Value) {
+        match value {
+            Value::Nothing => self.has_nothing = true,
+            Value::Number(number) => {
+                self.has_fractions |= number.fract() != 0.0 || number.abs() > f64::from(i32::MAX);
+                let (min, max) = self.numbers.unwrap_or((*number, *number));
+                self.numbers = Some((min.min(*number), max.max(*number)));
+            }
+            Value::Date(date) => {
+                self.has_times |= date[3..] != [0, 0, 0];
+                let (min, max) = self.dates.unwrap_or((*date, *date));
+                self.dates = Some((min.min(*date), max.max(*date)));
+            }
+            Value::Text(text) => {
+                self.has_others = true;
+                self.is_long |= text.len() > 255 && text.encode_utf16().count() > 255;
+            }
+            Value::Bool(_) | Value::Error(_) => self.has_others = true,
+        }
+    }
+
+    fn put(&self, out: &mut String) {
+        let (has_numbers, has_dates) = (self.numbers.is_some(), self.dates.is_some());
+        let is_known = self.has_nothing || self.has_others || has_numbers || has_dates;
+        if !is_known {
+            return;
+        }
+        if !self.has_nothing && !self.has_others {
+            out.push_str(" containsSemiMixedTypes=\"0\"");
+        }
+        if !self.has_others && !has_numbers {
+            out.push_str(" containsNonDate=\"0\"");
+        }
+        if has_dates {
+            out.push_str(" containsDate=\"1\"");
+        }
+        if !self.has_others {
+            out.push_str(" containsString=\"0\"");
+        }
+        if self.has_nothing {
+            out.push_str(" containsBlank=\"1\"");
+        }
+        if usize::from(self.has_others) + usize::from(has_numbers) + usize::from(has_dates) > 1 {
+            out.push_str(" containsMixedTypes=\"1\"");
+        }
+        if let Some((min, max)) = self.numbers {
+            out.push_str(" containsNumber=\"1\"");
+            if !self.has_fractions {
+                out.push_str(" containsInteger=\"1\"");
+            }
+            // zero with a sign is zero
+            let _ = write!(out, " minValue=\"{}\" maxValue=\"{}\"", number(min + 0.0), number(max + 0.0));
+        }
+        if let Some((min, max)) = self.dates {
+            let end = if self.has_times { max } else { day_after(max) };
+            let _ = write!(out, " minDate=\"{}\" maxDate=\"{}\"", iso(&min), iso(&end));
+        }
+        if self.is_long {
+            out.push_str(" longText=\"1\"");
+        }
+    }
+}
+
+/// A column of the data, a group of the items of another field, or a formula
+#[derive(Default)]
+struct Field {
+    /// `<cacheField` with its attributes
+    head: String,
+    /// `<fieldGroup>`
+    group: String,
+    /// the items that the data has, each of them once
+    items: String,
+    count: usize,
+    kinds: Kinds,
+    /// how many items a pivot table can show
+    shown: usize,
+    is_column: bool,
+    /// the records have the position of the item, with one or two bytes
+    index: Option<usize>,
+    parent: Option<usize>,
+    /// for each item below, the one that it is in
+    map: Option<usize>,
+}
+
+const IS_GROUP: u16 = 1 << 4;
+const HAS_PARENT: u16 = 1 << 3;
+const IS_WIDE: u16 = 1 << 9;
+const IS_FORMULA: u16 = 1 << 15;
+
+const PERIODS: [&str; 8] = ["range", "seconds", "minutes", "hours", "days", "months", "quarters", "years"];
+
+/// The records of the data, one after the other
+struct Reader<'a, 'b> {
+    records: std::iter::Peekable<Records<'a>>,
+    budget: &'b mut Budget,
+}
+
+impl<'a> Reader<'a, '_> {
+    fn next(&mut self) -> Read<Record<'a>> {
+        let r = need(self.records.next())?;
+        self.budget.spend(8 + r.data.len())?;
+        Ok(r)
+    }
+
+    fn next_of(&mut self, kind: u16) -> Read<Record<'a>> {
+        let r = self.next()?;
+        check(r.kind == kind)?;
+        Ok(r)
+    }
+
+    /// The next record, only if it is of a kind
+    fn maybe(&mut self, kind: u16) -> Read<Option<Record<'a>>> {
+        match self.records.peek() {
+            Some(r) if r.kind == kind => self.next().map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn value(&mut self) -> Read<Value> {
+        need(Value::of(&self.next()?))
+    }
+}
+
+fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
+    let mut reader = Reader { records: Records { stream, at: 0 }.peekable(), budget };
+    let start = reader.next_of(0x00c6)?;
+    let words = [6, 10, 12, 16, 18].map(|at| start.u16(at));
+    let [Some(flags), Some(columns), Some(total), Some(kind), Some(who)] = words else {
+        return Err(Why::Damaged);
+    };
+    let (columns, total) = (usize::from(columns), usize::from(total));
+    check(columns <= total && total > 0)?;
+    let who = need(characters(&mut Bytes(start.data.get(20..).unwrap_or(b"")), who))?;
+    let more = reader.next_of(0x0122)?;
+    let date = need(more.f64(0).filter(|date| date.is_finite()))?;
+    // the formulas of items come before the fields
+    let formulas = need(more.u32(8))?;
+    check(formulas == 0)?;
+
+    let mut fields: Vec<Field> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut waits: Vec<(usize, Formula)> = Vec::new();
+    for at in 0..total {
+        reader.budget.spend(PART_SIZE)?;
+        let (field, name, formula) = field(&mut reader, at, columns, total)?;
+        waits.extend(formula.map(|formula| (at, formula)));
+        fields.push(field);
+        names.push(name);
+    }
+    // they use fields that may come after them
+    for (at, formula) in waits {
+        let text = need(formula.text(context, &names))?;
+        reader.budget.spend(text.len() * 2)?;
+        let field = &mut fields[at];
+        field.head.push_str(" formula=\"");
+        escape(&text, &mut field.head);
+        field.head.push('"');
+    }
+    for field in &fields {
+        if let Some(map) = field.parent.and_then(|parent| fields[parent].map) {
+            check(map == field.shown)?;
+        }
+    }
+
+    let mut out = Cache::default();
+    let mut count = 0;
+    if flags & 1 != 0 {
+        count = records(&mut reader, &mut fields[..columns], &mut out.records)?;
+    }
+    let mut shown = String::new();
+    for field in &fields {
+        join(&mut shown, &field.shown.to_string());
+        field.put(&mut out.fields);
+    }
+    reader.budget.spend(out.fields.len() * 2)?;
+    let _ = write!(
+        out.meta,
+        "{{\"flags\":{flags},\"kind\":{kind},\"who\":{},\"date\":{date},\"shown\":[{shown}],\"records\":{count}",
+        or_null(&who)
+    );
+    Ok(out)
+}
+
+impl Field {
+    fn put(&self, out: &mut String) {
+        out.push_str(&self.head);
+        if !self.is_column {
+            out.push_str(" databaseField=\"0\"");
+        }
+        if !self.is_column && self.group.is_empty() {
+            out.push_str("/>");
+            return;
+        }
+        out.push('>');
+        if self.is_column {
+            out.push_str("<sharedItems");
+            self.kinds.put(out);
+            if self.count > 0 {
+                let _ = write!(out, " count=\"{}\">{}</sharedItems>", self.count, self.items);
+            } else {
+                out.push_str("/>");
+            }
+        }
+        out.push_str(&self.group);
+        out.push_str("</cacheField>");
+    }
+}
+
+fn field(reader: &mut Reader, at: usize, columns: usize, total: usize) -> Read<(Field, String, Option<Formula>)> {
+    let r = reader.next_of(0x00c7)?;
+    let words = [0, 2, 4, 8, 10, 12].map(|at| r.u16(at));
+    let [Some(flags), Some(parent), Some(base), Some(groups), Some(mapped), Some(count)] = words else {
+        return Err(Why::Damaged);
+    };
+    let (groups, count) = (usize::from(groups), usize::from(count));
+    let mut name = String::new();
+    let mut text = r.reader(14);
+    let length = usize::from(need(text.u16())?);
+    if length > 0 {
+        let is_wide = need(text.u8())? & 1 != 0;
+        need(text.wide(length, is_wide, &mut name))?;
+    }
+    let sql = reader.maybe(0x01bb)?.and_then(|r| r.u16(0)).unwrap_or(0);
+
+    let mut field = Field { is_column: at < columns, count, shown: count, ..Field::default() };
+    field.head.push_str("<cacheField name=\"");
+    escape(&name, &mut field.head);
+    field.head.push_str("\" numFmtId=\"0\"");
+    if sql > 0 {
+        let _ = write!(field.head, " sqlType=\"{}\"", sql as i16);
+    }
+    if flags & 1 << 13 != 0 {
+        field.head.push_str(" serverField=\"1\"");
+    }
+    if flags & 1 << 14 != 0 {
+        field.head.push_str(" uniqueList=\"0\"");
+    }
+    let mut formula = None;
+    if flags & IS_FORMULA != 0 {
+        check(!field.is_column && groups == 0 && count == 0)?;
+        formula = Some(Formula::read(reader)?);
+    } else {
+        check(field.is_column || groups > 0)?;
+        if flags & HAS_PARENT != 0 {
+            check(usize::from(parent) < total && usize::from(parent) != at)?;
+            field.parent = Some(usize::from(parent));
+        }
+        // one that has the groups of its own items does not say its base
+        let base = if field.is_column { at } else { usize::from(base) };
+        check(base < columns)?;
+        field.group(reader, flags, groups, usize::from(mapped), base)?;
+    }
+    if flags & 1 != 0 && field.is_column {
+        field.index = Some(if flags & IS_WIDE != 0 { 2 } else { 1 });
+    }
+    for _ in 0..count {
+        let value = reader.value()?;
+        let before = field.items.len();
+        field.kinds.add(&value);
+        value.put(&mut field.items);
+        reader.budget.spend((field.items.len() - before) * 2)?;
+    }
+    Ok((field, name, formula))
+}
+
+impl Field {
+    fn group(&mut self, reader: &mut Reader, flags: u16, count: usize, mapped: usize, base: usize) -> Read<()> {
+        if count == 0 {
+            if let Some(parent) = self.parent {
+                let _ = write!(self.group, "<fieldGroup par=\"{parent}\"/>");
+            }
+            return Ok(());
+        }
+        let mut items = String::new();
+        for _ in 0..count {
+            reader.value()?.put(&mut items);
+        }
+        self.shown = count;
+        self.group.push_str("<fieldGroup");
+        if let Some(parent) = self.parent {
+            let _ = write!(self.group, " par=\"{parent}\"");
+        }
+        let _ = write!(self.group, " base=\"{base}\">");
+        if flags & IS_GROUP != 0 {
+            let how = need(reader.next_of(0x00d8)?.u16(0))?;
+            self.group.push_str("<rangePr");
+            for (bit, name) in ["autoStart", "autoEnd"].iter().enumerate() {
+                if how >> bit & 1 == 0 {
+                    let _ = write!(self.group, " {name}=\"0\"");
+                }
+            }
+            let period = usize::from(how >> 2 & 7);
+            if period > 0 {
+                let _ = write!(self.group, " groupBy=\"{}\"", PERIODS[period]);
+            }
+            match [reader.value()?, reader.value()?] {
+                [Value::Number(start), Value::Number(end)] if period == 0 => {
+                    let _ = write!(self.group, " startNum=\"{}\" endNum=\"{}\"", number(start), number(end));
+                }
+                [Value::Date(start), Value::Date(end)] if period > 0 => {
+                    let _ = write!(self.group, " startDate=\"{}\" endDate=\"{}\"", iso(&start), iso(&end));
+                }
+                _ => return Err(Why::Damaged),
+            }
+            let step = reader.next()?;
+            let step = match step.kind {
+                0x00c9 => step.f64(0),
+                0x00cc => step.u16(0).map(|step| f64::from(step as i16)),
+                _ => None,
+            };
+            let step = need(step.filter(|step| step.is_finite() && *step > 0.0))?;
+            if step != 1.0 {
+                let _ = write!(self.group, " groupInterval=\"{}\"", number(step));
+            }
+            self.group.push_str("/>");
+        } else {
+            let map = reader.next_of(0x00d9)?.whole(0);
+            check(map.len() == mapped * 2)?;
+            reader.budget.spend(map.len() * 20)?;
+            let _ = write!(self.group, "<discretePr count=\"{mapped}\">");
+            for i in 0..mapped {
+                let item = need(u16_at(&map, i * 2))?;
+                check(usize::from(item) < count)?;
+                let _ = write!(self.group, "<x v=\"{item}\"/>");
+            }
+            self.group.push_str("</discretePr>");
+            self.map = Some(mapped);
+        }
+        let _ = write!(self.group, "<groupItems count=\"{count}\">{items}</groupItems></fieldGroup>");
+        reader.budget.spend(self.group.len() * 2)?;
+        Ok(())
+    }
+}
+
+/// The rows of the data. It gives how many there are, whatever the file says
+fn records(reader: &mut Reader, fields: &mut [Field], out: &mut String) -> Read<usize> {
+    let size: usize = fields.iter().filter_map(|field| field.index).sum();
+    let mut count = 0;
+    // without a column there would be no end
+    while !fields.is_empty() && reader.maybe(EOF)?.is_none() {
+        let before = out.len();
+        let indexes = if size > 0 { reader.next_of(0x00c8)?.whole(0) } else { Vec::new() };
+        check(indexes.len() == size)?;
+        let mut indexes = Bytes(&indexes);
+        out.push_str("<r>");
+        for field in fields.iter_mut() {
+            match field.index {
+                Some(size) => {
+                    let index = if size == 2 { indexes.u16() } else { indexes.u8().map(u16::from) };
+                    let index = need(index.filter(|index| usize::from(*index) < field.count))?;
+                    let _ = write!(out, "<x v=\"{index}\"/>");
+                }
+                None => {
+                    let value = reader.value()?;
+                    field.kinds.add(&value);
+                    value.put(out);
+                }
+            }
+        }
+        out.push_str("</r>");
+        count += 1;
+        reader.budget.spend((out.len() - before) * 2)?;
+    }
+    Ok(count)
+}
+
+const EOF: u16 = 0x000a;
+
+/// A formula, and the field for each of its names
+struct Formula {
+    tokens: Vec<u8>,
+    names: Vec<usize>,
+}
+
+impl Formula {
+    fn read(reader: &mut Reader) -> Read<Formula> {
+        let data = reader.next_of(0x00f9)?.whole(0);
+        let mut bytes = Bytes(&data);
+        let (size, count) = (need(bytes.u16())?, need(bytes.u16())?);
+        let tokens = need(bytes.take(usize::from(size)))?.to_vec();
+        let mut names = Vec::new();
+        for _ in 0..count {
+            let r = reader.next_of(0x00f6)?;
+            // a name of an item has more records
+            check(r.u16(6) == Some(0))?;
+            names.push(need(r.u16(2))?.into());
+        }
+        Ok(Formula { tokens, names })
+    }
+
+    fn text(&self, context: &Context, fields: &[String]) -> Option<String> {
+        // a field that is gone has the number -1
+        let names: Vec<Option<&str>> =
+            self.names.iter().map(|at| fields.get(*at).map(String::as_str)).collect();
+        formula::decode_pivot(context, &self.tokens, &names).ok()
+    }
+}
+
+/// The pivot tables of a sheet
+#[derive(Default)]
+pub struct Views {
+    pub json: String,
+    pub lost: usize,
+    /// what they have and does not go to the workbook
+    pub parts: usize,
+    open: Option<View>,
+}
+
+#[derive(Default)]
+struct View {
+    /// `"key":value` for what is in one place
+    json: String,
+    is_bad: bool,
+    name: String,
+    /// fields, rows, columns, pages, values
+    counts: [usize; 5],
+    /// how many lines there are, in rows and in columns
+    lines: [usize; 2],
+    fields: Vec<Shown>,
+    /// how many items of the last field are still to come
+    items_left: usize,
+    places: usize,
+    /// the fields that are in the rows, in the columns, in the pages and with values
+    axes: [Vec<i16>; 4],
+    pages: String,
+    values: String,
+    sides: usize,
+    has_end: bool,
+    /// the records after it are of this pivot table
+    is_more: bool,
+    parts: usize,
+}
+
+/// A field, as a pivot table shows it
+#[derive(Default)]
+struct Shown {
+    /// `axis,totals,"name"`
+    json: String,
+    axis: u16,
+    items: String,
+    count: usize,
+    /// one more than the highest item of the data that it has
+    end: usize,
+    more: Option<String>,
+}
+
+const ITEM_KINDS: [&str; 13] = [
+    "data", "default", "sum", "countA", "avg", "max", "min", "product", "count", "stdDev", "stdDevP", "var", "varP",
+];
+/// the same, in another order
+const LINE_KINDS: [&str; 15] = [
+    "data", "default", "sum", "countA", "count", "avg", "max", "min", "product", "stdDev", "stdDevP", "var", "varP",
+    "grand", "blank",
+];
+
+/// The records of a pivot table
+pub fn is_part(kind: u16) -> bool {
+    matches!(
+        kind,
+        0x00b1 | 0x00b2 | 0x00b4..=0x00b6 | 0x00c5 | 0x00f0..=0x00f2 | 0x00f4 | 0x00f5 | 0x00f7 | 0x00fb | 0x0100
+            | 0x0802 | 0x080c..=0x0810 | 0x0864
+    )
+}
+
+impl Views {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// SxView
+    pub fn start(&mut self, r: &Record, budget: &mut Budget) -> Result<()> {
+        self.finish(budget)?;
+        budget.spend(PIVOT_SIZE)?;
+        let mut view = View::default();
+        view.is_bad = view.start(r).is_none();
+        self.open = Some(view);
+        Ok(())
+    }
+
+    /// False if the record is not of the last pivot table
+    pub fn go_on(&mut self, r: &Record, budget: &mut Budget) -> Result<bool> {
+        let Some(view) = &mut self.open else {
+            return Ok(false);
+        };
+        // the same records are for a query, which says it
+        if r.kind == 0x0802 && r.u16(4) != Some(1) {
+            self.finish(budget)?;
+            return Ok(false);
+        }
+        budget.spend(PART_SIZE / 2 + r.data.len() * 16)?;
+        if !view.is_bad && view.add(r).is_none() {
+            view.is_bad = true;
+        }
+        Ok(true)
+    }
+
+    /// No more records come for the last one
+    pub fn finish(&mut self, budget: &mut Budget) -> Result<()> {
+        let Some(view) = self.open.take() else {
+            return Ok(());
+        };
+        let parts = view.parts;
+        match view.finish() {
+            Some(text) => {
+                budget.spend(text.len())?;
+                self.parts += parts;
+                join(&mut self.json, &text);
+            }
+            None => self.lost += 1,
+        }
+        Ok(())
+    }
+}
+
+impl View {
+    fn key(&mut self, name: &str, value: &str) {
+        join(&mut self.json, &format!("\"{name}\":{value}"));
+    }
+
+    fn start(&mut self, r: &Record) -> Option<()> {
+        let word = |at: usize| r.u16(at * 2);
+        let [top, bottom, left, right] = [word(0)?, word(1)?, word(2)?, word(3)?];
+        if top > bottom || left > right || right > 255 {
+            return None;
+        }
+        self.key("ref", &format!("[{top},{left},{bottom},{right}]"));
+        self.counts = [word(11)?, word(12)?, word(13)?, word(14)?, word(15)?].map(usize::from);
+        // without any field it says 1
+        let mut start = [word(4)?.wrapping_sub(top), word(5)?.wrapping_sub(top), word(6)?.wrapping_sub(left)];
+        if self.counts[1..] == [0; 4] {
+            start = [1, 1, 0];
+        }
+        if start.iter().any(|start| *start > i16::MAX as u16) {
+            return None;
+        }
+        self.key("start", &format!("[{},{},{}]", start[0], start[1], start[2]));
+        self.key("cache", &word(7)?.to_string());
+        self.key("where", &format!("[{},{}]", word(9)?, word(10)? as i16));
+        self.lines = [word(16)?, word(17)?].map(usize::from);
+        self.key("flags", &word(18)?.to_string());
+        self.key("format", &word(19)?.to_string());
+        let (name, data) = (word(20)?, word(21)?);
+        let mut bytes = Bytes(r.data.get(44..)?);
+        self.name = characters(&mut bytes, name)??;
+        self.key("name", &quoted(&self.name.clone()));
+        let data = characters(&mut bytes, data)??;
+        self.key("data", &quoted(&data));
+        (!self.name.is_empty()).then_some(())
+    }
+
+    /// None if it is damaged
+    fn add(&mut self, r: &Record) -> Option<()> {
+        let mut bytes = Bytes(r.data);
+        match r.kind {
+            0x00b1 => {
+                if self.items_left > 0 || self.fields.len() >= self.counts[0] {
+                    return None;
+                }
+                let (axis, _, totals) = (bytes.u16()?, bytes.u16()?, bytes.u16()?);
+                self.items_left = usize::from(bytes.u16()?);
+                let count = bytes.u16()?;
+                let name = characters(&mut bytes, count)?;
+                self.fields.push(Shown {
+                    json: format!("{axis},{totals},{}", or_null(&name)),
+                    axis,
+                    ..Shown::default()
+                });
+            }
+            0x00b2 => {
+                self.items_left = self.items_left.checked_sub(1)?;
+                self.fields.last_mut()?.item(&mut bytes)?;
+            }
+            0x0100 => {
+                let field = self.fields.last_mut().filter(|field| field.more.is_none())?;
+                field.more = Some(field_more(&mut bytes)?);
+            }
+            0x00b4 => {
+                // those of the rows come first, if there are any
+                let side = if self.places == 0 && self.counts[1] > 0 { 0 } else { 1 };
+                if self.places > side || !self.axes[side].is_empty() {
+                    return None;
+                }
+                self.places = side + 1;
+                let data = r.whole(0);
+                if data.len() != self.counts[side + 1] * 2 {
+                    return None;
+                }
+                self.axes[side] = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            }
+            0x00b6 => {
+                for _ in 0..self.counts[3] {
+                    let (field, item, _) = (bytes.u16()? as i16, bytes.u16()?, bytes.u16()?);
+                    self.axes[2].push(field);
+                    join(&mut self.pages, &format!("[{field},{item}]"));
+                }
+            }
+            0x00c5 => {
+                let words = [bytes.u16()?, bytes.u16()?, bytes.u16()?, bytes.u16()?, bytes.u16()?, bytes.u16()?];
+                let [field, total, shows, base, item, format] = words;
+                let count = bytes.u16()?;
+                let name = characters(&mut bytes, count)?;
+                self.axes[3].push(field as i16);
+                let text = format!("[{field},{total},{shows},{},{item},{format},{}]", base as i16, or_null(&name));
+                join(&mut self.values, &text);
+            }
+            0x00b5 => {
+                let side = self.sides;
+                self.sides += 1;
+                let text = self.lines_of(side, &r.whole(0))?;
+                self.key(["rowItems", "colItems"][side], &quoted(&text));
+            }
+            0x00f1 => {
+                self.has_end = true;
+                let words = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22].map(|at| r.u16(at));
+                let text: Option<Vec<String>> = words.iter().map(|word| word.map(|word| word.to_string())).collect();
+                let mut text = text?.join(",");
+                bytes.take(24)?;
+                for at in [1, 2, 3, 9, 10, 11] {
+                    text = format!("{text},{}", or_null(&characters(&mut bytes, words[at]?)?));
+                }
+                self.key("more", &format!("[{text}]"));
+            }
+            0x0802 => {
+                let name = Bytes(r.data.get(16..)?).text();
+                self.is_more = name.as_deref() == Some(&self.name);
+                if self.is_more {
+                    let text = format!("[{},{},{},{}]", r.u16(6)?, r.u32(8)?, r.u8(12)?, r.u8(13)?);
+                    self.key("tag", &text);
+                }
+            }
+            0x0810 if self.is_more => {
+                let grand = Bytes(r.data.get(14..)?).text().unwrap_or_default();
+                self.key("print", &format!("[{},{},{}]", r.u32(8)?, r.u16(12)?, quoted(&grand)));
+                // once is enough
+                self.is_more = false;
+            }
+            // of a cube
+            0x080c..=0x080f => return None,
+            0x0864 if r.data.get(4..6) == Some(&[0, 2]) => {
+                self.key("how", &format!("[{},{}]", r.u8(6)?, r.u16(7)?));
+            }
+            0x00fb => self.parts += 1,
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// The lines of the rows or of the columns, as XML
+    fn lines_of(&self, side: usize, data: &[u8]) -> Option<String> {
+        let axis = self.axes.get(side).filter(|_| side < 2)?;
+        let mut limits = Vec::new();
+        for at in axis {
+            limits.push(match *at {
+                VALUES => self.counts[4],
+                at => self.fields.get(usize::try_from(at).ok()?)?.count,
+            });
+        }
+        let mut bytes = Bytes(data);
+        let mut out = String::new();
+        for _ in 0..self.lines[side] {
+            let (same, kind, count, flags) = (bytes.u16()?, bytes.u16()? & 0x7fff, bytes.u16()?, bytes.u16()?);
+            let items = bytes.take(axis.len() * 2)?;
+            let (same, count) = (usize::from(same), usize::from(count));
+            let kind = LINE_KINDS.get(usize::from(kind))?;
+            if same > count || count > axis.len().max(1) {
+                return None;
+            }
+            out.push_str("<i");
+            if *kind != "data" {
+                let _ = write!(out, " t=\"{kind}\"");
+            }
+            if same > 0 {
+                let _ = write!(out, " r=\"{same}\"");
+            }
+            let value = usize::from(flags >> 1 & 255);
+            if value > 0 {
+                if value >= self.counts[4] {
+                    return None;
+                }
+                let _ = write!(out, " i=\"{value}\"");
+            }
+            // the items of these are not known
+            let is_known = !matches!(*kind, "grand" | "blank");
+            let start = out.len();
+            for at in same..count {
+                let item = u16_at(items, at * 2).filter(|_| is_known).unwrap_or(0) as i16;
+                match item {
+                    0 => out.push_str("<x/>"),
+                    NOTHING => out.push_str("<x v=\"1048832\"/>"),
+                    item if usize::try_from(item).ok()? < *limits.get(at)? => {
+                        let _ = write!(out, "<x v=\"{item}\"/>");
+                    }
+                    _ => return None,
+                }
+            }
+            if out.len() == start {
+                out.push_str("/>");
+            } else {
+                out.insert(start, '>');
+                out.push_str("</i>");
+            }
+        }
+        bytes.0.is_empty().then_some(out)
+    }
+
+    fn finish(mut self) -> Option<String> {
+        let found = [0, 1, 2, 3].map(|at| self.axes[at].len());
+        let has_lines = self.lines == [0, 0] || self.sides == 2;
+        let is_all = self.fields.len() == self.counts[0] && self.items_left == 0 && found == self.counts[1..];
+        if self.is_bad || !self.has_end || !is_all || !has_lines {
+            return None;
+        }
+        // each field says where it is, and it is there once, but for its values
+        let mut seen = vec![0u16; self.fields.len()];
+        let mut has_values = false;
+        for (at, axis) in self.axes.iter().enumerate() {
+            for field in axis {
+                if *field == VALUES && at < 2 && !has_values {
+                    has_values = true;
+                    continue;
+                }
+                let seen = seen.get_mut(usize::try_from(*field).ok()?)?;
+                if at < 3 && *seen & 7 != 0 {
+                    return None;
+                }
+                *seen |= 1 << at;
+            }
+        }
+        if self.fields.iter().zip(&seen).any(|(field, seen)| field.axis & 15 != *seen) {
+            return None;
+        }
+        let mut fields = String::new();
+        for field in &self.fields {
+            join(
+                &mut fields,
+                &format!(
+                    "[{},{},{},{},{}]",
+                    field.json,
+                    quoted(&field.items),
+                    field.count,
+                    field.end,
+                    field.more.as_deref().unwrap_or("null")
+                ),
+            );
+        }
+        let axis = |axis: &[i16]| axis.iter().map(i16::to_string).collect::<Vec<_>>().join(",");
+        let (rows, cols) = (axis(&self.axes[0]), axis(&self.axes[1]));
+        self.key("fields", &format!("[{fields}]"));
+        self.key("rows", &format!("[{rows}]"));
+        self.key("cols", &format!("[{cols}]"));
+        let (pages, values) = (std::mem::take(&mut self.pages), std::mem::take(&mut self.values));
+        self.key("pages", &format!("[{pages}]"));
+        self.key("values", &format!("[{values}]"));
+        self.key("lines", &format!("[{},{}]", self.lines[0], self.lines[1]));
+        Some(format!("{{{}}}", self.json))
+    }
+}
+
+/// `flags,sort by,show by,format,"name of the totals"`
+fn field_more(bytes: &mut Bytes) -> Option<String> {
+    let (flags, sort, show, format) = (bytes.u32()?, bytes.u16()? as i16, bytes.u16()? as i16, bytes.u16()?);
+    let count = bytes.u16().unwrap_or(0xffff);
+    let mut name = None;
+    if count != 0xffff {
+        bytes.take(8)?;
+        name = characters(bytes, count)?;
+    }
+    Some(format!("{flags},{sort},{show},{format},{}", or_null(&name)))
+}
+
+impl Shown {
+    fn item(&mut self, bytes: &mut Bytes) -> Option<()> {
+        let (kind, flags, item, count) = (bytes.u16()?, bytes.u16()?, bytes.u16()?, bytes.u16()?);
+        let name = characters(bytes, count)?;
+        let kind = ITEM_KINDS.get(usize::from(kind))?;
+        let out = &mut self.items;
+        out.push_str("<item");
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            out.push_str(" n=\"");
+            escape(&name, out);
+            out.push('"');
+        }
+        let is_data = *kind == "data";
+        if !is_data {
+            let _ = write!(out, " t=\"{kind}\"");
+        }
+        for (bit, text) in [(0, " h=\"1\""), (1, " sd=\"0\""), (3, " f=\"1\""), (4, " m=\"1\"")] {
+            if flags >> bit & 1 != 0 {
+                out.push_str(text);
+            }
+        }
+        if is_data {
+            if item > i16::MAX as u16 {
+                return None;
+            }
+            let _ = write!(out, " x=\"{item}\"");
+            self.end = self.end.max(usize::from(item) + 1);
+        }
+        out.push_str("/>");
+        self.count += 1;
+        Some(())
+    }
+}

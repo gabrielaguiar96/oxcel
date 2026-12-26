@@ -170,6 +170,8 @@ struct Spaces {
 
 pub struct Decoder<'c> {
     context: &'c Context,
+    /// what the names in a formula of a pivot table are. None for one that is gone
+    fields: &'c [Option<&'c str>],
     /// the cell of the formula: the references of a shared formula start from it
     anchor: (u16, u16),
     out: String,
@@ -186,8 +188,24 @@ pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)
 
 /// The same, and what is left of `extra`
 pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor: (u16, u16)) -> Result<(String, &'e [u8])> {
+    decode_all(context, tokens, extra, anchor, &[])
+}
+
+/// A formula of a field in a pivot table
+pub fn decode_pivot(context: &Context, tokens: &[u8], fields: &[Option<&str>]) -> Result<String> {
+    decode_all(context, tokens, &[], (0, 0), fields).map(|(text, _)| text)
+}
+
+fn decode_all<'e>(
+    context: &Context,
+    tokens: &[u8],
+    extra: &'e [u8],
+    anchor: (u16, u16),
+    fields: &[Option<&str>],
+) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
         context,
+        fields,
         anchor,
         out: String::with_capacity(tokens.len() * 2),
         stack: Vec::new(),
@@ -293,6 +311,16 @@ impl Decoder<'_> {
                 let count = usize::from(tokens.u8()?);
                 let text = self.text(tokens, count)?;
                 push_text(&text, &mut self.out);
+            }
+            0x18 if tokens.u8()? == 0x1d => {
+                let name = self.fields.get(tokens.u32()? as usize).ok_or(Why::Unknown)?;
+                self.operand();
+                match name {
+                    Some(name) if needs_quotes(name) => {
+                        let _ = write!(self.out, "'{}'", name.replace('\'', "''"));
+                    }
+                    name => self.out.push_str(name.unwrap_or("#NAME?")),
+                }
             }
             0x19 => self.attribute(tokens)?,
             0x1c => {

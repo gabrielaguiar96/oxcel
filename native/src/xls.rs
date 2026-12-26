@@ -18,6 +18,7 @@ use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_macros;
+use crate::xls_pivots::{self, Cache, Sources, Views};
 use crate::xls_props;
 use crate::xls_queries::{self as queries, Queries};
 use crate::xls_records::{Known, Reader, Record, Records};
@@ -49,6 +50,8 @@ pub struct Workbook {
     pub sheets: Vec<Sheet>,
     /// the pictures that the shapes use
     pub media: Vec<Medium>,
+    /// the data of the pivot tables
+    pub caches: Vec<Cache>,
     /// a package, as in MS-XLS 2.4.326, or nothing
     pub theme: Vec<u8>,
     /// what an .xlsm has as `vbaProject.bin`, or nothing
@@ -190,6 +193,7 @@ struct Globals<'a> {
     drawings: Vec<u8>,
     /// a package with the theme of Excel 2007
     theme: Vec<u8>,
+    pivots: Sources,
     meta: String,
 }
 
@@ -350,6 +354,7 @@ fn workbook(
         return error("The .xls file has no worksheet");
     }
 
+    let caches = std::mem::take(&mut globals.pivots).read(&globals.context, container, budget)?;
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
@@ -367,6 +372,7 @@ fn workbook(
         runs: globals.runs,
         sheets,
         media: drawing::media(&globals.drawings, budget)?,
+        caches,
         theme: globals.theme,
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
@@ -424,6 +430,7 @@ fn globals<'a>(
         styles: 0,
         drawings: Vec::new(),
         theme: Vec::new(),
+        pivots: Sources::default(),
         meta: format!("{{\"biff8\":{is_biff8}"),
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
@@ -587,6 +594,7 @@ fn globals<'a>(
                 continue;
             }
             0x00fc => strings(&mut g, &r, budget)?,
+            0x00d5 | 0x00e3 | 0x0051 | 0x0052 | 0x01b5 | 0x0864 if is_biff8 => g.pivots.add(&r, budget)?,
             0x088f => g.not_read.add("tableStyles", 1),
             0x0876 => {
                 match queries::connection(&r, budget)? {
@@ -629,7 +637,7 @@ fn font(context: &Context, r: &Record, out: &mut String) -> Result<()> {
 /// that fills its lines
 fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     let (font, format, flags) = (r.u16(0)?, r.u16(2)?, r.u16(4)?);
-    let numbers: [u32; 22] = if is_biff8 {
+    let numbers: [u32; 23] = if is_biff8 {
         let (align, more) = (u32::from(r.u16(6)?), u32::from(r.u8(8)?));
         let (a, b, c) = (r.u32(10)?, r.u32(14)?, u32::from(r.u16(18)?));
         [
@@ -655,6 +663,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             c & 127,
             c >> 7 & 127,
             align >> 7 & 1,
+            c >> 14 & 1,
         ]
     } else {
         let align = u32::from(r.u16(6)?);
@@ -682,6 +691,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             a & 127,
             a >> 7 & 127,
             align >> 7 & 1,
+            0,
         ]
     };
     let _ = write!(out, "[{font},{format},{flags}");
@@ -981,6 +991,7 @@ fn sheet<'a>(
     let mut extras = Extras::default();
     let mut tables = Tables::default();
     let mut queries = Queries::default();
+    let mut pivots = Views::default();
     let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
@@ -1325,7 +1336,16 @@ fn sheet<'a>(
                 quote(&g.context.string(&mut r.reader(0), false)?, &mut meta);
             }
             0x0050 => not_read.add("consolidation", 1),
-            0x01ad if g.context.is_biff8 => queries.start(&g.context, &r, budget)?,
+            0x00b0 if g.context.is_biff8 => {
+                queries.finish(budget)?;
+                pivots.start(&r, budget)?;
+            }
+            0x00b0 => not_read.add("pivotTables", 1),
+            kind if pivots.is_open() && xls_pivots::is_part(kind) && pivots.go_on(&r, budget)? => {}
+            0x01ad if g.context.is_biff8 => {
+                pivots.finish(budget)?;
+                queries.start(&g.context, &r, budget)?;
+            }
             0x01ad => not_read.add("queryTables", 1),
             0x00cd | 0x00dc | 0x0802..=0x0807 | 0x080a | 0x0864 => queries.go_on(&g.context, &r, budget)?,
             0x001c => notes.add(&g.context, &r, budget)?,
@@ -1341,7 +1361,6 @@ fn sheet<'a>(
                 }
             }
             0x087b => rules.more(&r, budget)?,
-            0x00b0 => not_read.add("pivotTables", 1),
             0x0872 | 0x0878 => tables.start(&g.context, &r, budget)?,
             0x0875 => tables.go_on(&r, budget)?,
             0x0877 => tables.more(&g.context, &r, budget)?,
@@ -1424,11 +1443,14 @@ fn sheet<'a>(
     queries.finish(budget)?;
     not_read.add("queryTables", queries.lost);
     not_read.add("queryParts", queries.parts);
+    pivots.finish(budget)?;
+    not_read.add("pivotTables", pivots.lost);
+    not_read.add("pivotParts", pivots.parts);
     drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"queries\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"queries\":[{}],\"pivots\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
@@ -1442,6 +1464,7 @@ fn sheet<'a>(
         extras.sorts,
         tables.json,
         queries.json(),
+        pivots.json,
         charts
     );
     Ok(Sheet {
