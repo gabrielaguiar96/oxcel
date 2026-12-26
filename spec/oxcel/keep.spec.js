@@ -780,3 +780,44 @@ describe('a picture in the header', () => {
     expect(only(file, /vmlDrawing/)).to.include('id="LH"');
   });
 });
+
+describe('the theme of a file', function() {
+  this.timeout(30000);
+  const THEME = 'xl/theme/theme1.xml';
+  const FILL = '<a:blipFill xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:blip r:embed="rId7"/><a:tile/></a:blipFill>';
+  const withPicture = change => parts => {
+    parts[THEME][0] = parts[THEME][0].replace(/(<a:bgFillStyleLst>)/, (_, start) => start + FILL);
+    expect(parts[THEME][0]).to.include('rId7');
+    parts['xl/theme/_rels/theme1.xml.rels'] = rels({rId7: ['image', '../media/paper.png']});
+    parts['xl/media/paper.png'] = [Buffer.from('a paper'), 'image/png'];
+    if (change) change(parts);
+  };
+  const pictureOf = file => {
+    const own = file.names.find(name => /theme\/_rels/.test(name));
+    if (!own) return undefined;
+    const [, id, target] = /<Relationship Id="(\w+)"[^>]* Target="([^"]*)"/.exec(file.text(own));
+    expect(file.text(THEME)).to.include(`r:embed="${id}"`);
+    return file.text(target.replace('..', 'xl'));
+  };
+
+  it('keeps its pictures, once in the file', async () => {
+    const wb = await loadAll(withPicture());
+    const before = wb.model.media.length;
+    wb.addImage({buffer: Buffer.from('another'), extension: 'png'});
+    const file = await write(wb);
+    expect(features(wb)).to.not.include('parts');
+    expect(pictureOf(file)).to.equal('a paper');
+    expect(file.names.filter(name => /xl\/media\//.test(name)).filter(name => file.text(name) === 'a paper')).to.have.length(1);
+    expect(before).to.be.above(0);
+    // and once more
+    expect(pictureOf(await write(await load(await wb.xlsx.writeBuffer())))).to.equal('a paper');
+  });
+
+  it('has no pictures if it is another one, or if they are not there', async () => {
+    const wb = await loadAll(withPicture());
+    wb.clearThemes();
+    expect(pictureOf(await write(wb))).to.equal(undefined);
+    const damaged = await loadAll(withPicture(parts => delete parts['xl/media/paper.png']));
+    expect(features(damaged)).to.include('parts');
+  });
+});

@@ -304,7 +304,7 @@ All are environment variables, and all are optional.
 - The result of a formula in a cell with a date format is a date only if it is a number. ExcelJS makes an invalid date of a text, and then writes a damaged file.
 - A text that looks like an escape of the format, such as `CODE_x0041_1`, comes back as it was (in ExcelJS it is `CODEA1`), and `WorkbookReader` reads those escapes.
 - `<b val="0"/>` in a file is not bold, and the same for italic, strike and outline. In ExcelJS it is.
-- A file without a theme (Google Sheets, LibreOffice and others) gets the one of a new file when it is written. In ExcelJS the new file is damaged. The theme is always `theme1.xml`.
+- A file without a theme (Google Sheets, LibreOffice and others) gets the one of a new file when it is written. In ExcelJS the new file is damaged. The theme is always `theme1.xml`. It keeps its pictures, which some of the themes of Office have; ExcelJS loses them, and then Excel does not find what the theme asks for.
 - A file with a prefix in the names of its elements, like `<x:row>` (the Open XML SDK, HAN CELL and other programs), is read as any other. ExcelJS stops with an error such as `Cannot read properties of undefined`. Properties of the document that ExcelJS does not know are passed over.
 - A row without a number comes after the row before it, and a cell without an address after the cell on its left, as the format says. ExcelJS stops with `Invalid row number in model`.
 - A file without styles, or with only some parts of them, is read. In ExcelJS it is an error.
