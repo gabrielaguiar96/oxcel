@@ -116,6 +116,21 @@ describe('conditional formatting', () => {
       });
     });
 
+    it('formats that take something away, and are the same in the model', async () => {
+      const formats = ['<b val="0"/>', '<i val="0"/>', '<strike val="0"/>'].map(text => `<dxf><font>${text}</font></dxf>`);
+      const rules = formats.map((_, i) => `<cfRule type="expression" dxfId="${i}" priority="${i + 1}"><formula>A1&gt;${i}</formula></cfRule>`).join('');
+      const x14 = '<x14:cfRule type="expression" priority="9" id="{A}"><xm:f>Other!A1</xm:f><x14:dxf><font><b val="0"/><i val="0"/></font><border><left/><top/></border></x14:dxf></x14:cfRule>';
+      const bytes = await patch(await file(rules, extension(x14)), {
+        'xl/styles.xml': xml => xml.replace(RED, `<dxfs count="3">${formats.join('')}</dxfs>`),
+      });
+      const workbook = await load(bytes);
+      const written = await workbook.xlsx.writeBuffer();
+      expect(await xmlOf(written, 'xl/styles.xml')).to.contain(formats.join(''));
+      const xml = await xmlOf(written, SHEET);
+      expect(rulesOf(xml).map(rule => /dxfId="(\d)"/.exec(rule)[1])).to.deep.equal(['0', '1', '2']);
+      expect(xml).to.contain('<x14:dxf><font><b val="0"/><i val="0"/></font><border><left/><top/></border></x14:dxf>');
+    });
+
     it('with its values in the model', async () => {
       const rules = await Promise.all(
         ['text at the start', 'standard deviations', 'unique values', 'icons with an open limit'].map(async name =>
