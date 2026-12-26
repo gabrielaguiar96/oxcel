@@ -1,5 +1,6 @@
 // The compact rows must behave like the rows of the original ExcelJS.
 const Original = require('exceljs-original');
+require('./corrected');
 const {operations, apply} = require('./random-sheet');
 
 const ExcelJS = verquire('exceljs');

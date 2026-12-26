@@ -177,6 +177,11 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(await failure(X.file([], {globals}))).to.match(/has a password/);
     });
 
+    it('a sheet keeps its name, also one that a new sheet may not have', async () => {
+      const workbook = await load(X.container({Workbook: X.stream({sheets: [{name: 'History', records: []}]})}));
+      expect(workbook.worksheets[0].name).to.equal('History');
+    });
+
     it('the option ignoreNodes works', async () => {
       const records = [X.number(0, 0, 1), X.number(1, 1, 1), record(0xe5, u16(1, 0, 1, 0, 1))];
       const workbook = await load(X.file(records), {ignoreNodes: ['mergeCells']});
@@ -221,6 +226,15 @@ describe('the .xls of Excel 97 to 2003', () => {
       const sheet = await sheetOf([X.number(0, 0, 1), X.number(1, 0, 1, 1)], {globals});
       expect(sheet.getCell('A1').font).to.include({size: 10.5, underline: 'singleAccounting'});
       expect(sheet.getCell('A2').font).to.deep.equal({name: 'Arial', size: 10, bold: true, italic: true, strike: true, underline: 'doubleAccounting', color: {argb: 'FFFF0000'}});
+    });
+
+    it('reads the default font, and changes the style of one cell without the others', async () => {
+      const globals = [X.font('Verdana', {height: 180}), X.font('Arial', {weight: 700}), X.xf(), X.xf({font: 1})];
+      const sheet = await sheetOf([X.number(0, 0, 1, 1), X.number(1, 0, 1, 1)], {globals});
+      expect(sheet.workbook.defaultFont).to.deep.equal({name: 'Verdana', size: 9});
+      sheet.getCell('A1').numFmt = '0.00';
+      expect(sheet.getCell('A1').style).to.deep.equal({font: {name: 'Arial', size: 10, bold: true}, numFmt: '0.00'});
+      expect(sheet.getCell('A2').style).to.deep.equal({font: {name: 'Arial', size: 10, bold: true}});
     });
 
     it('reads frozen and split panes, the zoom and the direction', async () => {

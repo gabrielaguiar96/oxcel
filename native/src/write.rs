@@ -39,7 +39,7 @@ pub enum Data<'a> {
 
 /// may be more than a copy
 fn is_special(byte: u8) -> bool {
-    byte < 32 || matches!(byte, b'"' | b'&' | b'\'' | b'<' | b'>' | 127)
+    byte < 32 || matches!(byte, b'"' | b'&' | b'\'' | b'<' | b'>' | 127 | 0xef)
 }
 
 fn escape(out: &mut Vec<u8>, text: &str) {
@@ -57,6 +57,12 @@ fn escape(out: &mut Vec<u8>, text: &str) {
             b'<' => b"&lt;",
             b'>' => b"&gt;",
             0..=8 | 11 | 12 | 14..=31 | 127 => b"",
+            // U+FFFE and U+FFFF
+            0xef if bytes[i + 1] == 0xbf && bytes[i + 2] >= 0xbe => {
+                out.extend_from_slice(&bytes[last..i]);
+                last = i + 3;
+                continue;
+            }
             _ => continue,
         };
         out.extend_from_slice(&bytes[last..i]);
@@ -64,6 +70,23 @@ fn escape(out: &mut Vec<u8>, text: &str) {
         last = i + 1;
     }
     out.extend_from_slice(&bytes[last..]);
+}
+
+/// In a `<t>`, `_x000D_` is the character with that number. A text that looks like that needs another
+/// escape for its first character
+fn escape_text(out: &mut Vec<u8>, text: &str) {
+    let bytes = text.as_bytes();
+    let mut last = 0;
+    for at in memchr::memchr_iter(b'_', bytes) {
+        if let [b'_', b'x', digits @ .., b'_'] = &bytes[at..bytes.len().min(at + 7)] {
+            if digits.len() == 4 && digits.iter().all(u8::is_ascii_hexdigit) {
+                escape(out, &text[last..at]);
+                out.extend_from_slice(b"_x005F_");
+                last = at + 1;
+            }
+        }
+    }
+    escape(out, &text[last..]);
 }
 
 fn put_integer(out: &mut Vec<u8>, n: impl itoa::Integer) {
@@ -489,7 +512,7 @@ impl Strings<'_> {
                     let preserve = text.starts_with(is_js_space) || text.ends_with(is_js_space) || text.contains('\n');
                     out.extend_from_slice(if preserve { b"<si><t xml:space=\"preserve\">" } else { b"<si><t>" });
                     let start = out.len();
-                    escape(out, text);
+                    escape_text(out, text);
                     let end = out.len();
                     out.extend_from_slice(b"</t></si>");
                     if let Some(packer) = &mut packer {

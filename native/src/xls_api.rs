@@ -91,6 +91,7 @@ pub fn read_xls(input: &[u8], limits: ReadLimits) -> AsyncTask<XlsTask> {
         max_total: limits.max_total as usize,
         max_file: limits.max_file as usize,
         is_stream: false,
+        after: 0,
     };
     // a copy, as in `read`
     let input = input.to_vec();
