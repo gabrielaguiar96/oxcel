@@ -8,6 +8,7 @@ const JSZip = require('jszip');
 const Original = require('exceljs-original');
 const {corpus, originalReader} = require('./oracle');
 const {random, operations, apply} = require('./random-sheet');
+const {knownOfStyle} = require('./known-changes');
 
 const ExcelJS = verquire('exceljs');
 const StreamBuf = verquire('utils/stream-buf');
@@ -18,6 +19,7 @@ const MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
 
 const ALL = {worksheets: 'emit', sharedStrings: 'cache', hyperlinks: 'emit', styles: 'cache', entries: 'emit'};
 
+const FONT = ['bold', 'italic', 'size', 'family', 'outline', 'vertAlign'];
 // NaN and dates that are wrong are not the same as null
 const plain = value =>
   JSON.stringify(value, function(key, item) {
@@ -25,7 +27,9 @@ const plain = value =>
     if (this[key] instanceof Date) return `date ${this[key].getTime()}`;
     // ExcelJS forgets the results that are 0, false or ''
     if (key === 'result' && !item) return undefined;
-    return item === undefined ? 'undefined' : item;
+    // and has only a part of the fonts in a text. There is a test for all of them
+    if (key === 'richText') return item.map(({font, text}) => ({text, font: font && FONT.map(name => font[name])}));
+    return item === undefined ? 'undefined' : knownOfStyle(key, item);
   });
 
 const rowOf = row => {

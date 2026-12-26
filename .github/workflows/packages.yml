@@ -31,7 +31,9 @@ jobs:
           retention-days: 7
 
   macos:
-    runs-on: macos-latest
+    # GitHub has too few Macs with Apple silicon: such a job can wait 15 minutes and then be cancelled
+    # without a step. A Mac with Intel makes both files, and only the test below needs the other one
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +108,7 @@ jobs:
           - {on: ubuntu-latest, node: 24, bun: true}
           - {on: ubuntu-24.04-arm, node: 24}
           - {on: ubuntu-latest, node: 24, image: 'node:24-alpine'}
+          # if it got no machine: gh run rerun <run> --failed, which keeps the packages
           - {on: macos-latest, node: 24, bun: true}
           - {on: macos-15-intel, node: 24}
           - {on: windows-latest, node: 24, bun: true, suite: true}
