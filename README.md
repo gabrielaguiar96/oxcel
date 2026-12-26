@@ -79,9 +79,20 @@ hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure T
 
 oxcel is a fork, not a rewrite: the whole API is there, and what the engine does not know goes to the original code. The test suites of ExcelJS pass, and more tests compare both libraries: random sheets, broken files, and files that other programs made. The [known differences](#known-differences-from-exceljs) are below. If you find another one, please open an issue.
 
-## Charts and macros
+## Charts
 
-oxcel has no API for charts, macros, slicers and much more, but it does not lose them: read a file, change cells, write it, and they are there. All that it does not know is kept as it is, and it never runs or opens any of it. Excel may ask to update the links to other workbooks, as it does with the first file.
+`addChart` puts a chart of Excel in a sheet. The place is as in `addImage`, and TypeScript knows all the options:
+
+```js
+sheet.addRows([['Month', 'Sales', 'Costs'], ['Jan', 120, 80], ['Feb', 150, 95], ['Mar', 170, 90]]);
+sheet.addChart({type: 'column', data: 'A1:C4', title: 'Sales and costs'}, 'E2:L18');
+```
+
+There are columns, bars, lines, areas, pies, doughnuts, scatter, bubble, radar and stock charts, two types in one chart, second axes, axes of dates, trendlines, error bars, labels, colors and fonts. It works in `WorkbookWriter` and in the browser too. `workbook.addChartsheet` makes a sheet that is only a chart. [All the options](docs/exceljs.md#charts) are in the documentation. The charts of a file are not changed, only kept, as the next part says, and `getCharts()` tells what they are about.
+
+## Charts and macros of a file
+
+oxcel cannot change the charts that a file already has, and has no API for macros, slicers and much more, but it does not lose them: read a file, change cells, write it, and they are there. All that it does not know is kept as it is, and it never runs or opens any of it. Excel may ask to update the links to other workbooks, as it does with the first file.
 
 ```js
 await workbook.xlsx.readFile('report.xlsm');
@@ -107,7 +118,7 @@ workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, messa
   - the history of a shared workbook: it does not have the new changes;
   - the order in which Excel calculates the formulas (`calcChain`): Excel makes it again;
   - the folder where the file was, and its version in the cloud;
-  - what needs a part that is missing in the file or has a wrong type;
+  - what needs a part that is missing in the file, is damaged or has a wrong type;
   - all of this in a "Strict Open XML" file, where it has other names;
   - a conversation whose note you change or remove, and a slicer whose table is gone.
 - **`workbook.warnings`** says which of these were in your file, after you read it and after you write it: `{feature, worksheet, count, message}`. Nothing is there for `calcChain` and the folder.
@@ -134,7 +145,7 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 
 - **It reads** the values, dates and texts with more than one font, formulas with their results, number formats, fonts, colors, fills, borders, alignment, widths and heights, merged cells, frozen panes, what is hidden, links, names, comments, images, data validations, conditional formattings, filters with their criteria, the setup of the paper with its breaks and headers, the protection with its passwords, the theme and the properties of the document.
 - **It keeps** what ExcelJS has no place for, and puts it in the new file as it was: how an image is cut or turned, scenarios, ranges with their own password, errors to ignore, the order of a filter, how the workbook calculates, and the properties that you made.
-- **Macros** (VBA) stay with their signature, if you save the workbook as an `.xlsm`. See [Charts and macros](#charts-and-macros). Those of Excel 5.0 and 95 are not read, nor are sheets with macros of Excel 4.0.
+- **Macros** (VBA) stay with their signature, if you save the workbook as an `.xlsm`. See [Charts and macros of a file](#charts-and-macros-of-a-file). Those of Excel 5.0 and 95 are not read, nor are sheets with macros of Excel 4.0.
 - **Charts**, in a sheet or as a sheet of their own, become charts of an `.xlsx`: every type, with their axes, titles, labels, trendlines, error bars, colors, pictures and fonts. If Excel 2007 or later saved the `.xls`, they look as it says there. A few things come out close and not the same: a label of a pie that somebody moved, and the few kinds of gradient that the new format does not have. A theme that only the chart has, and a label that somebody moved in a bar chart that lies on its side or in a doughnut, give a warning. Shapes that were drawn in a chart are not read.
 - **Shapes and text boxes** become those of an `.xlsx`: every form that Excel 97 to 2003 has, lines that hold on to other shapes, forms that somebody drew by hand, and groups in groups with the images and charts in them. They keep their place, turn, colors, gradients, patterns, pictures, lines, arrows, shadow, text with its fonts, link, macro and the cell that a text comes from. Excel 2007 and later write each shape and picture in an `.xls` once more, as an `.xlsx` has it. If that is good, they look as it says there, with all that the old format does not have, like a glow, a form in 3D or a color of the theme. If not, `workbook.warnings` tells how many of them lose a part: a form in 3D, an arrow that goes around, a shadow in perspective, or a line with a pattern. WordArt of Excel 97 to 2003 and the shapes of Excel 5.0 and 95 are not read.
 - **It does not read** form controls, WordArt, documents of other programs, pivot tables, images in a header and the views of one user. A formula that uses another workbook becomes its last value. What the file has and the workbook does not is in `workbook.warnings`, as with an `.xlsx`.
@@ -156,13 +167,15 @@ All are environment variables, and all are optional.
 ## Known differences from ExcelJS
 
 - An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty.
+- A damaged file opens if its data is there. Without a drawing, the notes, a table, a chart, the theme, the properties or the relations of a sheet, or with only a piece of them, the workbook has the rest, and `workbook.warnings` has an item with the feature `parts` that names the part. ExcelJS gives an error for most of these. If the workbook, a sheet, or the texts or styles that its cells use cannot be read, the error says which part it is: `The file is damaged: xl/worksheets/sheet1.xml ends too early (2:911: ...)`. `error.part` is its name, and `error.cause` is the error of the parser. Files without one of these parts at all open as in ExcelJS, now with a warning, with one exception: if the texts of the cells (`xl/sharedStrings.xml`) are missing, ExcelJS puts numbers in their place, and oxcel gives an error. `WorkbookReader` (streaming) gives the same rows as ExcelJS, and at the end its `warnings` say what was not whole.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.
 - A change made inside a rich text object while a write is still running is not in the file.
 - The parts of the file are the same, but they are compressed in another way, which is several times as fast. A file is usually between 15% smaller and 13% bigger than with ExcelJS, and up to 20% bigger for a very wide table. Bun 1.5 on Linux has a better zlib than Node, so there a file of the streaming writer with a lot of text can be 30% bigger than with ExcelJS. For the smallest file, ask for it: `writeBuffer({zip: {compression: 'DEFLATE', compressionOptions: {level: 9}}})`.
 - ExcelJS breaks an emoji now and then in a file with a lot of text. oxcel does not.
 - A sheet with a table and a note written by ExcelJS is a damaged file for Excel ([#1369](https://github.com/exceljs/exceljs/issues/1369), [#1429](https://github.com/exceljs/exceljs/issues/1429)), because two elements are in the wrong order. oxcel writes them in the order of the format, in the streaming writer too.
-- Charts, pivot tables, slicers, controls, sparklines, macros and all else that oxcel has no API for are still there after you read a file and write it. ExcelJS loses them, so a file of oxcel has more parts. See [Charts and macros](#charts-and-macros).
+- `addChart`, `getCharts` and `removeChart` of a worksheet, and `addChartsheet`, `chartsheets` and `removeChartsheet` of a workbook, make [charts](#charts). ExcelJS has none. The model of a worksheet has a list `charts`, and that of a workbook a list `chartsheets`, only if there is one.
+- The charts of a file, pivot tables, slicers, controls, sparklines, macros and all else that oxcel has no API for are still there after you read a file and write it. ExcelJS loses them, so a file of oxcel has more parts. See [Charts and macros of a file](#charts-and-macros-of-a-file).
 - `writeFile` with a name that ends with `.xlsm`, `.xltm` or `.xlam` writes a file of that type. The one of ExcelJS does not open in Excel.
 - A drawing with other prefixes than those of Excel (openpyxl writes such files) is an error in ExcelJS. oxcel reads the file and keeps the drawing. Its pictures are not in `getImages()`.
 - `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.

@@ -3,6 +3,10 @@
 import * as fs from 'fs';
 import {
   Buffer as ExcelBuffer,
+  Chart,
+  ChartOptions,
+  Chartsheet,
+  FileChart,
   Color,
   Column,
   Image,
@@ -134,4 +138,70 @@ export function read(position: ImagePosition, image: Image, style: TableStylePro
   const added: string | undefined = worksheet.addTable(table).style.theme;
   const stored: ExcelBuffer | undefined = workbook.getImage(1).buffer;
   return [col, buffer, theme, added, stored];
+}
+
+export function charts(): Array<Chart | FileChart> {
+  worksheet.addChart({type: 'column', data: 'A1:C13'}, 'F2:M18');
+  worksheet.addChart(
+    {
+      type: 'column',
+      title: {richText: [{text: 'Sales', font: {bold: true, color: '#C00000'}}]},
+      legend: {position: 'topRight', font: {size: 9}},
+      series: [
+        {name: {formula: 'B1'}, categories: 'A2:A13', values: 'B2:B13', color: {theme: 4, tint: 0.4}},
+        {
+          name: 'Margin',
+          values: 'D2:D13',
+          type: 'line',
+          axis: 'secondary',
+          line: {width: 3, dash: 'longDash'},
+          marker: {symbol: 'diamond', size: 8},
+          labels: {position: 'above', numFmt: '0%'},
+          points: [{index: 0, color: '#00B050'}],
+        },
+      ],
+      xAxis: {min: new Date(0), majorUnit: 1, majorTimeUnit: 'months', title: {formula: 'A1'}},
+      yAxis: {gridlines: false, minorGridlines: {color: '#112233'}, crosses: 'max'},
+      y2Axis: {title: false, logBase: 10},
+    },
+    {tl: {col: 5, row: 19}, br: {col: 13, row: 36}, editAs: 'twoCell'}
+  );
+  const options: ChartOptions = {type: 'pie', data: 'Sales', labels: {percent: true}, legend: 'right'};
+  // the font and the color of a cell are good for a chart
+  options.font = worksheet.getCell('A1').font;
+  const chart: Chart = worksheet.addChart(options, {tl: {col: 1, row: 1}, ext: {width: 480, height: 288}});
+  chart.options = {...chart.options, title: 'New'};
+  const row: number = chart.range.tl.row;
+  new stream.xlsx.WorkbookWriter({}).addWorksheet('one').addChart(options, {tl: {col: 1, row}});
+  worksheet.removeChart(chart);
+  worksheet.addChart(
+    {
+      type: 'bubble',
+      bubbleScale: 40,
+      series: [
+        {
+          categories: 'A2:A9',
+          values: 'B2:B9',
+          sizes: 'C2:C9',
+          labels: {size: true},
+          trendline: {type: 'polynomial', order: 3, line: {dash: 'dash'}},
+          errorBars: {type: 'custom', plus: 'D2:D9', direction: 'plus'},
+          xErrorBars: {type: 'fixed', value: 1, endCap: false},
+        },
+      ],
+    },
+    'E2'
+  );
+  const panel: Chartsheet = workbook.addChartsheet('Panel', {type: 'radar', radarStyle: 'filled', data: 'Data!A1:C9'}, {state: 'hidden'});
+  panel.chart.options = {...panel.chart.options, title: 'New'};
+  workbook.chartsheets.forEach(sheet => workbook.removeChartsheet(sheet));
+  worksheet.getCharts().forEach(own => {
+    if (own.isFromFile) {
+      const cells: string | undefined = own.series[0].values;
+      return [own.type === 'waterfall', own.type === 'column', own.title, own.range && own.range.tl.col, cells];
+    }
+    worksheet.removeChart(own);
+    return own.options.series;
+  });
+  return worksheet.getCharts();
 }
