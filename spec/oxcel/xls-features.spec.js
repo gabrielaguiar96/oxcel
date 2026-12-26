@@ -91,7 +91,11 @@ describe('what an .xls has around its cells', () => {
       const {size: small} = files.workbook.getWorksheet('Notes').getCell('B2').note;
       expect(size.width / small.width).to.be.closeTo(3, 0.1);
       expect(size.height / small.height).to.be.closeTo(2, 0.1);
-      expect(files.workbook.getWorksheet('Notes').getCell('D4').note.visible).to.equal(true);
+      // the comment that is always there, in the .xls, in what comes of it and in the original
+      [files.workbook, files.saved, files.original].forEach(workbook => {
+        const visible = ['B2', 'D4'].map(address => !!workbook.getWorksheet('Notes').getCell(address).note.visible);
+        expect(visible).to.deep.equal([false, true]);
+      });
     });
 
     it('pictures have their bytes and their place', () => {

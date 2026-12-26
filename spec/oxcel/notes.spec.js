@@ -416,3 +416,36 @@ describe('a note that is only text', () => {
     expect(Object.values(sheet.getCell('B2').note.protection).filter(Boolean)).to.deep.equal([]);
   });
 });
+
+describe('a note that is always visible', () => {
+  const shapesOf = xml => xml.match(/<v:shape [^]*?<\/v:shape>/g).map(shape => [/visibility:(\w+)/.exec(shape)[1], shape.includes('<x:Visible/>')]);
+
+  it('stays so, and the others stay hidden', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.getCell('A1').note = {texts: [{text: 'only text'}], visible: true};
+    ws.getCell('A2').note = {texts: [{text: 'a'}, {text: 'b'}], visible: true};
+    ws.getCell('A3').note = 'hidden';
+    ws.getCell('A4').note = {texts: [{text: 'a'}, {text: 'b'}], visible: false};
+    const expected = [['visible', true], ['visible', true], ['hidden', false], ['hidden', false]];
+    const first = await write(wb);
+    expect(shapesOf(first.text(VML))).to.deep.equal(expected);
+    const again = await load(await wb.xlsx.writeBuffer());
+    expect(again.worksheets[0].getCell('A2').note.visible).to.equal(true);
+    expect(again.worksheets[0].getCell('A4').note).not.to.have.property('visible');
+    expect(shapesOf((await write(again)).text(VML))).to.deep.equal(expected);
+  });
+
+  it('can say it as other programs do', async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('S').getCell('A1').note = {texts: [{text: 'a'}, {text: 'b'}], visible: true};
+    const read = async text => {
+      const file_ = await patchFile(await wb.xlsx.writeBuffer(), {[VML]: xml => xml.replace('<x:Visible/>', text)});
+      return !!(await load(file_)).worksheets[0].getCell('A1').note.visible;
+    };
+    expect(await read('<x:Visible></x:Visible>')).to.equal(true);
+    expect(await read('<x:Visible>True</x:Visible>')).to.equal(true);
+    expect(await read('<x:Visible>False</x:Visible>')).to.equal(false);
+    expect(await read('')).to.equal(false);
+  });
+});

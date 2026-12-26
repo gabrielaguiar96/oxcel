@@ -1185,6 +1185,7 @@ The following table defines the properties supported by cell comments.
 | editAs   | N        | 'absolute' | Use the 'editAs' attribute to specify how the annotation is anchored to the cell  |
 | author   | N        | 'Author' | Who wrote the comment |
 | size     | N        | {width: 124, height: 82} | The size of the box of the comment, in pixels at 96 dpi |
+| visible  | N        | false | Whether the box is always there, and not only when the pointer is on the cell |
 
 ### Cell Comments Size
 

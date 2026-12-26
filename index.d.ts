@@ -466,6 +466,10 @@ export type CellValue =
 		 * the size of the box, in pixels at 96 dpi
 		 */
 		size?: { width?: number; height?: number };
+		/**
+		 * whether the box is always there, and not only when the pointer is on the cell
+		 */
+		visible?: boolean;
 	}
 
 export interface CellModel {
