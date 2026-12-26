@@ -236,9 +236,11 @@ pub struct SheetName {
     pub index: u32,
     pub name: String,
     pub state: u8,
+    /// 0 for a worksheet, 1 for the macros of Excel 4.0, 2 for a chart
+    pub kind: u8,
 }
 
-/// The worksheets, and whether there are macros. It reads no cell, and none of their texts
+/// The sheets that Excel shows, and whether there are macros. It reads no cell, and none of their texts
 pub fn sheets(input: &[u8], limits: Limits) -> Result<(Vec<SheetName>, bool)> {
     let mut budget = budget(input, limits);
     with_stream(input, |stream, container| {
@@ -247,8 +249,13 @@ pub fn sheets(input: &[u8], limits: Limits) -> Result<(Vec<SheetName>, bool)> {
         let has_macros = globals.bounds.iter().any(|bound| !matches!(bound.kind, 0 | 2))
             || container.is_some_and(|container| MACROS.iter().any(|name| is_folder(container, name)));
         let names = std::mem::take(&mut globals.context.sheets);
-        let sheets = (0..).zip(names).zip(&globals.bounds).filter(|(_, bound)| bound.kind == 0);
-        let sheets = sheets.map(|((index, name), bound)| SheetName { index, name, state: bound.state });
+        let sheets = (0..).zip(names).zip(&globals.bounds).filter(|(_, bound)| bound.kind <= 2);
+        let sheets = sheets.map(|((index, name), bound)| SheetName {
+            index,
+            name,
+            state: bound.state,
+            kind: bound.kind,
+        });
         Ok((sheets.collect(), has_macros))
     })
 }
@@ -1093,7 +1100,8 @@ fn sheet<'a>(
                     cells.add(at, style, ERROR, index, budget)?;
                 }
             }
-            0x0006 => {
+            // the last two are the numbers from before Excel 5.0, which some programs still write
+            0x0006 | 0x0206 | 0x0406 => {
                 let (at, style) = place(&r)?;
                 let result = need(r.data.get(6..14), CUT_CELL)?;
                 let (mut kind, mut value) = (EMPTY, 0.0);
