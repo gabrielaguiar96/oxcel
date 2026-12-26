@@ -16,6 +16,8 @@ const VALUE_SIZE: usize = 64;
 struct Link {
     path: String,
     is_dde: bool,
+    /// the program has a document (OLE), and not only its data
+    is_ole: bool,
     sheets: Vec<String>,
     /// `[name,sheet,formula]` or `[name,flags,rows,columns,[values]]`
     names: String,
@@ -113,6 +115,7 @@ impl Links {
         self.list.push(Link {
             path,
             is_dde,
+            is_ole: false,
             sheets,
             names: String::new(),
             data: String::new(),
@@ -220,15 +223,18 @@ impl Links {
         };
         budget.spend(text.len() * 2 + VALUE_SIZE)?;
         let flags = r.u16(0).unwrap_or(0);
-        let scope = r.u16(2).unwrap_or(0);
+        let mut scope = r.u16(2).unwrap_or(0);
         if let Some(link) = book.link.checked_sub(1).and_then(|at| self.list.get_mut(at)) {
             next_in(&mut link.names);
             link.names.push('[');
             if link.is_dde {
+                // here it is the number of a storage
+                scope = 0;
                 quote(&text, &mut link.names);
-                let _ = write!(link.names, ",{}", flags & 0x1f);
-                // the last values, if there are some
-                if flags & 0x10 == 0 && !reader.is_end() {
+                let _ = write!(link.names, ",{flags}");
+                link.is_ole |= flags & 0x10 != 0;
+                // the last values, if there are some. An .xlsx has no place for those of a document
+                if flags & 0x18 == 0 && !reader.is_end() {
                     if let (Some(cols), Some(rows)) = (reader.u8(), reader.u16()) {
                         let (rows, cols) = (usize::from(rows) + 1, usize::from(cols) + 1);
                         let start = link.names.len();
@@ -301,7 +307,7 @@ impl Links {
         Ok(is_whole)
     }
 
-    /// `[[path,is DDE,[sheets],[names],[data]]...]`
+    /// `[[path,kind,[sheets],[names],[data]]...]`. The kind is 0 for a workbook, 1 for DDE and 2 for OLE
     pub fn json(&self, out: &mut String) {
         out.push('[');
         for (i, link) in self.list.iter().enumerate() {
@@ -310,7 +316,7 @@ impl Links {
             }
             out.push('[');
             quote(&link.path, out);
-            let _ = write!(out, ",{},[", link.is_dde);
+            let _ = write!(out, ",{},[", u8::from(link.is_dde) + u8::from(link.is_ole));
             for (i, sheet) in link.sheets.iter().enumerate() {
                 if i > 0 {
                     out.push(',');

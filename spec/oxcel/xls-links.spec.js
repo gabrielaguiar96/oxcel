@@ -131,6 +131,8 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       'another volume': ['\x01\x01Dmy files\x03100%.xls', 'file:///D:\\my%20files\\100%25.xls'],
       'a server': ['\x01\x01@server\x03share\x03other.xls', 'file:///\\\\server\\share\\other.xls'],
       'a page': ['\x01\x05\x20http://example.com/a%20b/c d.xls', 'http://example.com/a%20b/c%20d.xls'],
+      'a short address of a page': ['\x01\x05\x0ehttp://a.b/c.xls', 'http://a.b/c.xls'],
+      'a page, after the folder of a copy': ['\x01\x01CTEMP\x03\x05\x0ehttp://a.b/c.xls', 'http://a.b/c.xls'],
       'the folder that Excel opens': ['\x01\x06other.xls', 'other.xls', 'xlStartup'],
       'the other one that it opens': ['\x01\x07other.xls', 'other.xls', 'xlAlternateStartup'],
       'the folder of the add-ins': ['\x01\x08SUB\x03OTHER.XLA', 'SUB/OTHER.XLA', 'xlLibrary'],
@@ -297,7 +299,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         ...styles,
         book('Excel\x03[a.xls]Sheet1'),
         item('R1C1:R2C2', 2, matrix),
-        item('StdDocumentName', 0x10),
+        item('StdDocumentName', 0x0a),
         refs([0, 0xfffe, 0xfffe]),
       ];
       const {workbook, link, texts, again} = await save(X.file([X.formula(0, 0, nameOf(0, 1), {result: 5})], {globals}));
@@ -305,9 +307,31 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(formulasOf(again)).to.deep.equal({A1: '[1]!\'R1C1:R2C2\''});
       expect(link).to.contain('<ddeLink ddeService="Excel" ddeTopic="[a.xls]Sheet1"><ddeItems><ddeItem name="R1C1:R2C2" advise="1"><values rows="2" cols="2">');
       expect(all(link, /<value(?: t="([^"]*)")?><val>([^<]*)<\/val>/g)).to.deep.equal([['n', '5'], ['str', 'five'], ['nil', ''], ['e', '#DIV/0!']]);
-      expect(link).to.contain('<ddeItem name="StdDocumentName"/>');
+      expect(link).to.contain('<ddeItem name="StdDocumentName" ole="1" advise="1"/>');
       expect(Object.keys(texts).filter(part => /externalLinks\/_rels/.test(part))).to.deep.equal([]);
       expect(again.warnings).to.deep.equal([]);
+    });
+
+    it('reads a link to a document of another program (OLE), and says what it leaves out', async () => {
+      const item = (text, flags, more = u8()) => record(0x23, u16(flags), u32(7), X.text8(text), more);
+      const values = cat(u8(0), u16(0), u8(1), f64(5));
+      const places = {
+        'C:\\my docs\\a.doc': 'file:///C:\\my%20docs\\a.doc',
+        '\\\\server\\a.doc': 'file:///\\\\server\\a.doc',
+        'a.doc': 'a.doc',
+        'C:\x03a.doc': 'file:///C:\\a.doc',
+      };
+      for (const [place, target] of Object.entries(places)) {
+        const globals = [...styles, book(`Word.Document.8\x03${place}`), item('!OLE_LINK1', 0x8012, values), refs([0, 0xfffe, 0xfffe])];
+        const {workbook, link, texts, again} = await save(X.file([X.formula(0, 0, nameOf(0, 1), {result: 5})], {globals}));
+        expect(workbook.worksheets[0].getCell('A1').value).to.deep.equal({formula: '[1]!\'!OLE_LINK1\'', result: 5});
+        expect(link).to.match(/<oleLink xmlns:r="[^"]*" r:id="rId1" progId="Word.Document.8"><oleItems><oleItem name="!OLE_LINK1" icon="1" advise="1"\/><\/oleItems><\/oleLink>/);
+        const rels = texts['xl/externalLinks/_rels/externalLink1.xml.rels'];
+        expect(rels).to.contain(`/relationships/oleObject" Target="${target}" TargetMode="External"`);
+        expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 1]]);
+        expect(formulasOf(again)).to.deep.equal(formulasOf(workbook));
+        expect(again.warnings).to.deep.equal([]);
+      }
     });
 
     it('a sheet does not have a name that is too long', async () => {
@@ -361,6 +385,19 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         ]);
         expect(workbook.warnings[1].message).to.match(/another workbook/);
         expect(linksOf(texts)).to.deep.equal([]);
+      });
+
+      // LibreOffice writes only the first one for a workbook on a page
+      it('says that the place of a workbook is not known, and keeps its values and formulas', async () => {
+        for (const place of ['\x02', '\x01', '\x01\x05', '\x01\x05\x20', '\x07a.xls', '\x01a\x1fb.xls']) {
+          const globals = [...styles, book(place, 'Sheet1'), record(0x59, u16(1, 0)), record(0x5a, u8(0, 0), u16(0), u8(1), f64(4)), refs([0, 0, 0])];
+          const {workbook, texts, again} = await save(X.file([X.formula(0, 0, cellOf(0, 0, 0))], {globals}));
+          expect(warningsOf(workbook)).to.deep.equal([['externalPlaces', 1]]);
+          expect(formulasOf(again)).to.deep.equal({A1: '[1]Sheet1!$A$1'});
+          expect(linksOf(texts)).to.deep.equal([{target: 'unknown', sheets: ['Sheet1'], values: [['A1', undefined, '4']]}]);
+          expect(texts['xl/externalLinks/_rels/externalLink1.xml.rels']).to.contain('/xlExternalLinkPath/xlPathMissing"');
+          expect(again.warnings).to.deep.equal([]);
+        }
       });
 
       it('a workbook that nothing uses any more is not one', async () => {
@@ -451,6 +488,15 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       const {workbook, sheet} = await save(X.file([X.label(0, 0, 'a'), link([0, 0, 0, 0xff00]), link([0, 0, 0xff00, 0xff00]), link([0xffff, 0xffff, 255, 255]), link([3, 2, 0, 0]), tip([3, 2, 0, 0], 'of no cell')]));
       expect(warningsOf(workbook)).to.deep.equal([['hyperlinks', 3]]);
       expect(listOf(sheet)).to.deep.equal([['IV65536', undefined]]);
+    });
+
+    it('of a cell under a merged one is there too', async () => {
+      const blank = (row, col) => record(0x201, u16(row, col, 0));
+      const merge = record(0xe5, u16(1, 0, 0, 0, 2));
+      const other = 'https://example.com/other';
+      const {sheet} = await save(X.file([X.label(0, 0, 'a'), blank(0, 1), blank(0, 2), merge, link([0, 0, 0, 0]), link([0, 0, 1, 1]), link([0, 0, 2, 2], other), tip([0, 0, 2, 2], 'other')]));
+      expect(sheet).to.contain('<mergeCell ref="A1:C1"/>');
+      expect(listOf(sheet)).to.deep.equal([['A1', undefined], ['B1', undefined], ['C1', 'other']]);
     });
 
     it('goes with the cells, and away with a new value', async () => {
