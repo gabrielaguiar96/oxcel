@@ -271,4 +271,37 @@ describe('what goes with rows and columns', () => {
     expect(filterOf(await write(other))).to.equal(undefined);
     expect(other.warnings).to.deep.equal([]);
   });
+
+  // `collapsed` belongs to the row or column after the group
+  const GROUPS = {rows: '<row r="2" hidden="1" outlineLevel="1"/><row r="3" collapsed="1"/><row r="4" outlineLevel="2"/>', cols: '<cols><col min="2" max="3" width="9.5" hidden="1" customWidth="1" outlineLevel="1"/><col min="4" max="4" width="9.5" customWidth="1" collapsed="1"/><col min="5" max="5" width="9.5" customWidth="1"/></cols>'};
+  const withGroups = () =>
+    sheet({A1: number('A1', 1)}, xml =>
+      xml.replace(/<sheetFormatPr[^>]*>/, '<sheetFormatPr defaultRowHeight="15" outlineLevelRow="2" outlineLevelCol="1"/>').replace(/(<cols>.*<\/cols>)?<sheetData>/, () => `${GROUPS.cols}<sheetData>`).replace(/<row r="2">.*<\/sheetData>/, () => `${GROUPS.rows}</sheetData>`)
+    );
+  const groupsOf = xml => ({
+    rows: (xml.match(/<row [^>]*>/g) || []).map(tag => [/ r="(\d+)/, / outlineLevel="(\d)/, / collapsed="(\d)/].map(pattern => +(pattern.exec(tag) || [])[1] || 0)).filter(([, level, collapsed]) => level || collapsed),
+    cols: (xml.match(/<col [^>]*>/g) || []).map(tag => [/ min="(\d+)/, / outlineLevel="(\d)/, / collapsed="(\d)/].map(pattern => +(pattern.exec(tag) || [])[1] || 0)),
+  });
+
+  it('writes the groups as they are in the file', async () => {
+    const workbook = await load(await withGroups());
+    const worksheet = workbook.getWorksheet('S');
+    const expected = {rows: [[2, 1, 0], [3, 0, 1], [4, 2, 0]], cols: [[2, 1, 0], [4, 0, 1], [5, 0, 0]]};
+    expect(groupsOf(await write(workbook))).to.deep.equal(expected);
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('S').model = worksheet.model;
+    expect(groupsOf(await write(other))).to.deep.equal(expected);
+    worksheet.spliceRows(1, 0, []);
+    worksheet.spliceColumns(1, 0, []);
+    expect(groupsOf(await write(workbook))).to.deep.equal({rows: [[3, 1, 0], [4, 0, 1], [5, 2, 0]], cols: [[3, 1, 0], [5, 0, 1], [6, 0, 0]]});
+  });
+
+  it('gives a new group what ExcelJS gives it', async () => {
+    const workbook = await load(await withGroups());
+    const worksheet = workbook.getWorksheet('S');
+    worksheet.properties.outlineLevelRow = 1;
+    worksheet.getRow(1).outlineLevel = 1;
+    expect(worksheet.getRow(1).collapsed).to.equal(true);
+    expect(groupsOf(await write(workbook)).rows[0]).to.deep.equal([1, 1, 1]);
+  });
 });

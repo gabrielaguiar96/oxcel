@@ -444,7 +444,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
                         number = to_integer(value);
                         digits = value;
                     }
-                    b"ht" | b"hidden" | b"s" | b"outlineLevel" => keep = true,
+                    b"ht" | b"hidden" | b"s" | b"outlineLevel" | b"collapsed" => keep = true,
                     // not in the model. See lib/xlsx/keep/cells.js
                     b"ph" | b"thickTop" | b"thickBot" => keep = true,
                     _ => {}
