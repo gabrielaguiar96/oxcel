@@ -357,12 +357,13 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
 * Without `workbook.moveFormulas` only the file changes. `cell.formula` still says `Old!A1`, also if you write again.
 * A name changes only if no sheet has it when you write the file. So formulas that you write yourself stay, and if you
   add another sheet `Old`, the formulas are about that one.
-* If two sheets change their names with each other, each name is there still, and the formulas stay as they are. The charts
-  go with their sheets.
-* With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and two
-  sheets can change their names too. The links change only in the file.
-* In a streaming `WorkbookWriter` the defined names follow, and the rows that are committed after the new name. What is
-  written already cannot change, so set the name first.
+* So a name that goes from one sheet to another is about the new one. After `Feb` is `Mar` and `Jan` is `Feb`, a formula
+  with `Feb!A1` stays as it is, because `Feb` is there. The same goes for two sheets that change their names with each
+  other. Use `workbook.moveFormulas` for this. The charts go with their sheets.
+* With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
+  name can go from one sheet to another too. The links change only in the file, by the rule above.
+* In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
+  rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
 
 ## Access Worksheets[⬆](#contents)<!-- Link generated with jump2header -->
 ```javascript

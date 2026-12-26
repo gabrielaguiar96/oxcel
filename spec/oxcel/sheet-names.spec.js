@@ -368,15 +368,86 @@ describe('the name of a sheet in formulas', function() {
     expect(other.getImages()[0].range.hyperlinks.hyperlink).to.equal('#Old!A4');
   });
 
-  it('does not make Excel read a pivot table again if its source is a name', async () => {
-    const workbook = await loadAll(parts => {
-      replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', 'ref="A1:D4" sheet="Data"', 'name="Source"');
-      replace(parts, 'xl/workbook.xml', '<definedName name="Slicer_Region">', '<definedName name="Source">Data!$A$1:$D$4</definedName><definedName name="Slicer_Region">');
-    });
-    workbook.getWorksheet('Data').name = 'New';
-    const file = await write(workbook);
-    expect(file.text(file.names.find(one => /pivotCacheDefinition\d+\.xml$/.test(one)))).to.not.include('refreshOnLoad');
-    expect(decode(file.text('xl/workbook.xml'))).to.match(/name="Source">'?New'?!\$A\$1:\$D\$4</);
+  it('does not make Excel read a pivot table again if its source is a name, or is gone', async () => {
+    const part = 'xl/pivotCache/pivotCacheDefinition1.xml';
+    const isRead = async (name, text, isSet, change) => {
+      const workbook = await loadAll(parts => {
+        replace(parts, part, 'ref="A1:D4" sheet="Data"', `name="${name}"`);
+        if (isSet) replace(parts, part, 'refreshedBy="Ana"', 'refreshedBy="Ana" refreshOnLoad="1"');
+        if (text) replace(parts, 'xl/workbook.xml', '<definedName name="Slicer_Region">', `<definedName name="${name}">${text}</definedName><definedName name="Slicer_Region">`);
+      });
+      change(workbook.getWorksheet('Data'), workbook);
+      const file = await write(workbook);
+      return [/ refreshOnLoad="1"/.test(file.text(file.names.find(one => /pivotCacheDefinition\d+\.xml$/.test(one)))), decode(file.text('xl/workbook.xml'))];
+    };
+    const [range, offset] = ['Data!$A$1:$D$4', 'OFFSET(Data!$A$1,0,0,4,4)'];
+    const rename = sheet => (sheet.name = 'New');
+    const remove = (sheet, workbook) => workbook.removeWorksheet(sheet.id);
+    const [isNew, book] = await isRead('Source', range, false, rename);
+    expect(isNew).to.equal(false);
+    expect(book).to.match(/name="Source">'?New'?!\$A\$1:\$D\$4</);
+    // Excel knows better what an OFFSET gives
+    expect((await isRead('Source', offset, false, rename))[0]).to.equal(true);
+    expect((await isRead('Sales', undefined, false, rename))[0]).to.equal(false);
+    for (const isSet of [false, true]) {
+      for (const [name, text] of [['Source', range], ['Source', offset], ['Sales', undefined]]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect((await isRead(name, text, isSet, remove))[0], `${name} ${text}`).to.equal(false);
+      }
+      const clear = sheet => {
+        for (let row = 1; row <= 9; row++) sheet.getCell(row, 16).value = row;
+        sheet.spliceRows(1, 4);
+      };
+      // eslint-disable-next-line no-await-in-loop
+      expect((await isRead('Source', range, isSet, clear))[0]).to.equal(false);
+    }
+  });
+
+  it('is nowhere in a file with everything, for all the sheets', async () => {
+    const workbook = await loadAll();
+    const names = workbook.worksheets.map(({name}) => name);
+    const before = await write(workbook);
+    workbook.worksheets.forEach((sheet, i) => (sheet.name = `New ${i}`));
+    const after = await write(workbook);
+    const find = file => {
+    const found = [];
+    file.names
+      .filter(name => /\.(xml|vml)$/.test(name))
+      .forEach(name => {
+        const xml = decode(file.text(name));
+        names.forEach(old => {
+          const text = new RegExp(`(?<![\\w ])'?${old}'?!|(?:sheet|name|sheetName)="${old}"|>${old}<`, 'g');
+          (xml.match(text) || []).forEach(one => found.push(`${name}: ${one}`));
+        });
+      });
+    return found;
+    };
+    expect(find(before)).to.have.length.above(15);
+    expect(find(after)).to.deep.equal([]);
+  });
+
+  it('that goes from one sheet to another is about the new one without moveFormulas', async () => {
+    for (const moveFormulas of [false, true]) {
+      const workbook = new ExcelJS.Workbook();
+      workbook.moveFormulas = moveFormulas;
+      const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
+      other.getCell('A1').value = {formula: 'Jan!A1+Feb!A1', result: 0};
+      feb.name = 'Mar';
+      jan.name = 'Feb';
+      // eslint-disable-next-line no-await-in-loop
+      const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+      // eslint-disable-next-line no-await-in-loop
+      const xml = await zip.files['xl/worksheets/sheet3.xml'].async('string');
+      expect(formulasOf(xml)).to.deep.equal([moveFormulas ? 'Feb!A1+Mar!A1' : 'Feb!A1+Feb!A1']);
+    }
+  });
+
+  it('of a sheet that is gone does not keep its cells', () => {
+    const {workbook, sheet} = make();
+    sheet.name = 'New';
+    workbook.removeWorksheet(sheet.id);
+    const {_names: names} = workbook._formerNames;
+    expect([...names.values()].map(({name, sheet: place}) => [name, Object.keys(place)])).to.deep.equal([['Old', ['orderNo']], ['New', ['orderNo']]]);
   });
 
   it('is new in what a stream writes after that', async () => {
@@ -384,11 +455,15 @@ describe('the name of a sheet in formulas', function() {
     const stream = new PassThrough();
     const chunks = [];
     stream.on('data', chunk => chunks.push(chunk));
-    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({stream});
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({stream, useStyles: true});
     const sheet = workbook.addWorksheet('Old');
     sheet.addRow([1]).commit();
     workbook.definedNames.add('Old!$A$1', 'one');
     const other = workbook.addWorksheet('Other');
+    const validation = {type: 'list', formulae: ['Old!$A$1:$A$4']};
+    other.dataValidations.add('D1', validation);
+    const rule = {type: 'expression', priority: 1, formulae: ['Old!$A$1>1'], style: {font: {bold: true}}};
+    other.addConditionalFormatting({ref: 'E1', rules: [rule]});
     sheet.name = 'New';
     other.addRow([{formula: 'Old!A1', result: 1}, {text: 'go', hyperlink: '#Old!A1'}, {formula: 'New!A1', result: 1}]).commit();
     await workbook.commit();
@@ -396,6 +471,9 @@ describe('the name of a sheet in formulas', function() {
     const xml = await zip.files['xl/worksheets/sheet2.xml'].async('string');
     expect(formulasOf(xml)).to.deep.equal(['New!A1', 'New!A1']);
     expect(xml).to.include('location="New!A1"');
+    expect(formulasOf(xml, 'formula1')).to.deep.equal(['New!$A$1:$A$4']);
+    expect(formulasOf(xml, 'formula')).to.deep.equal(['New!$A$1>1']);
+    expect([validation.formulae[0], rule.formulae[0]]).to.deep.equal(['Old!$A$1:$A$4', 'Old!$A$1>1']);
     expect(await zip.files['xl/workbook.xml'].async('string')).to.match(/name="one">(?:'|&apos;)?New(?:'|&apos;)?!\$A\$1</);
   });
 });
