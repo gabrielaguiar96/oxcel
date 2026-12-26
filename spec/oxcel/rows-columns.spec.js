@@ -1,4 +1,5 @@
 // Rows and columns: hidden ones without cells, widths, and `columns` as an array.
+const vm = require('vm');
 const {PassThrough} = require('stream');
 const {load, partOf, SHEET} = require('./patch');
 
@@ -38,6 +39,25 @@ describe('rows', () => {
     expect(look(copy)).to.deep.equal(expected);
     expect(look(await again(copy))).to.deep.equal(expected);
     expect(look(await streamed(hide))).to.deep.equal(expected);
+  });
+
+  it('take arrays and dates of another context, as in Jest or Node-RED', async () => {
+    const run = code => vm.runInNewContext(code);
+    const worksheet = sheet();
+    worksheet.addRow(run('[1, "a", new Date(1.6e12)]'));
+    worksheet.addRows(run('[[2, "b"], [, "sparse"]]'));
+    worksheet.insertRow(2, run('["in"]'));
+    worksheet.getRow(5).values = run('var a = []; a[2] = 5; a');
+    expect(worksheet.getSheetValues().slice(1)).to.deep.equal([
+      [, 1, 'a', new Date(1.6e12)],
+      [, 'in'],
+      [, 2, 'b'],
+      [, 'sparse'],
+      [, , 5],
+    ]);
+    worksheet.columns = run('[{header: ["one", "two"]}]');
+    expect(worksheet.getCell('A2').value).to.equal('two');
+    expect((await again(worksheet)).getCell('C1').value).to.deep.equal(new Date(1.6e12));
   });
 });
 

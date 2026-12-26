@@ -121,6 +121,7 @@ All are environment variables, and all are optional.
 - A row that is hidden or in a group is in the file even if it has no cells. ExcelJS shows it again.
 - A column with a width of 9 has it in the file, and a column with only a style has `defaultColWidth`. In ExcelJS the first one is lost, because 9 is what a column without a width says, and the second one gets 9. A width that Excel cannot read (`'20px'`, or more than 255) is left out or made smaller.
 - `worksheet.columns.push({...})` works like `worksheet.columns = [...]`.
+- Arrays and dates of another context (the tests of Jest, Node-RED, `vm`) are values like any other. ExcelJS writes an empty row for them.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
