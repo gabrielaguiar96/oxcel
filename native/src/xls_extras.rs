@@ -68,7 +68,7 @@ pub struct Extras {
     pub features: String,
     /// `[row,column]`
     pub watches: String,
-    /// `[flags,range,[flags,range,icon set,icon,"list"]...]`, with a range as its first and last row
+    /// `[flags,range,[flags,range,icon set or look,icon,"list"]...]`, with a range as its first and last row
     /// and its first and last column
     pub sorts: String,
     /// how many records come with the conditions of the last one

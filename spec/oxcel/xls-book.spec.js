@@ -326,4 +326,72 @@ const CELL = X.number(0, 0, 1);
       expect((await save({one: {}, two: {Item: null}})).lost).to.deep.equal([['attachedXml', 2]]);
     });
   });
+
+  describe('how its ranges are sorted', () => {
+    const {f64} = X;
+    const later = (id, ...data) => record(id, u16(id, 0), Buffer.alloc(8), ...data);
+    const property = (id, ...data) => cat(u16(id, 4 + cat(...data).length), ...data);
+    const color = (kind, index, tint, rgb = 0) => cat(u8(kind * 2 + 1, index), u16(tint), u32(rgb));
+    const look = (...list) => later(0x88d, u16(2, 0, list.length), ...list);
+    const LOOKS = [
+      look(property(0, u8(1)), property(1, color(2, 255, 0, 0xff30a0ff)), property(2, color(1, 64, 0))),
+      look(property(5, color(3, 4, 16384))),
+      look(property(2, color(2, 255, 0, 0xffcec7ff)), property(5, color(1, 10, 0))),
+      look(
+        property(3, u32(0), f64(90), f64(0), f64(0), f64(0), f64(0)),
+        property(4, u16(0), f64(0), color(2, 255, 0, 0xffffffff)),
+        property(4, u16(0), f64(1), color(2, 255, 0, 0xff000000))
+      ),
+    ];
+    const sort = (flags, ...conditions) => [
+      later(0x895, u16(flags), u32(1, 9, 0, 3), u32(conditions.length, 0)),
+      ...conditions.map(([by, index]) => later(0x87f, u16(by * 2), u32(1, 9, 1, 1), u32(index, 0, 0))),
+    ];
+    const save = async (records, looks = LOOKS) => {
+      const workbook = await load(X.file([...records, CELL], {globals: [...GLOBALS, ...looks]}));
+      const parts = await partsOf(workbook);
+      const [state = ''] = parts['xl/worksheets/sheet1.xml'].match(/<sortState.*<\/sortState>/) || [];
+      const dxfs = parts['xl/styles.xml'].match(/<dxf>.*?<\/dxf>/g) || [];
+      const found = (state.match(/<sortCondition [^>]*>/g) || []).map(xml => {
+        const [, by, id] = /sortBy="(\w+)".* dxfId="(\d+)"/.exec(xml);
+        return [by, dxfs[id]];
+      });
+      return {lost: warningsOf(workbook), state, found};
+    };
+
+    it('by the color of the cells or of the texts', async () => {
+      const {lost, found} = await save(sort(0, [1, 0], [2, 1], [1, 2], [2, 2], [1, 3]));
+      expect(lost).to.deep.equal([]);
+      expect(found).to.deep.equal([
+        ['cellColor', '<dxf><fill><patternFill patternType="solid"><fgColor rgb="FFFFA030"/><bgColor indexed="64"/></patternFill></fill></dxf>'],
+        ['fontColor', '<dxf><font><color theme="4" tint="0.500015"/></font></dxf>'],
+        ['cellColor', '<dxf><fill><patternFill patternType="solid"><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>'],
+        ['fontColor', '<dxf><font><color rgb="FFFF0000"/></font></dxf>'],
+        [
+          'cellColor',
+          '<dxf><fill><gradientFill degree="90"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill></fill></dxf>',
+        ],
+      ]);
+    });
+
+    it('is not there, with a warning, if the color is not or if it is the way of Excel 97', async () => {
+      const [good] = LOOKS;
+      // it does not have that part, there is no such look, and a cut one
+      const cut = Array.from({length: good.length - 20}, (_, i) => record(0x88d, good.subarray(4, 16 + i)));
+      const bad = [[[2, 0]], [[1, 1]], [[1, 9]], ...cut.map((_, i) => [[1, 4 + i]])];
+      for (const conditions of bad) {
+        const {lost, state} = await save(sort(0, ...conditions), [...LOOKS, ...cut]);
+        expect(state).to.equal('');
+        expect(lost).to.deep.equal([['sorts', 1]]);
+      }
+      const old = record(0x90, u16(0), u8(5, 0, 0), X.characters('Genre'), u8(0));
+      expect((await save([old])).lost).to.deep.equal([['sorts', 1]]);
+      // Excel 2007 says it in both ways
+      expect((await save([old, ...sort(0, [1, 0])])).lost).to.deep.equal([]);
+      // the strokes of the letters
+      const {lost, found} = await save(sort(4, [1, 0]));
+      expect(lost).to.deep.equal([['sorts', 1]]);
+      expect(found).to.have.property('length', 1);
+    });
+  });
 });

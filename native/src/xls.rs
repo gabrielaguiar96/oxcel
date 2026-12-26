@@ -21,7 +21,7 @@ use crate::xls_macros;
 use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
-use crate::xls_text::{quote, CodePage};
+use crate::xls_text::{hex, quote, CodePage};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -438,6 +438,7 @@ fn globals<'a>(
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
     let mut looks = Looks::default();
+    let mut own_looks = String::new();
     let mut names = Vec::new();
     if is_bare {
         // there is only a sheet
@@ -519,6 +520,13 @@ fn globals<'a>(
             }
             0x087c => looks.check(&r),
             0x087d => looks.add(&r, budget)?,
+            0x088d => {
+                let bytes = r.data.get(12..).unwrap_or(&[]);
+                budget.spend(16 + bytes.len() * 3)?;
+                own_looks.push_str(if own_looks.is_empty() { "\"" } else { ",\"" });
+                hex(bytes, &mut own_looks);
+                own_looks.push('"');
+            }
             0x0896 | 0x087f => {
                 let bytes = r.data.get(if r.kind == 0x0896 { 16 } else { 12 }..).unwrap_or(&[]);
                 if r.kind == 0x0896 {
@@ -627,7 +635,7 @@ fn globals<'a>(
     }
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
-    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
+    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}]", looks.json());
     style_names(&names, &mut g.meta);
     let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
     Ok(g)
@@ -1421,6 +1429,7 @@ fn sheet<'a>(
             }
             0x0895 => extras.sort(&r, budget)?,
             0x009b => meta.push_str(",\"isFiltered\":1"),
+            0x0090 => meta.push_str(",\"hasSort\":1"),
             0x0868 => {
                 if !extras.feature(&g.context, &r, budget)? {
                     not_read.add(if r.u16(12) == Some(4) { "smartTags" } else { "features" }, 1);
