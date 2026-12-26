@@ -498,18 +498,20 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(warningsOf(pie.workbook)).to.deep.equal([]);
       const others = [
         // the categories go up, and the values to the right: a chart of Excel 2010 has both places
-        {groups: [C.group(0x1017, u16(0, 150, 1))], layout: ['0.16', '-0.08']},
+        {groups: [C.group(0x1017, u16(0, 150, 1))], place: [100, 0], layout: ['0.00', '-0.08']},
+        // but how far one goes to the side is not sure
+        {groups: [C.group(0x1017, u16(0, 150, 1))], layout: ['0.16', '-0.08'], isClose: true},
         // axes that go the other way
         {groups: [BAR], axes: [C.box(0x101d, Buffer.alloc(18), record(0x1020, u16(1, 1, 1, 5))), C.values({flags: 0x15f})], layout: ['-0.08', '0.16']},
         // a label is in the middle of a ring
         {groups: [C.group(0x1019, u16(0, 50, 0))], axes: [], place: [90, 0], after: caches, size: [300, 300], layout: ['-0.30', '-0.30']},
         {groups: [C.group(0x103e, u16(1, 0))], size: [600, 300], layout: ['0.02', '-0.08']},
       ];
-      for (const {layout, place = [100, -200], ...chart} of others) {
+      for (const {layout, isClose, place = [100, -200], ...chart} of others) {
         // eslint-disable-next-line no-await-in-loop
         const {root, workbook} = await readChart({...chart, more: [C.text(4, null, {...LABEL, place})]});
         expect(layoutOf(root)).to.deep.equal(layout);
-        expect(warningsOf(workbook)).to.deep.equal([]);
+        expect(warningsOf(workbook)).to.deep.equal(isClose ? [['chartParts', 'Sheet1', 1]] : []);
       }
     });
 
@@ -603,6 +605,17 @@ const summaryOf = ({sheet, place, xml}) => {
           expect(chart.charts[0].xml).not.to.include('clrMapOvr');
         }
       });
+    });
+
+    it('have a limit for all their themes together', async () => {
+      const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+      // 3 MB of spaces, 30 times
+      const xml = `<a:themeOverride xmlns:a="${DRAWING}"><a:clrScheme name="x"/>${' '.repeat(3 * 1024 * 1024)}</a:themeOverride>`;
+      const after = [C.added(2, [7, 0x33, deflateRawSync(xml)])];
+      const shapes = Array.from({length: 30}, (_, i) => C.shape(C.chart({groups: [BAR], after}), {id: i + 1}));
+      const {workbook, texts} = await read([X.drawing(shapes)]);
+      expect(Object.keys(texts).filter(name => /themeOverride/.test(name))).to.have.length(21);
+      expect(warningsOf(workbook)).to.deep.equal([['chartParts', 'Sheet1', 9]]);
     });
 
     it('and one with nothing to show is a warning', async () => {
