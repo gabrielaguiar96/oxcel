@@ -162,7 +162,10 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
       box(RECTANGLE, 3, {fill: [13, 10, 2, 0], line: [12, 255, 1, 0]}),
       box(RECTANGLE, 4, {fill: [13, 10, 0, 0], line: [10, 6, 0, 0]}),
       box(RECTANGLE, 5, {fill: [13, 10, 5, 0], line: [10, 4, 2, 0]}),
-      box(RECTANGLE, 6, {line: [10, 5, 1, 0]}),
+      box(RECTANGLE, 6, {line: [10, 7, 1, 0]}),
+      box(RECTANGLE, 7, {line: [10, 8, 1, 0]}),
+      // this number is that of no line
+      box(RECTANGLE, 8, {line: [10, 5, 1, 0]}),
     ]);
     const all = shapesOf(xml);
     const solid = color => `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill>`;
@@ -175,16 +178,20 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
       '<a:noFill/>',
       pattern('dkHorz', 'FF0000', 'FFFF00'),
       solid('FFFFFF'),
+      solid('FFFFFF'),
+      solid('FFFFFF'),
     ]);
     const lines = all.map(lineOf);
-    expect(lines.map(one => attributeOf(one, 'a:ln', 'w'))).to.deep.equal(['12700', '38100', undefined, '3175', '25400', '12700']);
-    expect(lines.map(one => attributeOf(one, 'a:prstDash', 'val'))).to.deep.equal([undefined, 'lgDash', undefined, undefined, 'lgDashDotDot', undefined]);
+    expect(lines.map(one => attributeOf(one, 'a:ln', 'w'))).to.deep.equal(['12700', '38100', undefined, '3175', '25400', '12700', '12700', undefined]);
+    expect(lines.map(one => attributeOf(one, 'a:prstDash', 'val'))).to.deep.equal([undefined, 'lgDash', undefined, undefined, 'lgDashDotDot', undefined, undefined, undefined]);
     expect(lines[0]).to.include(solid('000000'));
     expect(lines[1]).to.include(solid('0000FF'));
     expect(lines[2]).to.equal('<a:ln><a:noFill/></a:ln>');
-    // a line of points, that is lighter
+    expect(lines[7]).to.equal('<a:ln><a:noFill/></a:ln>');
+    // lines of points, that are lighter
     expect(attributeOf(lines[3], 'a:alpha', 'val')).to.equal('75000');
     expect(attributeOf(lines[5], 'a:alpha', 'val')).to.equal('50000');
+    expect(attributeOf(lines[6], 'a:alpha', 'val')).to.equal('25000');
   });
 
   it('go from any corner, with their arrows', async () => {
