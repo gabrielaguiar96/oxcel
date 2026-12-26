@@ -1,4 +1,5 @@
 // Data validations: large ranges, ranges that make no sense, and formulas.
+const {PassThrough} = require('stream');
 const {SHEET, load, patch, xmlOf} = require('./patch');
 
 const ExcelJS = verquire('exceljs');
@@ -227,6 +228,47 @@ describe('data validations', () => {
         sheet.getCell('A3').dataValidation = list('"a"');
         expect((await rulesOf(workbook)).sort()).to.deep.equal([['A3', '"a"'], [`A4:A${last}`, moved]]);
       }
+    });
+  });
+
+  describe('with the values of a list in the formula', () => {
+    const listOf = length => `"${'a'.repeat(length)}"`;
+    const MESSAGE = 'The list of the data validation in B2 has 256 characters, and Excel takes 255';
+
+    it('can have as many characters as Excel takes', async () => {
+      const {workbook, sheet} = book();
+      sheet.getCell('B2').dataValidation = list(listOf(255));
+      // two quotes are one character
+      sheet.getCell('B3').dataValidation = list(`"${'""'.repeat(255)}"`);
+      sheet.getCell('B4').dataValidation = list(`INDIRECT("${'a'.repeat(300)}")`);
+      sheet.getCell('B5').dataValidation = {type: 'custom', formulae: [listOf(300)]};
+      expect((await rulesOf(workbook)).length).to.equal(4);
+      sheet.getCell('B2').dataValidation = list(listOf(256));
+      const error = await workbook.xlsx.writeBuffer().catch(e => e);
+      expect(error.message).to.contain(MESSAGE);
+      expect(error.message).to.contain("formulae: ['$D$1:$D$20']");
+    });
+
+    it('keep a longer one of a file, until it changes', async () => {
+      const workbook = await load(await file(rule('A1:A9', `<formula1>${listOf(300)}</formula1>`)));
+      const [sheet] = workbook.worksheets;
+      sheet.getCell('C1').dataValidation = sheet.getCell('A1').dataValidation;
+      sheet.getCell('A1').dataValidation.error = 'other';
+      expect((await rulesOf(workbook)).map(([, formula]) => formula)).to.deep.equal([listOf(300), listOf(300)]);
+      sheet.getCell('B2').dataValidation = list(listOf(256));
+      expect((await workbook.xlsx.writeBuffer().catch(e => e)).message).to.contain(MESSAGE);
+      sheet.getCell('B2').dataValidation = undefined;
+      sheet.getCell('A1').dataValidation.formulae[0] = listOf(299);
+      expect((await workbook.xlsx.writeBuffer().catch(e => e)).message).to.contain('has 299 characters');
+    });
+
+    it('have the same limit in the streaming writer', async () => {
+      const stream = new PassThrough();
+      stream.resume();
+      const writer = new ExcelJS.stream.xlsx.WorkbookWriter({stream});
+      writer.addWorksheet('S').getCell('B2').dataValidation = list(listOf(256));
+      const error = await writer.commit().then(() => undefined, e => e);
+      expect(error && error.message).to.contain(MESSAGE);
     });
   });
 

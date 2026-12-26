@@ -1069,7 +1069,8 @@ worksheet.getCell('A1').dataValidation = {
   formulae: ['"One,Two,Three,Four"']
 };
 
-// Specify list of valid values from a range.
+// Specify list of valid values from a range. Excel takes no more than 255 characters in a list like
+// the one above, and more is an error when you write the file. A range has no such limit.
 // Excel will provide a dropdown with these values.
 worksheet.getCell('A1').dataValidation = {
   type: 'list',
