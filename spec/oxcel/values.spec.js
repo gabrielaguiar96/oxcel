@@ -47,6 +47,35 @@ describe('values', () => {
     });
   });
 
+  describe('of a formula in a cell with a date format', () => {
+    const rows =
+      '<row r="1"><c r="A1" s="1" t="str"><f>B1</f><v>27/08/2025 19:33:34</v></c><c r="B1" s="1" t="b"><f>1=1</f><v>1</v></c>' +
+      '<c r="C1" s="1" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="D1" s="1"><f>E1</f><v>45000</v></c></row>';
+    const dated = ws => {
+      ws.getCell('A1').value = new Date();
+    };
+
+    it('stay a text, a boolean or an error, and only a number is a date', async () => {
+      const buffer = await fileWith(rows, {}, dated);
+      const ws = (await load(buffer)).worksheets[0];
+      const results = 'ABCD'.split('').map(col => ws.getCell(`${col}1`).result);
+      expect(results).to.deep.equal(['27/08/2025 19:33:34', true, {error: '#DIV/0!'}, new Date('2023-03-15')]);
+      const again = (await load(await ws.workbook.xlsx.writeBuffer())).worksheets[0];
+      expect('ABCD'.split('').map(col => again.getCell(`${col}1`).result)).to.deep.equal(results);
+    });
+
+    it('is the same with a note or a link in the row', async () => {
+      const buffer = await fileWith(rows, {}, (ws, wb) => {
+        dated(ws, wb);
+        ws.getCell('A1').note = 'n';
+      });
+      const ws = (await load(buffer)).worksheets[0];
+      expect(ws.getCell('A1').result).to.equal('27/08/2025 19:33:34');
+      expect(ws.getCell('B1').result).to.equal(true);
+      expect(ws.getCell('D1').result).to.deep.equal(new Date('2023-03-15'));
+    });
+  });
+
   it('a file with all of them is whole', async () => {
     await check(await fileOf(ws => ws.addRow([NaN, '_x0041_', '\uFFFF', new Date('x')])));
   });
