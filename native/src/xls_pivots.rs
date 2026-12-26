@@ -966,25 +966,35 @@ impl Formula {
     }
 
     fn text(&self, context: &Context, fields: &[String], items: &Items) -> Option<String> {
-        let quoted = formula::pivot_name;
-        let names: Option<Vec<String>> = self
-            .names
-            .iter()
-            .map(|name| {
-                Some(match *name {
-                    Name::Nothing => "#NAME?".to_string(),
-                    Name::Field(field) => fields.get(field).map_or("#NAME?".to_string(), |name| quoted(name)),
-                    // with the field, because two of them may have items with the same name
-                    Name::Item(field, item) => {
-                        format!("{}[{}]", quoted(fields.get(field)?), quoted(items.used.get(&(field, item))?.as_ref()?))
-                    }
-                    Name::Place(field, place, true) => format!("{}[{place:+}]", quoted(fields.get(field)?)),
-                    Name::Place(field, place, false) if place >= 0 => format!("{}[{}]", quoted(fields.get(field)?), place + 1),
-                    Name::Place(..) => return None,
-                })
-            })
-            .collect();
-        formula::decode_pivot(context, &self.tokens, &names?).ok()
+        let push = formula::push_pivot_name;
+        let write = |at: usize, out: &mut String| {
+            let (field, item) = match *self.names.get(at)? {
+                Name::Nothing => (None, None),
+                Name::Field(field) => (fields.get(field), None),
+                // with the field, because two of them may have items with the same name
+                Name::Item(field, item) => (Some(fields.get(field)?), Some(items.used.get(&(field, item))?.as_ref()?)),
+                Name::Place(field, place, is_relative) => {
+                    push(fields.get(field)?, out);
+                    let _ = match place {
+                        _ if is_relative => write!(out, "[{place:+}]"),
+                        0.. => write!(out, "[{}]", place + 1),
+                        _ => return None,
+                    };
+                    return Some(());
+                }
+            };
+            match field {
+                Some(field) => push(field, out),
+                None => out.push_str("#NAME?"),
+            }
+            if let Some(item) = item {
+                out.push('[');
+                push(item, out);
+                out.push(']');
+            }
+            Some(())
+        };
+        formula::decode_pivot(context, &self.tokens, &write).ok()
     }
 }
 
@@ -1383,7 +1393,11 @@ impl More {
                 let texts = texts.iter().map(|text| quoted(text)).collect::<Vec<_>>().join(",");
                 join(&mut self.filters, &format!("[{id},{what},{how},{texts}]"));
             }
-            _ => {}
+            // where something starts or ends
+            (_, FIRST | LAST) => {}
+            // only for a cube: a name and a hierarchy
+            (OF_FIELD_12, 0x11 | 0x1c) => {}
+            _ => return None,
         }
         Some(())
     }

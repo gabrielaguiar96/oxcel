@@ -1102,9 +1102,11 @@ const one = async (book, change) => {
           // conditional formats that go with the table
           addl(0x1b, 0x35, Buffer.alloc(6)),
           addl(0x19, 0x77),
+          addl(0x1a, 0),
+          addl(0x1a, 0xff),
         ]);
         expect(xml).to.contain('<filters count="1"><filter fld="0" type="count"');
-        expect(warnings).to.deep.equal([['pivotParts', bad.length + 4]]);
+        expect(warnings).to.deep.equal([['pivotParts', bad.length + 5]]);
       });
     });
 
@@ -1265,6 +1267,40 @@ const one = async (book, change) => {
         const found = treeOf(itemsIn(parts)).children;
         expect(found.map(({attributes}) => attributes.field)).to.deep.equal([undefined, '0']);
         expect(childrenOf(found[0].children[0], 'references').map(({attributes}) => attributes.field)).to.deep.equal(['0', '1']);
+      });
+
+      // each of them is a few bytes in the file, and could be thousands in memory
+      const LONG = 'x'.repeat(8000);
+      const MANY = 30000;
+      const growthOf = async run => {
+        const before = process.resourceUsage().maxRSS;
+        await run();
+        return (process.resourceUsage().maxRSS - before) / 1024;
+      };
+
+      it('many names of a long item do not fill the memory', async () => {
+        const names = Array.from({length: MANY}, () => [0, 0]);
+        const formula = formulaOf({names, tokens: nameAt(0), options: {filters: [[0, [1]]]}});
+        const list = [field('Region', {items: [LONG, 'Made']}), FIELDS[1], FIELDS[2]];
+        const book = bookOf({caches: {'0001': cacheOf({fields: [formula, ...list], rows: ROWS, formulas: 1, columns: 3, total: 3})}});
+        let result;
+        const growth = await growthOf(async () => (result = await open(book)));
+        expect(result.warnings).to.deep.equal([]);
+        expect(itemsIn(result.parts)).to.contain(`formula="Region[${LONG}]"`);
+        expect(growth).to.be.below(150);
+      });
+
+      it('nor do many names of a field with a long name', async () => {
+        const name = record(0xf6, u16(0, 0, NONE, 0));
+        const formula = cat(record(0xf9, u16(6, MANY), nameAt(0)), ...Array(MANY).fill(name));
+        const fields = [field(LONG, {items: ['North', 'South']}), FIELDS[1], FIELDS[2], field('Total', {formula})];
+        const views = [view({...VIEW, fields: [...SHOWN, shown({})]})];
+        const book = bookOf({caches: {'0001': cacheOf({fields, rows: ROWS, columns: 3})}, views});
+        let result;
+        const growth = await growthOf(async () => (result = await open(book)));
+        expect(result.warnings).to.deep.equal([]);
+        expect(result.parts['xl/pivotCache/pivotCacheDefinition1.xml']).to.contain(`formula="${LONG}"`);
+        expect(growth).to.be.below(150);
       });
 
       it('what is damaged has a warning', async () => {

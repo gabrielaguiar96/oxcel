@@ -227,8 +227,8 @@ struct Spaces {
 
 pub struct Decoder<'c> {
     context: &'c Context,
-    /// what the names in a formula of a pivot table are, with their quotes
-    fields: &'c [String],
+    /// writes a name of a formula of a pivot table
+    name: NameWriter<'c>,
     /// the cell of the formula: the references of a shared formula start from it
     anchor: (u16, u16),
     out: String,
@@ -247,22 +247,34 @@ pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)
 
 /// The same, and what is left of `extra`
 pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor: (u16, u16)) -> Result<(String, &'e [u8])> {
-    decode_all(context, None, tokens, extra, anchor, &[])
+    decode_all(context, None, tokens, extra, anchor, &no_name)
 }
 
 /// The name of a field or of an item in a formula of a pivot table
-pub fn pivot_name(name: &str) -> String {
-    if needs_quotes(name) { format!("'{}'", name.replace('\'', "''")) } else { name.to_string() }
+pub fn push_pivot_name(name: &str, out: &mut String) {
+    if needs_quotes(name) {
+        let _ = write!(out, "'{}'", name.replace('\'', "''"));
+    } else {
+        out.push_str(name);
+    }
+}
+
+/// Writes the name with a number, or gives None if it is not known. Only the names that a formula uses are
+/// written, for a small file may have many of them, and each may be long
+pub type NameWriter<'n> = &'n dyn Fn(usize, &mut String) -> Option<()>;
+
+fn no_name(_: usize, _: &mut String) -> Option<()> {
+    None
 }
 
 /// A formula of a field or of an item in a pivot table
-pub fn decode_pivot(context: &Context, tokens: &[u8], fields: &[String]) -> Result<String> {
-    decode_all(context, None, tokens, &[], (0, 0), fields).map(|(text, _)| text)
+pub fn decode_pivot(context: &Context, tokens: &[u8], name: NameWriter) -> Result<String> {
+    decode_all(context, None, tokens, &[], (0, 0), name).map(|(text, _)| text)
 }
 
 /// The formula of a name of another workbook, that has these sheets
 pub fn decode_outside(context: &Context, sheets: &[String], tokens: &[u8]) -> Result<String> {
-    decode_all(context, Some(sheets), tokens, &[], (0, 0), &[]).map(|(text, _)| text)
+    decode_all(context, Some(sheets), tokens, &[], (0, 0), &no_name).map(|(text, _)| text)
 }
 
 fn decode_all<'e>(
@@ -271,12 +283,12 @@ fn decode_all<'e>(
     tokens: &[u8],
     extra: &'e [u8],
     anchor: (u16, u16),
-    fields: &[String],
+    name: NameWriter,
 ) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
         outside,
         context,
-        fields,
+        name,
         anchor,
         out: String::with_capacity(tokens.len() * 2),
         stack: Vec::new(),
@@ -384,9 +396,9 @@ impl Decoder<'_> {
                 push_text(&text, &mut self.out);
             }
             0x18 if tokens.u8()? == 0x1d => {
-                let name = self.fields.get(tokens.u32()? as usize).ok_or(Why::Unknown)?;
+                let at = tokens.u32()? as usize;
                 self.operand();
-                self.out.push_str(name);
+                (self.name)(at, &mut self.out).ok_or(Why::Unknown)?;
             }
             0x19 => self.attribute(tokens)?,
             0x1c => {
