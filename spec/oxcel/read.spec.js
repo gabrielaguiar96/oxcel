@@ -5,7 +5,7 @@ const JSZip = require('jszip');
 const Original = require('exceljs-original');
 const {operations, apply, edit, snapshot} = require('./random-sheet');
 const {parts, expectSameParts, corpus} = require('./oracle');
-const {known} = require('./known-changes');
+const {known, knownError} = require('./known-changes');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
@@ -59,7 +59,7 @@ const same = async (buffer, options) => {
     await attempt(load(ExcelJS, buffer, options)),
     await attempt(load(Original, buffer, options)),
   ];
-  expect(actual.error).to.equal(expected.error);
+  expect(knownError(actual.error, expected.error)).to.equal(expected.error);
   if (expected.error) return;
   // one sheet at a time: some have many cells
   expect(actual.value.worksheets.length).to.equal(expected.value.worksheets.length);

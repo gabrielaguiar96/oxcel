@@ -118,7 +118,7 @@ workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, messa
   - the history of a shared workbook: it does not have the new changes;
   - the order in which Excel calculates the formulas (`calcChain`): Excel makes it again;
   - the folder where the file was, and its version in the cloud;
-  - what needs a part that is missing in the file or has a wrong type;
+  - what needs a part that is missing in the file, is damaged or has a wrong type;
   - all of this in a "Strict Open XML" file, where it has other names;
   - a conversation whose note you change or remove, and a slicer whose table is gone.
 - **`workbook.warnings`** says which of these were in your file, after you read it and after you write it: `{feature, worksheet, count, message}`. Nothing is there for `calcChain` and the folder.
@@ -192,7 +192,7 @@ app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (reque
 });
 ```
 
-It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state}, rows: [{number, values}], formulasWithoutResult}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
+It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
 
 | Option | What it does | Default |
 | --- | --- | --- |
@@ -234,6 +234,7 @@ for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 `hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
 - **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
+- **Damaged files.** `warnings` is the `workbook.warnings` of an ordinary read, the same list in each block. An item with the feature `parts` says that a part of the file is missing or damaged, and which one. If there is no data without that part, the read is an `OXCEL_INVALID_FILE`, and `error.part` is its name.
 - **Dates** of a CSV are in UTC, as those of an Excel file always are. `workbook.csv.read` uses the time zone of the server.
 - **Memory.** The process watches itself every 5 ms, and the system refuses it more than about 128 MB over the limit. Linux does it with `RLIMIT_DATA`, Windows with a job, macOS with `RLIMIT_AS`. With Bun on Linux and macOS, that second limit leaves about 1 GB more for the objects of JavaScript, and only the first one stops them earlier. Without the Rust engine there is only the first one. If a whole Linux machine has no memory left, the system ends this process before your server.
 - **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files. Your server does not trust it: what it sends is JSON, and the server checks its size, its order and each value, and counts your limits again.
@@ -266,6 +267,7 @@ All are environment variables, and all are optional.
 ## Known differences from ExcelJS
 
 - An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty.
+- A damaged file opens if its data is there. Without a drawing, the notes, a table, a chart, the theme, the properties or the relations of a sheet, or with only a piece of them, the workbook has the rest, and `workbook.warnings` has an item with the feature `parts` that names the part. ExcelJS gives an error for most of these. If the workbook, a sheet, or the texts or styles that its cells use cannot be read, the error says which part it is: `The file is damaged: xl/worksheets/sheet1.xml ends too early (2:911: ...)`. `error.part` is its name, and `error.cause` is the error of the parser. Files without one of these parts at all open as in ExcelJS, now with a warning, with one exception: if the texts of the cells (`xl/sharedStrings.xml`) are missing, ExcelJS puts numbers in their place, and oxcel gives an error. `WorkbookReader` (streaming) gives the same rows as ExcelJS, and at the end its `warnings` say what was not whole.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. For files from people you do not know, [`readRows`](#files-from-people-you-do-not-know) has limits for memory and time too. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.
 - A change made inside a rich text object while a write is still running is not in the file.

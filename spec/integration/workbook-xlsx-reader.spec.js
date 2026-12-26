@@ -275,7 +275,8 @@ describe('WorkbookReader', () => {
             throw new Error('Promise unexpectedly fulfilled');
           },
           err => {
-            expect(err.message).to.equal(
+            // oxcel says which part it is
+            expect(err.message).to.contain(
               '3:1: text data outside of root node.'
             );
             // Wait a tick before checking for an unhandled rejection

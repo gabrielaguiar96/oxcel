@@ -2496,7 +2496,7 @@ Options supported when reading XLSX files.
 
 oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as form controls or pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes and text boxes are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
-oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too. With `ignoreNodes`, what is in those nodes is not kept.
+oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read. With `ignoreNodes`, what is in those nodes is not kept.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
@@ -2653,6 +2653,8 @@ try {
 ```
 
 `await listSheets(filename)` gives `{sheets: [{id, name, state}], hasMacros}` without reading the cells, and `readRows(filename, {sheets: ['Data', 2]})` reads only some of them, by name or by place.
+
+Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
 
 Without `values: 'plain'`, `values` is what `row.values` gives: a formula is `{formula, result}`, a link is `{text, hyperlink}` and a text with many fonts is `{richText}`. All the options, the codes of the errors and what a bundler needs are in the [README](../README.md#files-from-people-you-do-not-know).
 

@@ -70,12 +70,13 @@ const ends = async pid => {
   return !isAlive(pid);
 };
 
-// a zip with one entry more, that has `size` spaces and may say that it has `says`
-const withBomb = async (size, says = size) => {
+// a zip whose entry `bomb` has `size` spaces and may say that it has `says`
+const withBomb = async (size, says = size, bomb = 'xl/worksheets/sheet2.xml') => {
   const zip = verquire('engine/zip');
-  const own = zip.list(await fileOf([[1]])).map(({name, method, size: length, data}) => ({name, method, size: length, data: [data], crc: 0}));
+  const others = zip.list(await fileOf([[1]])).filter(({name}) => name !== bomb);
+  const own = others.map(({name, method, size: length, data}) => ({name, method, size: length, data: [data], crc: 0}));
   const packed = require('zlib').deflateRawSync(Buffer.alloc(size, 32), {level: 1});
-  const bytes = zip.build([...own, {name: 'xl/worksheets/sheet2.xml', method: 8, crc: 0, size, data: [packed]}]);
+  const bytes = zip.build([...own, {name: bomb, method: 8, crc: 0, size, data: [packed]}]);
   const [real, other] = [size, says].map(n => {
     const word = Buffer.alloc(4);
     word.writeUInt32LE(n);
@@ -132,7 +133,7 @@ describe('Reading in another process', () => {
         });
       });
       if (!workbook.worksheets.length) {
-        expect((await errorOf(file)).message).to.equal('The file has no worksheet');
+        expect((await errorOf(file)).message).to.match(/^The file has no worksheet/);
         return;
       }
       const {sheets} = await all(file, {memoryMB: 2000, timeoutMs: 60000});
@@ -242,6 +243,16 @@ describe('Reading in another process', () => {
         ...others,
       });
 
+    // two sheets, and the first one has millions of cells
+    const withBigSheet = async () => {
+      const workbook = new ExcelJS.Workbook();
+      ['big', 'small'].forEach(name => workbook.addWorksheet(name).addRow([1]));
+      const rows = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(30000);
+      return patch(Buffer.from(await workbook.xlsx.writeBuffer()), {
+        [SHEET]: text => text.replace(/<sheetData>.*<\/sheetData>/, () => `<sheetData>${rows}</sheetData>`),
+      });
+    };
+
     it('have a list, in their order, without their cells', async () => {
       expect(await listed(await three())).to.deep.equal(['a visible,b & <c> hidden,d veryHidden', false]);
       expect(await listed(Buffer.from('1,2'), {format: 'csv'})).to.deep.equal(['sheet1 visible', false]);
@@ -304,12 +315,7 @@ describe('Reading in another process', () => {
       expect(await codeOf(csv, {format: 'csv', sheets: ['x']})).to.equal('OXCEL_NO_SHEET');
       if (!engine) return;
       // the one that is not wanted has too much
-      const workbook = new ExcelJS.Workbook();
-      ['big', 'small'].forEach(name => workbook.addWorksheet(name).addRow([1]));
-      const row = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`;
-      const file = await patch(Buffer.from(await workbook.xlsx.writeBuffer()), {
-        [SHEET]: text => text.replace(/<sheetData>.*<\/sheetData>/, () => `<sheetData>${row.repeat(30000)}</sheetData>`),
-      });
+      const file = await withBigSheet();
       const options = {memoryMB: isRust ? 25 : 80, maxCells: 1};
       expect((await all(file, {...options, sheets: ['small']})).sheets).to.deep.equal({small: {1: [, 1]}});
       expect(await codeOf(file, {...options, sheets: [1]})).to.be.oneOf(['OXCEL_LIMIT', 'OXCEL_MEMORY']);
@@ -317,10 +323,7 @@ describe('Reading in another process', () => {
 
     it('are counted before their cells', async function() {
       if (!engine) this.skip();
-      const file = await withRows(`<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(30000));
-      const two = await patch(file, {
-        'xl/workbook.xml': text => text.replace(/(<sheet )([^>]*)(\/>)/, (all_, a, b, c) => `${all_}${a}${b.replace(/name="[^"]*"/, 'name="x"')}${c}`),
-      });
+      const two = await withBigSheet();
       expect(await codeOf(two, {memoryMB: isRust ? 25 : 80, maxSheets: 1})).to.equal('OXCEL_LIMIT');
     });
 
@@ -440,6 +443,98 @@ describe('Reading in another process', () => {
     });
   });
 
+  describe('a damaged file', () => {
+    const JSZip = require('jszip');
+    const THEME = 'xl/theme/theme1.xml';
+    const STRINGS = 'xl/sharedStrings.xml';
+    // `undefined` takes a part away
+    const change = async parts => {
+      const workbook = new ExcelJS.Workbook();
+      ['one', 'empty', 'two'].forEach(name => workbook.addWorksheet(name));
+      workbook.worksheets.filter(({name}) => name !== 'empty').forEach(sheet => sheet.addRow(['text', 5]));
+      const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+      Object.entries(parts).forEach(([name, content]) => (content === undefined ? zip.remove(name) : zip.file(name, content)));
+      return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+    };
+    const warningsOf = async (source, options) => {
+      const lists = [];
+      for await (const {warnings} of readRows(source, options)) lists.push(warnings);
+      lists.forEach(list => expect(list).to.equal(lists[0]));
+      return lists[0];
+    };
+
+    it('that opens has its rows, and says in each block what is damaged', async () => {
+      for (const content of [undefined, '<a:theme']) {
+        const file = await change({[THEME]: content});
+        const {warnings} = await load(file);
+        expect(warnings.some(({feature, message}) => feature === 'parts' && message.startsWith(THEME))).to.equal(true);
+        expect(await warningsOf(file)).to.deep.equal(warnings);
+        expect((await all(file)).sheets.two[1]).to.deep.equal([, 'text', 5]);
+      }
+      expect(await warningsOf(await change({}))).to.deep.equal([]);
+      expect(await warningsOf(Buffer.from('1,2'), {format: 'csv'})).to.deep.equal([]);
+    });
+
+    it('without a sheet that the workbook speaks of says so', async () => {
+      const [{worksheet, message}] = await warningsOf(await change({'xl/worksheets/sheet3.xml': undefined}));
+      expect([worksheet, message.includes('xl/worksheets/sheet3.xml is missing')]).to.deep.equal(['two', true]);
+      const none = Object.fromEntries([1, 2, 3].map(i => [`xl/worksheets/sheet${i}.xml`, undefined]));
+      const error = await errorOf(await change(none));
+      expect([error.code, /no worksheet.*sheet1\.xml is missing/.test(error.message)]).to.deep.equal(['OXCEL_INVALID_FILE', true]);
+    });
+
+    it('that has no data without a part gives the error of an ordinary read, with its name', async () => {
+      const damages = [[STRINGS, undefined], [STRINGS, '<sst><si>'], [SHEET, '<worksheet><sheetData><row r="1">'], ['xl/workbook.xml', '']];
+      for (const [name, content] of damages) {
+        const file = await change({[name]: content});
+        const ordinary = await load(file).catch(error => error);
+        expect([ordinary.part, ordinary.message.includes(name)]).to.deep.equal([name, true]);
+        const {code, message, part} = await errorOf(file);
+        expect({code, message, part}).to.deep.equal({code: 'OXCEL_INVALID_FILE', message: ordinary.message, part: name});
+      }
+    });
+
+    it('has the same sheets in a list as in an ordinary read, or the same error', async () => {
+      const BOOK = 'xl/workbook.xml';
+      const RELS = 'xl/_rels/workbook.xml.rels';
+      const names = ({sheets}) => sheets.map(({name}) => name);
+      for (const parts of [{[THEME]: '<a'}, {[STRINGS]: undefined}, {'[Content_Types].xml': undefined}]) {
+        expect(names(await listSheets(await change(parts)))).to.deep.equal(['one', 'empty', 'two']);
+      }
+      expect(names(await listSheets(await change({'xl/worksheets/sheet3.xml': undefined})))).to.deep.equal(['one', 'empty']);
+      for (const [name, content] of [[BOOK, ''], [BOOK, '<workbook><sheets>'], [RELS, '<Relationships><a']]) {
+        const file = await change({[name]: content});
+        const {code, message, part} = await errorOf(file);
+        const error = await listSheets(file).catch(other => other);
+        expect(code).to.equal('OXCEL_INVALID_FILE');
+        expect(message).to.include(name);
+        expect([error.code, error.message, error.part]).to.deep.equal([code, message, part]);
+      }
+      // only one answer is possible
+      expect(names(await listSheets(await patch(await fileOf([[1]]), {[RELS]: () => ''})))).to.deep.equal(['one']);
+    });
+
+    it('is read without the sheet that is damaged', async () => {
+      const file = await change({[SHEET]: '<worksheet><sheetData><row r="1">'});
+      expect(await codeOf(file)).to.equal('OXCEL_INVALID_FILE');
+      expect((await all(file, {sheets: ['two']})).sheets).to.deep.equal({two: {1: [, 'text', 5]}});
+      expect(await codeOf(file, {sheets: [1]})).to.equal('OXCEL_INVALID_FILE');
+      const other = await change({[THEME]: '<a:theme'});
+      expect((await warningsOf(other, {sheets: [3]})).length).to.equal(1);
+    });
+
+    it('has the same limits', async () => {
+      const file = await change({[THEME]: '<a:theme'});
+      expect(await codeOf(file, {maxCols: 1})).to.equal('OXCEL_LIMIT');
+      expect(await codeOf(file, {maxSheets: 2})).to.equal('OXCEL_LIMIT');
+      // the original code only has the limit for the memory
+      if (!engine) return;
+      process.env.OXCEL_MAX_UNPACKED_MB = '1';
+      const big = await change({[THEME]: `<a:theme>${' '.repeat(3 * MB)}`});
+      expect(await codeOf(big)).to.equal('OXCEL_MEMORY');
+    });
+  });
+
   describe('a file with more than the limits', () => {
     it('is an error, and never a file that is cut', async () => {
       const workbook = new ExcelJS.Workbook();
@@ -521,9 +616,18 @@ describe('Reading in another process', () => {
     });
 
     it('a zip bomb that says that it is small', async () => {
-      const bomb = await withBomb(100 * MB, 1000);
+      const sheet = await withBomb(100 * MB, 1000, SHEET);
+      const other = await withBomb(100 * MB, 1000);
       start = process.memoryUsage.rss();
-      expect(await codeOf(bomb, SMALL)).to.be.oneOf(['OXCEL_MEMORY', 'OXCEL_INVALID_FILE']);
+      expect(await codeOf(sheet, SMALL)).to.be.oneOf(['OXCEL_MEMORY', 'OXCEL_INVALID_FILE']);
+      // the workbook does not need this one, and the engines find out before they unpack all of it
+      let said;
+      try {
+        for await (const {warnings} of readRows(other, SMALL)) [{message: said}] = warnings;
+      } catch (error) {
+        said = error.code;
+      }
+      expect(said).to.match(/^OXCEL_MEMORY$|^xl\/worksheets\/sheet2\.xml cannot be read/);
     });
 
     it('a sheet with millions of cells', async () => {
@@ -650,6 +754,13 @@ describe('Reading in another process', () => {
         'too many columns': [one, [ROWS, '1,', 20000, '[0,1,[', '1]]']],
         'too many rows': [one, [ROWS, `[0,${Array.from({length: 1001}, (item, i) => `${i + 1},[1]`)}]`]],
         'rows that are nearly all holes': [one, [ROWS, `[0,${Array.from({length: 1000}, (item, i) => `${i + 1},[[16384]]`)}]`]],
+        'warnings that are no list': [[6, '{}'], one],
+        'a warning without a text': [[6, '[{"feature":"parts","count":1}]'], one],
+        'a warning with more': [[6, '[{"feature":"parts","count":1,"message":"a","more":{}}]'], one],
+        'a warning that is null': [[6, '[null]'], one],
+        'warnings after a sheet': [one, [6, '[]']],
+        'warnings twice': [[6, '[]'], [6, '[]']],
+        'an error with a part that is no text': [[ERROR, '{"message":"a","part":{}}']],
         'an unknown value': [one, row([['x', 1]])],
         'a date that is a text': [one, row([['d', '2026']])],
         'an object that wants to be another': [one, [ROWS, '[0,1,[{"__proto__":{"a":1}}]]']],

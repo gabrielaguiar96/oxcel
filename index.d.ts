@@ -2003,6 +2003,8 @@ export interface RowBlock<Value = CellValue> {
 	rows: {number: number; values: Value[]}[];
 	/** how many formulas of these rows have no result in the file. With `plain` their value is null */
 	formulasWithoutResult: number;
+	/** what the file has and the read does not, as in `Workbook.warnings`. The same list in each block */
+	warnings: WorkbookWarning[];
 }
 
 /**
@@ -2029,6 +2031,8 @@ export class IsolatedReadError extends Error {
 	code:
 		| 'OXCEL_MEMORY' | 'OXCEL_TIMEOUT' | 'OXCEL_LIMIT' | 'OXCEL_INVALID_FILE' | 'OXCEL_PASSWORD'
 		| 'OXCEL_NO_SHEET' | 'OXCEL_CRASHED' | 'OXCEL_BUSY' | 'OXCEL_NOT_STARTED' | string;
+	/** the name of the part of the file that is damaged, if there is no data without it */
+	part?: string;
 }
 
 export interface CsvWriteOptions {
@@ -2180,7 +2184,8 @@ export interface WorkbookModel {
  */
 export interface WorkbookWarning {
 	/**
-	 * What it is, like `charts`, `comments`, `signatures` or `macros`
+	 * What it is, like `charts`, `comments`, `signatures` or `macros`. It is `parts` for a part of the
+	 * file that is missing or damaged
 	 */
 	feature: string;
 	/**
@@ -2557,6 +2562,10 @@ export namespace stream {
 		class WorkbookReader extends Workbook {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
+			/**
+			 * The parts of the file that are missing or damaged. All of them are there after the last row
+			 */
+			readonly warnings: WorkbookWarning[];
 			// These need `es2018` in the `lib` of the project. Without it the rest works
 			// @ts-ignore
 			[Symbol.asyncIterator](): AsyncGenerator<WorksheetReader>;
