@@ -1,0 +1,599 @@
+// What an .xls has around its cells: comments, pictures, rules, filters, the page... and that it is
+// in the .xlsx that comes out.
+//
+// The files in data/xls were made with XlsxWriter, and LibreOffice made an .xls of each. What
+// LibreOffice does not write is here as records.
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const JSZip = require('jszip');
+const X = require('./xls-file');
+
+const ExcelJS = verquire('exceljs');
+const {engine} = verquire('engine');
+const colCache = verquire('utils/col-cache');
+
+const {u8, u16, u32, f64, cat, record} = X;
+const DATA = path.join(__dirname, 'data/xls');
+
+const load = async bytes => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes);
+  return workbook;
+};
+const read = name => load(fs.readFileSync(path.join(DATA, name)));
+
+// the parts of a file as text
+const partsOf = async bytes => {
+  const zip = await JSZip.loadAsync(bytes);
+  const parts = {};
+  await Promise.all(
+    Object.keys(zip.files).map(async name => {
+      parts[name] = await zip.files[name].async(/\.(xml|rels|vml)$/.test(name) ? 'string' : 'nodebuffer');
+    })
+  );
+  return parts;
+};
+const find = (text, tag) => (text && (new RegExp(`<${tag}[ />](?:[^>]*/>|[^]*?</${tag}>|[^>]*>)`).exec(text) || [])[0]) || undefined;
+const plain = value => JSON.parse(JSON.stringify(value));
+
+// the .xls, the .xlsx that comes of it, that one read again, and the original
+const roundTrip = async name => {
+  const workbook = await read(`${name}.xls`);
+  const bytes = await workbook.xlsx.writeBuffer();
+  return {
+    workbook,
+    parts: await partsOf(bytes),
+    saved: await load(bytes),
+    original: await read(`${name}.xlsx`),
+    originalParts: await partsOf(fs.readFileSync(path.join(DATA, `${name}.xlsx`))),
+  };
+};
+
+const save = async (records, more) => {
+  const workbook = await load(X.file(records, more));
+  const parts = await partsOf(await workbook.xlsx.writeBuffer());
+  return {workbook, sheet: workbook.worksheets[0], parts, xml: parts['xl/worksheets/sheet1.xml']};
+};
+
+const warningsOf = workbook => workbook.warnings.map(({feature, count}) => [feature, count]);
+
+describe('what an .xls has around its cells', () => {
+  if (!engine || engine.name !== 'rust') return;
+
+  describe('comments and pictures of LibreOffice', () => {
+    let files;
+    before(async () => {
+      files = await roundTrip('objects');
+    });
+
+    it('there is nothing to warn about', () => {
+      expect(files.workbook.warnings).to.deep.equal([]);
+    });
+
+    it('comments have their text, their author and their size', () => {
+      const textOf = note => note.texts.map(({text}) => text).join('');
+      const commentOf = (parts, address) => {
+        const [, inside] = new RegExp(`<comment ref="${address}"[^]*?<text>([^]*?)</text>`).exec(parts['xl/comments1.xml']);
+        return (inside.match(/<t[ >][^]*?<\/t>/g) || []).map(text => text.replace(/<[^>]*>/g, '')).join('');
+      };
+      // LibreOffice says so if there is none
+      const nobody = 'Unknown Author';
+      [['B2', 'Ana'], ['D4', 'Zé'], ['F10', nobody]].forEach(([address, author]) => {
+        const {note} = files.workbook.getWorksheet('Notes').getCell(address);
+        const text = commentOf(files.originalParts, address);
+        expect(text).to.be.a('string');
+        expect(textOf(note)).to.equal(text);
+        expect(note.author).to.equal(author);
+        expect(commentOf(files.parts, address)).to.equal(text);
+      });
+      const {size} = files.workbook.getWorksheet('Notes').getCell('D4').note;
+      const {size: small} = files.workbook.getWorksheet('Notes').getCell('B2').note;
+      expect(size.width / small.width).to.be.closeTo(3, 0.1);
+      expect(size.height / small.height).to.be.closeTo(2, 0.1);
+      expect(files.workbook.getWorksheet('Notes').getCell('D4').note.visible).to.equal(true);
+    });
+
+    it('pictures have their bytes and their place', () => {
+      const look = workbook =>
+        workbook
+          .getWorksheet('Pictures')
+          .getImages()
+          .map(({imageId, range: {tl, br}}) => ({
+            from: [tl.nativeCol, tl.nativeRow],
+            to: [br.nativeCol, br.nativeRow],
+            data: Buffer.from(workbook.getImage(imageId).buffer).toString('hex'),
+          }));
+      const expected = look(files.original);
+      expect(expected).to.have.length(4);
+      expect(look(files.workbook).map(({from, data}) => [from, data])).to.deep.equal(expected.map(({from, data}) => [from, data]));
+      expect(look(files.saved)).to.deep.equal(look(files.workbook));
+      // the same picture is there once
+      expect(files.workbook.model.media).to.have.length(3);
+      expect(files.workbook.getWorksheet('Pictures').getImages()[2].range.hyperlinks.hyperlink).to.equal('https://example.com/x');
+    });
+  });
+
+  describe('rules of LibreOffice', () => {
+    let files;
+    before(async () => {
+      files = await roundTrip('rules');
+    });
+
+    it('all the data validations are those of the original', () => {
+      const rulesOf = workbook => {
+        const {model} = workbook.getWorksheet('DV').dataValidations;
+        const rules = {};
+        Object.keys(model).forEach(range => {
+          const {type, operator = 'between', formulae = [], errorStyle = 'stop', ...rule} = plain(model[range]);
+          const values = formulae.map(value => (/^\d{4}-/.test(value) ? value : String(value).replace(/^=/, '')));
+          const {top, left, bottom, right} = colCache.decode(range.includes(':') ? range : `${range}:${range}`);
+          for (let row = top; row <= bottom; row++) {
+            for (let col = left; col <= right; col++) {
+              rules[colCache.encodeAddress(row, col)] = {type, operator, values, errorStyle, prompt: rule.prompt, error: rule.error};
+            }
+          }
+        });
+        return rules;
+      };
+      const expected = rulesOf(files.original);
+      expect(Object.keys(expected).length).to.be.above(10);
+      // the formula of D10 is for this cell, but the keys of ExcelJS have the same text for both ranges
+      ['E2', 'E3'].forEach(address => (expected[address].values = ['E2>$A$1']));
+      expect(rulesOf(files.workbook)).to.deep.equal(expected);
+      expect(rulesOf(files.saved)).to.deep.equal(expected);
+    });
+
+    it('conditional formats have their formulas and looks', () => {
+      // without what is not there
+      const looksOf = value =>
+        value && typeof value === 'object'
+          ? Object.fromEntries(Object.entries(value).filter(([, one]) => one).map(([name, one]) => [name, looksOf(one)]))
+          : value;
+      const rulesOf = (workbook, ref) => {
+        const {rules} = workbook.getWorksheet('CF').conditionalFormattings.find(({ref: own}) => own === ref);
+        return rules.map(({type, operator, formulae, style}) => ({type, operator, formulae: formulae.map(String), style: looksOf(style)}));
+      };
+      ['A1:A10', 'B1:B10'].forEach(ref => {
+        const [one, two, three] = [files.workbook, files.saved, files.original].map(workbook => rulesOf(workbook, ref));
+        expect(one.map(({type, operator, formulae}) => [type, operator, formulae])).to.deep.equal(
+          three.map(({type, operator, formulae}) => [type, operator, formulae])
+        );
+        expect(two).to.deep.equal(one);
+        expect(one[0].style.font.bold).to.equal(true);
+        expect(one[0].style.font.color).to.deep.equal({argb: 'FF9C0006'});
+        expect(one[0].style.fill.bgColor).to.deep.equal({argb: 'FFFFC7CE'});
+      });
+    });
+  });
+
+  describe('records that LibreOffice does not write', () => {
+    // red, green and blue as one number, and the first byte is red
+    const PNG = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082',
+      'hex'
+    );
+    const globals = [X.font('Arial'), X.xf()];
+    const withPictures = list => ({globals: [...globals, X.pictures(list)]});
+    const png = {kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(16), u8(255), PNG)};
+    const anchor = [2, 1, 512, 2, 128, 3, 0, 6, 0];
+
+    it('a picture that is cut, turned, with a line and a text for who does not see it', async () => {
+      const text = Buffer.from('What it shows\0', 'utf16le');
+      const props = [
+        [4, 90 * 65536],
+        [256, 16384],
+        [259, 32768],
+        [260, 1],
+        [264, 32768],
+        [448, 0x0000ff],
+        [459, 19050],
+        [462, 6],
+        [511, 0x80008],
+        [897, text],
+      ];
+      const {workbook, sheet, parts, xml} = await save(
+        [X.drawing([{props, flags: 0xa40, anchor, object: X.object(8, 1)}])],
+        withPictures([png])
+      );
+      expect(workbook.warnings).to.deep.equal([]);
+      const [image] = sheet.getImages();
+      expect(Buffer.compare(Buffer.from(workbook.getImage(image.imageId).buffer), PNG)).to.equal(0);
+      expect(image.range.tl).to.include({nativeCol: 1, nativeRow: 2});
+      const drawing = parts['xl/drawings/drawing1.xml'];
+      expect(drawing.match(/<xdr:pic[ >]/g)).to.have.length(1);
+      expect(find(drawing, 'a:srcRect')).to.equal('<a:srcRect t="25000" r="50000"/>');
+      expect(find(drawing, 'a:xfrm')).to.match(/rot="5400000"/).and.to.match(/flipH="1"/);
+      expect(find(drawing, 'a:ln')).to.match(/w="19050"/).and.to.match(/FF0000/).and.to.match(/prstDash val="dash"/);
+      expect(drawing).to.include('descr="What it shows"').and.to.include('contrast="-50000"');
+      expect(xml).to.include('<drawing r:id=');
+      expect(Object.keys(parts).filter(name => name.startsWith('xl/media/'))).to.have.length(1);
+    });
+
+    it('a comment with two fonts, and one without its box', async () => {
+      const box = {
+        type: 202,
+        anchor: [3, 1, 0, 0, 0, 3, 0, 4, 0],
+        object: X.object(25, 7, {more: [u16(13, 22), Buffer.alloc(22)]}),
+        text: X.boxText('Ana:\nlook', [[0, 1], [4, 0], [9, 0]]),
+      };
+      const records = [
+        X.drawing([box]),
+        record(0x1c, u16(1, 1, 2, 7), X.text16('Ana'), u8(0)),
+        record(0x1c, u16(5, 5, 0, 99), X.text16('Bob'), u8(0)),
+      ];
+      const {workbook, sheet} = await save(records, {globals: [X.font('Arial'), X.font('Tahoma', {weight: 700}), X.xf()]});
+      const {note} = sheet.getCell('B2');
+      expect(note.texts.map(({text, font}) => [text, font.name, !!font.bold])).to.deep.equal([
+        ['Ana:', 'Tahoma', true],
+        ['\nlook', 'Arial', false],
+      ]);
+      expect(note).to.include({author: 'Ana', visible: true, editAs: 'absolute'});
+      expect(warningsOf(workbook)).to.deep.equal([['comments', 1]]);
+    });
+
+    it('shapes, charts and objects of other programs are in the warnings', async () => {
+      const rectangle = {type: 1, anchor, object: X.object(2, 1)};
+      const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
+      const {workbook, sheet} = await save([X.drawing([rectangle, embedded])], withPictures([png]));
+      expect(warningsOf(workbook)).to.deep.equal([['shapes', 1], ['embeddedObjects', 1]]);
+      expect(sheet.getImages()).to.have.length(1);
+    });
+
+    it('a background', async () => {
+      const bitmap = cat(u32(12), u16(2, 1, 1, 24), u8(1, 2, 3, 4, 5, 6, 0, 0));
+      const {workbook, sheet, xml} = await save([record(0xe9, u16(9, 1), u32(bitmap.length), bitmap)]);
+      const buffer = Buffer.from(workbook.getImage(sheet.getBackgroundImageId()).buffer);
+      expect(buffer.toString('latin1', 0, 2)).to.equal('BM');
+      expect(buffer.readUInt32LE(2)).to.equal(buffer.length);
+      expect(buffer.readUInt32LE(10)).to.equal(26);
+      expect(xml).to.include('<picture r:id=');
+    });
+
+    it('a rule of Excel 2003 with what Excel 2007 says about it', async () => {
+      const search = cat(u8(0x17, 1, 0, 0x78), u8(0x4c), u16(0, 0xc000), u8(0x42, 2), u16(82));
+      const more = (id, index, template, priority, flags, ...parameters) =>
+        record(
+          0x87b,
+          u16(0x87b, 1),
+          Buffer.alloc(8),
+          u32(0),
+          u16(id, index),
+          u8(0, template),
+          u16(priority),
+          u8(flags, 0, 16),
+          Buffer.concat([u16(...parameters), Buffer.alloc(16)], 16)
+        );
+      const old = (id, count) => record(0x1b0, u16(count, id << 1), u16(0, 4, 0, 0), u16(1, 0, 4, 0, 0));
+      const rule = tokens => record(0x1b1, u8(2, 0), u16(tokens.length, 0), u32(0), u16(0), tokens);
+      const {workbook, sheet} = await save([
+        old(3, 3),
+        rule(search),
+        rule(u8(0x1d, 1)),
+        rule(u8(0x1d, 0)),
+        more(3, 0, 8, 2, 1, 0),
+        more(3, 1, 27, 1, 3),
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
+      const [{ref, rules}] = sheet.conditionalFormattings;
+      expect(ref).to.equal('A1:A5');
+      expect(rules.map(({type, operator, text, stopIfTrue}) => [type, operator, text, !!stopIfTrue])).to.deep.equal([
+        ['duplicateValues', undefined, undefined, true],
+        ['containsText', 'containsText', 'x', false],
+        // nothing says more about this one, and Excel 2003 stops at the first that is true
+        ['expression', undefined, undefined, true],
+      ]);
+    });
+
+    // a filter of Excel 2003: two values to compare with
+    const text = string => [u8(6, 2), u32(0), u8(string.length, 0, 0, 0)];
+    const none = [u8(0, 0), Buffer.alloc(8)];
+    const filter = (column, flags, one, two = none, ...strings) =>
+      record(0x9e, u16(column, flags), ...one, ...two, ...strings.map(X.characters));
+    // and one of Excel 2007, with a record for each value
+    const newFilter = (column, {kind = 0, moment = 0, values = [], dates = [], look = Buffer.alloc(0)}) =>
+      cat(
+        record(
+          0x87e,
+          u16(0x87e, 1, 0, 9, 0, 5),
+          u16(column),
+          u32(0, kind, moment, values.length, dates.length),
+          u16(8),
+          u32(0, 0xffffffff),
+          Buffer.alloc(16),
+          look
+        ),
+        ...[...values, ...dates].map(value => record(0x87f, u16(0x87f, 0), Buffer.alloc(8), value))
+      );
+    // the range of the filter
+    const filterName = [
+      record(0x1ae, u16(1, 0x401)),
+      record(0x17, u16(1, 0, 0, 0)),
+      record(0x18, u16(0x21), u8(0, 1), u16(11, 0, 1), u8(0, 0, 0, 0, 0, 13), u8(0x3b), u16(0, 0, 9, 0, 5)),
+    ];
+
+    it('filters: with or, the highest, lists, dates, moments, icons and colors', async () => {
+      const color = cat(u32(0x20000000), u16(0), u16(1 << 10), u16((10 << 0) | (13 << 7)));
+      const records = [
+        record(0x9d, u16(6)),
+        filter(0, 1 | 4, [u8(4, 4), f64(5)], text('a*'), 'a*'),
+        filter(1, 16 | 32 | 64 | (15 << 7), [u8(4, 6), f64(9)]),
+        newFilter(2, {
+          values: [cat(u8(6, 2), u32(0), u8(3, 0, 0, 0), X.characters('two')), cat(u8(12, 2), Buffer.alloc(8))],
+          dates: [cat(u16(2020, 5), u32(17), u16(0, 0, 0, 0), u32(0, 1))],
+        }),
+        newFilter(3, {moment: 25}),
+        newFilter(4, {kind: 3, look: u32(8, 2)}),
+        newFilter(5, {kind: 1, look: color}),
+      ];
+      const {workbook, sheet} = await save(records, {after: filterName});
+      expect(sheet.autoFilter).to.equal('A1:F10');
+      expect(workbook.warnings).to.deep.equal([]);
+      const xml = sheet.model.preserved.elements.find(element => element.startsWith('<autoFilter'));
+      expect(xml.match(/<filterColumn .*?<\/filterColumn>/g)).to.deep.equal([
+        '<filterColumn colId="0"><customFilters><customFilter operator="greaterThan" val="5"/><customFilter val="a*"/></customFilters></filterColumn>',
+        '<filterColumn colId="1"><top10 percent="1" val="15" filterVal="9"/></filterColumn>',
+        '<filterColumn colId="2"><filters blank="1"><filter val="two"/><dateGroupItem year="2020" month="5" dateTimeGrouping="month"/></filters></filterColumn>',
+        '<filterColumn colId="3"><dynamicFilter type="Q2"/></filterColumn>',
+        '<filterColumn colId="4"><iconFilter iconSet="4Arrows" iconId="2"/></filterColumn>',
+        '<filterColumn colId="5"><colorFilter dxfId="0"/></filterColumn>',
+      ]);
+      expect(workbook.model.preserved.styles.dxfs).to.have.length(1);
+      expect(workbook.model.preserved.styles.dxfs[0].xml).to.match(/^<dxf><fill>.*<\/dxf>$/);
+    });
+
+    it('scenarios, breaks of columns, passwords, and what Excel 2002 and later protect or ignore', async () => {
+      const feature = (kind, size, ...data) =>
+        record(0x868, u16(0x868, 0), Buffer.alloc(8), u16(kind), u8(0), u32(0), u16(1), u32(size), u16(0), u16(1, 3, 0, 1), ...data);
+      const records = [
+        record(0x12, u16(1)),
+        record(0x13, u16(0xabcd)),
+        record(0x1a, u16(1, 3, 0, 255)),
+        record(0xae, u16(1, 0, 0, 0)),
+        record(0xaf, u16(1), u8(1, 0, 4, 2, 3), X.characters('Best'), X.text16('Ana'), X.text16('ok'), u16(1, 2), X.text16('7.5'), u16(0)),
+        feature(2, 0, u32(0, 0x1234), X.text16('Mine')),
+        feature(3, 4, u32(4)),
+        feature(4, 0),
+        record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
+      ];
+      const start = [X.font('Arial'), X.xf(), record(0x12, u16(1)), record(0x13, u16(0xbeef)), record(0x5b, u16(1, 0), X.text16('Eva'))];
+      const {workbook, sheet} = await save(records, {globals: start});
+      expect(sheet.model.preserved.elements).to.deep.equal([
+        '<protectedRanges><protectedRange password="1234" sqref="A2:B4" name="Mine"/></protectedRanges>',
+        '<scenarios current="0" show="0"><scenario name="Best" locked="1" count="1" user="Ana" comment="ok"><inputCells r="C2" val="7.5"/></scenario></scenarios>',
+        '<colBreaks count="1" manualBreakCount="1"><brk id="3" max="1048575" man="1"/></colBreaks>',
+        '<cellWatches><cellWatch r="C5"/></cellWatches>',
+        '<ignoredErrors><ignoredError sqref="A2:B4" numberStoredAsText="1"/></ignoredErrors>',
+      ]);
+      expect(sheet.sheetProtection).to.include({sheet: true, password: 'ABCD'});
+      expect(workbook.model.preserved.elements).to.deep.equal([
+        '<fileSharing readOnlyRecommended="1" userName="Eva"/>',
+        '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>',
+      ]);
+      expect(warningsOf(workbook)).to.deep.equal([['smartTags', 1]]);
+    });
+
+    it('how a range is sorted, and how a workbook calculates', async () => {
+      const big = (...range) => u32(...range);
+      const condition = (flags, list, ...range) =>
+        record(0x87f, u16(0x87f, 0), Buffer.alloc(8), u16(flags), big(...range), u32(0, 0, list.length), list ? X.characters(list) : Buffer.alloc(0));
+      const records = [
+        record(0x0d, u16(0)),
+        record(0x0c, u16(50)),
+        record(0x0f, u16(0)),
+        record(0x11, u16(1)),
+        record(0x10, f64(0.5)),
+        record(0x895, u16(0x895, 0), Buffer.alloc(8), u16(2), big(1, 9, 0, 3), u32(2, 0)),
+        condition(1, '', 1, 9, 1, 1),
+        condition(0, 'low,high', 1, 9, 2, 2),
+      ];
+      const {workbook, sheet} = await save(records, {globals: [X.font('Arial'), X.xf(), record(0x0e, u16(0))]});
+      expect(sheet.model.preserved.elements).to.deep.equal([
+        '<sortState caseSensitive="1" ref="A2:D10"><sortCondition descending="1" ref="B2:B10"/><sortCondition ref="C2:C10" customList="low,high"/></sortState>',
+      ]);
+      expect(workbook.model.preserved.elements).to.deep.equal([
+        '<calcPr calcMode="manual" refMode="R1C1" iterate="1" iterateCount="50" iterateDelta="0.5" fullPrecision="0"/>',
+      ]);
+    });
+
+    it('the headers of the first page and of the even ones, and the view of the pages', async () => {
+      const {sheet, xml} = await save([
+        record(0x14, X.text16('&Lodd')),
+        record(0x89c, u16(0x89c, 0), Buffer.alloc(24), u16(3 | 4 | 8, 4, 0, 5, 4), X.text16('even'), X.text16('first'), X.text16('foot')),
+        record(0x88b, u16(0x88b, 0), Buffer.alloc(8), u16(80, 1)),
+        record(0x23e, u16(0x6b6, 0, 0, 0x40, 0, 0, 0, 0, 0)),
+      ]);
+      expect(sheet.headerFooter).to.include({differentFirst: true, differentOddEven: true, oddHeader: '&Lodd'});
+      expect(sheet.headerFooter).to.include({evenHeader: 'even', firstHeader: 'first', firstFooter: 'foot'});
+      expect(find(xml, 'headerFooter')).to.include('<evenHeader>even</evenHeader>').and.to.include('<firstFooter>foot</firstFooter>');
+      expect(sheet.views[0]).to.include({style: 'pageLayout', showRuler: false, zoomScale: 80});
+      expect(xml).to.include('view="pageLayout"');
+    });
+
+    it('a view of one user is a warning, and changes nothing', async () => {
+      const {workbook, sheet} = await save([
+        record(0x26, f64(0.5)),
+        record(0x1aa, Buffer.alloc(48)),
+        record(0x26, f64(3)),
+        record(0x1ab, u16(1)),
+      ]);
+      expect(sheet.pageSetup.margins.left).to.equal(0.5);
+      expect(warningsOf(workbook)).to.deep.equal([['customViews', 1]]);
+    });
+
+    it('the text that comes up over a link', async () => {
+      const link = cat(u16(0, 0, 0, 0), Buffer.alloc(16), u32(2, 8, 4), Buffer.from('A1\0\0', 'utf16le'));
+      const tip = record(0x800, u16(0x800, 0, 0, 0, 0), Buffer.from('Go there\0', 'utf16le'));
+      const {sheet, xml} = await save([X.label(0, 0, 'here'), record(0x1b8, link), tip]);
+      expect(sheet.getCell('A1').value).to.include({text: 'here', tooltip: 'Go there'});
+      expect(xml).to.include('tooltip="Go there"');
+    });
+
+    describe('the exact colors of Excel 2007', () => {
+      const color = (what, kind, value, tint = 0) => cat(u16(what, 20, kind, tint), u32(value), Buffer.alloc(8));
+      const extension = (...props) => record(0x87d, u16(0x87d, 0), Buffer.alloc(8), u16(0, 0, 0, props.length), ...props);
+      const formats = [X.xf({lines: [0, 0, 0]})];
+      const sum = value => record(0x87c, u16(0x87c, 0), Buffer.alloc(8), u16(0, 1), u32(value));
+      // MS-OSHARED 2.4.3
+      const crc = bytes =>
+        bytes.reduce((all, byte) => {
+          let value = ((all >>> 24) ^ byte) << 24;
+          for (let i = 0; i < 8; i++) value = value < 0 ? (value << 1) ^ 0xaf : value << 1;
+          return ((all << 8) ^ (value & 0xffff)) >>> 0;
+        }, 0);
+      const good = sum(crc([...formats[0].subarray(4)]));
+      const stops = [[1, 0x0000ff], [2, 0xff0000]].map(([, value], i) => cat(u16(2), u32(value), f64(i), f64(0)));
+      const gradient = cat(u16(6, 4 + 48 + 44), u32(0), f64(90), f64(0), f64(0), f64(0), f64(0), u32(2), ...stops);
+
+      it('are there: a color of the theme, a gradient and a deep indent', async () => {
+        const props = [color(13, 3, 4, 16384), gradient, cat(u16(15, 6, 20)), cat(u16(14, 6, 2))];
+        const {sheet} = await save([X.number(0, 0, 1)], {globals: [X.font('Arial'), ...formats, good, extension(...props)]});
+        const {font, fill, alignment} = sheet.getCell('A1');
+        expect(sheet.workbook.defaultFont).to.deep.equal(font);
+        expect(font).to.deep.include({name: 'Arial', scheme: 'minor', color: {theme: 4, tint: 0.500015}});
+        expect(fill).to.deep.equal({
+          type: 'gradient',
+          gradient: 'angle',
+          degree: 90,
+          stops: [{position: 0, color: {argb: 'FFFF0000'}}, {position: 1, color: {argb: 'FF0000FF'}}],
+        });
+        expect(alignment.indent).to.equal(20);
+      });
+
+      it('do not count if an old Excel changed the formats after that', async () => {
+        const start = [X.font('Arial'), ...formats, sum(1), extension(color(13, 3, 4))];
+        const {sheet} = await save([X.number(0, 0, 1)], {globals: start});
+        expect(sheet.getCell('A1').font.color).to.equal(undefined);
+      });
+
+      it('the theme comes with them', async () => {
+        const zip = new JSZip();
+        zip.file('theme/theme/theme1.xml', '<a:theme name="Mine"><a:clrScheme name="x"></a:clrScheme></a:theme>');
+        const bytes = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+        const theme = data => [record(0x896, u16(0x896, 0), Buffer.alloc(8), u32(0), data)];
+        const one = await save([X.number(0, 0, 1)], {after: theme(bytes)});
+        expect(one.workbook.warnings).to.deep.equal([]);
+        expect(one.parts['xl/theme/theme1.xml']).to.include('name="Mine"');
+        const two = await save([X.number(0, 0, 1)], {after: theme(bytes.subarray(0, 60))});
+        expect(warningsOf(two.workbook)).to.deep.equal([['theme', 1]]);
+        expect(two.parts['xl/theme/theme1.xml']).to.include('<a:theme');
+      });
+    });
+
+    // a rule of Excel 2007
+    const group = (id, ...range) => record(0x879, u16(0x879, 1, ...range), u16(1, 1 | (id << 1)), u16(...range), u16(1, ...range));
+    const cf12 = ({kind, operator = 0, formulas = [], look = Buffer.alloc(0), flags = 0, priority, template, parameters = [], values = []}) => {
+      const [one = Buffer.alloc(0), two = Buffer.alloc(0)] = formulas;
+      const start = cat(u16(0x87a, 0), Buffer.alloc(8), u8(kind, operator), u16(one.length, two.length));
+      const more = cat(u16(0), u8(flags), u16(priority, template), u8(16), Buffer.concat([u16(...parameters), Buffer.alloc(16)], 16));
+      return record(0x87a, start, u32(look.length), look.length ? look : u16(0), one, two, more, ...values);
+    };
+    const rgb = value => cat(u32(2, value), f64(0));
+    const limit = (kind, value) => (value === undefined ? cat(u8(kind), u16(0)) : cat(u8(kind), u16(0), f64(value)));
+
+    it('scales, bars, icons and the highest of Excel 2007', async () => {
+      const {workbook, sheet, parts} = await save([
+        group(1, 0, 9, 0, 0),
+        cf12({
+          kind: 3,
+          priority: 4,
+          template: 2,
+          values: [u16(0), u8(0, 2, 2, 1), limit(2), f64(0), limit(5, 50), f64(1), f64(0), rgb(0x0000ff), f64(1), rgb(0x00ff00)],
+        }),
+        group(2, 0, 9, 1, 1),
+        cf12({kind: 5, priority: 1, template: 5, look: Buffer.alloc(6), values: [u16(4), u8(0, 3), u16(10)], parameters: [3, 10]}),
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
+      const rules = sheet.conditionalFormattings;
+      expect(rules.map(({ref}) => ref)).to.deep.equal(['B1:B10', 'A1:A10']);
+      expect(rules[0].rules[0]).to.include({type: 'top10', rank: 10, percent: true, bottom: false});
+      expect(plain(rules[1].rules[0])).to.deep.include({type: 'colorScale', color: [{argb: 'FFFF0000'}, {argb: 'FF00FF00'}]});
+      expect(parts['xl/worksheets/sheet1.xml']).to.include('<cfvo type="percentile" val="50"/>');
+    });
+  });
+
+  describe('hostile files', () => {
+    const failure = async (bytes, megabytes) => {
+      const before = process.env.OXCEL_MAX_UNPACKED_MB;
+      try {
+        process.env.OXCEL_MAX_UNPACKED_MB = megabytes;
+        await load(bytes);
+      } catch (error) {
+        return error.message;
+      } finally {
+        if (before === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
+        else process.env.OXCEL_MAX_UNPACKED_MB = before;
+      }
+      return 'no error';
+    };
+
+    it('a small picture that is huge when unpacked', async () => {
+      const packed = zlib.deflateSync(Buffer.alloc(60 << 20));
+      // a record has at most 8224 bytes, and the next one goes on
+      const [start, ...rest] = [0, 1, 2, 3, 4, 5, 6, 7].map(i => packed.subarray(i * 8000, i < 7 ? i * 8000 + 8000 : undefined));
+      const head = cat(Buffer.alloc(16), u32(60 << 20, 0, 0, 90, 90, 9000, 9000, packed.length), u8(0, 254));
+      const all = X.pictures([{kind: 0xf01a, instance: 0x3d4, data: cat(head, packed)}]).subarray(4);
+      const first = all.subarray(0, all.length - packed.length + start.length);
+      const globals = [X.font('Arial'), X.xf(), record(0xeb, first), ...rest.map(piece => record(0x3c, piece))];
+      expect(await failure(X.file([X.number(0, 0, 1)], {globals}), 40)).to.match(/^The file needs \d+ MB more when unpacked, and the limit is 40 MB/);
+      expect(await failure(X.file([X.number(0, 0, 1)], {globals}), 400)).to.equal('no error');
+    });
+
+    it('groups in groups in groups', async () => {
+      let group = X.art(0xf004, 0, 15, X.art(0xf00a, 1, 2, u32(1025, 0xa00)));
+      for (let i = 0; i < 900; i++) group = X.art(0xf003, 0, 15, group);
+      const {workbook} = await save([record(0xec, X.art(0xf002, 0, 15, group))]);
+      expect(workbook.worksheets).to.have.length(1);
+    });
+
+    it('rules for very many ranges take little time', async () => {
+      const ranges = Array.from({length: 1000}, (_, i) => u16(i, i, 0, 0));
+      const group = i => record(0x1b0, u16(1, i << 1, 0, 999, 0, 0), u16(1000), ...ranges);
+      const tokens = cat(u8(0x4c), u16(0, 0xc000));
+      const rule = record(0x1b1, u8(2, 0), u16(tokens.length, 0), u32(0), u16(0), tokens);
+      const start = Date.now();
+      const message = await failure(X.file(Array.from({length: 800}, (_, i) => cat(group(i), rule))), 100);
+      expect(message).to.match(/the limit is 100 MB|no error/);
+      expect(Date.now() - start).to.be.below(8000);
+    });
+  });
+
+  describe('filters and the page of LibreOffice', () => {
+    let files;
+    before(async () => {
+      files = await roundTrip('page');
+    });
+
+    it('there is nothing to warn about', () => {
+      expect(files.workbook.warnings).to.deep.equal([]);
+    });
+
+    it('breaks, titles, headers and the area to print', () => {
+      const look = workbook => {
+        const {headerFooter, pageSetup} = workbook.getWorksheet('Print');
+        const {margins, printArea, printTitlesRow, printTitlesColumn, orientation, paperSize, fitToHeight} = pageSetup;
+        const {horizontalCentered, showRowColHeaders} = pageSetup;
+        return {
+          header: headerFooter.oddHeader,
+          margins,
+          setup: {printArea, printTitlesRow, printTitlesColumn, orientation, paperSize, fitToHeight},
+          options: {horizontalCentered, showRowColHeaders},
+        };
+      };
+      const expected = look(files.original);
+      expect(expected.setup.printTitlesColumn).to.equal('A:B');
+      expect(look(files.workbook)).to.deep.equal(expected);
+      expect(look(files.saved)).to.deep.equal(expected);
+      const breaksOf = parts => find(parts['xl/worksheets/sheet3.xml'], 'rowBreaks').match(/<brk id="\d+"/g);
+      expect(breaksOf(files.originalParts)).to.have.length(2);
+      expect(breaksOf(files.parts)).to.deep.equal(breaksOf(files.originalParts));
+    });
+
+    it('title, author and the properties of the user', () => {
+      ['title', 'subject', 'creator', 'keywords', 'description'].forEach(name => {
+        expect(files.workbook[name]).to.equal(files.original[name]);
+        expect(files.saved[name]).to.equal(files.original[name]);
+      });
+    });
+  });
+});
