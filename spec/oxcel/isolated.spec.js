@@ -211,6 +211,12 @@ describe('Reading in another process', () => {
         {sheets: []},
         {sheets: [0]},
         {format: 'csv', csv: {map: value => value}},
+        {format: 'csv', csv: 'a'},
+        {csv: {encoding: 'latin1'}},
+        {format: 'csv', csv: {parserOptions: {delimeter: ';'}}},
+        {format: 'csv', csv: {parserOptions: {delimiter: ';;'}}},
+        {format: 'csv', csv: {parserOptions: {encoding: 'latin-9'}}},
+        {format: 'csv', csv: {parserOptions: {headers: names => names}}},
       ];
       for (const options of wrong) expect((await errorOf(bytes, options)).name).to.equal('TypeError');
       expect((await errorOf(5)).name).to.equal('TypeError');
@@ -282,7 +288,8 @@ describe('Reading in another process', () => {
         } catch (error) {
           continue;
         }
-        expect((await listSheets(file)).sheets, path.basename(file)).to.deep.equal(seen);
+        const {sheets} = await listSheets(file);
+        expect(sheets.filter(({type}) => type === 'worksheet'), path.basename(file)).to.deep.equal(seen);
       }
     }).timeout(90000);
 
@@ -300,7 +307,79 @@ describe('Reading in another process', () => {
       expect(await hasMacros(path.join(DATA, 'macros.xls'))).to.equal(true);
       expect(await hasMacros(path.join(DATA, 'page.xls'))).to.equal(false);
       // a sheet with macros of Excel 4.0
-      expect(await listed(old(1))).to.deep.equal(['a visible,c veryHidden', true]);
+      expect(await listed(old(1))).to.deep.equal(['a visible,b hidden,c veryHidden', true]);
+    });
+
+    describe('that have no rows', () => {
+      const typesOf = async file => (await listSheets(file)).sheets.map(({name, type}) => `${name} ${type}`).join();
+      const withCharts = () => {
+        const workbook = new ExcelJS.Workbook();
+        const chart = {type: 'line', data: 'a!A1:B3'};
+        workbook.addWorksheet('a').addRows([['n', 'v'], ['x', 1], ['y', 2]]);
+        workbook.addChartsheet('first chart', chart);
+        workbook.addChartsheet('second chart', chart);
+        workbook.addWorksheet('b').addRow(['in b']);
+        workbook.addChartsheet('last chart', chart);
+        return workbook;
+      };
+      const isRefused = async (file, name, kind) => {
+        const {sheets} = await listSheets(file);
+        const place = sheets.findIndex(sheet => sheet.name === name) + 1;
+        for (const item of [name, place]) {
+          const error = await errorOf(file, {sheets: [item]});
+          expect(error.code).to.equal('OXCEL_NO_SHEET');
+          expect(error.message).to.include(`"${name}" is ${kind}`).and.include("type is 'worksheet'");
+        }
+      };
+
+      it('are in the list, in the place that Excel shows', async () => {
+        const file = Buffer.from(await withCharts().xlsx.writeBuffer());
+        const wanted = 'a worksheet,first chart chartsheet,second chart chartsheet,b worksheet,last chart chartsheet';
+        expect(await typesOf(file)).to.equal(wanted);
+        const {sheets} = await listSheets(file, {maxSheets: 2});
+        expect(new Set(sheets.map(({id}) => id)).size).to.equal(5);
+        expect((await all(file, {sheets: [4]})).sheets).to.deep.equal({b: {1: [, 'in b']}});
+        await isRefused(file, 'second chart', 'a chart sheet');
+      });
+
+      it('do not stop a read of all the sheets', async () => {
+        const file = Buffer.from(await withCharts().xlsx.writeBuffer());
+        for (const options of [{}, {maxSheets: 2}]) expect(Object.keys((await all(file, options)).sheets)).to.deep.equal(['a', 'b']);
+        expect(await codeOf(file, {maxSheets: 1})).to.equal('OXCEL_LIMIT');
+      });
+
+      it('are in the list whatever the names of their parts', async () => {
+        const JSZip = require('jszip');
+        const zip = await JSZip.loadAsync(await withCharts().xlsx.writeBuffer());
+        const move = async (from, to) => {
+          zip.file(to, await zip.file(from).async('nodebuffer'));
+          zip.remove(from);
+        };
+        await move('xl/chartsheets/sheet2.xml', 'xl/other/Panel.xml');
+        await move('xl/chartsheets/_rels/sheet2.xml.rels', 'xl/other/_rels/Panel.xml.rels');
+        for (const [name, from, to] of [
+          ['[Content_Types].xml', '/xl/chartsheets/sheet2.xml', '/xl/other/Panel.xml'],
+          ['xl/_rels/workbook.xml.rels', 'chartsheets/sheet2.xml', 'other/Panel.xml'],
+        ]) {
+          const text = await zip.file(name).async('string');
+          expect(text).to.include(from);
+          zip.file(name, text.replace(from, to));
+        }
+        expect(await typesOf(await zip.generateAsync({type: 'nodebuffer'}))).to.include('second chart chartsheet,b worksheet');
+      });
+
+      it('are in the list of an .xls too', async function() {
+        if (!isRust) this.skip();
+        const [macro, chart] = [old(1), old(2)];
+        expect(await typesOf(macro)).to.equal('a worksheet,b macrosheet,c worksheet');
+        expect(await typesOf(chart)).to.equal('a worksheet,b chartsheet,c worksheet');
+        await isRefused(macro, 'b', 'a sheet of Excel 4.0 macros');
+        await isRefused(chart, 'b', 'a chart sheet');
+        for (const file of [macro, chart]) {
+          expect((await all(file, {sheets: [3]})).sheets).to.deep.equal({c: {1: [, 'in c']}});
+          expect(Object.keys((await all(file)).sheets)).to.deep.equal(['a', 'c']);
+        }
+      });
     });
 
     it('may be only some, by their name or place, and nobody reads the others', async () => {
@@ -352,7 +431,7 @@ describe('Reading in another process', () => {
       expect(await code(await three(), {maxRows: 2})).to.equal('TypeError');
       const start = Date.now();
       process.env.OXCEL_CHILD = CHILD;
-      expect(await code(Buffer.from('do:list[[2,"[1,\\"a\\",\\"visible\\"]"],[3,"[0,1,[1]]"]]'), {timeoutMs: 5000})).to.equal('OXCEL_CRASHED');
+      expect(await code(Buffer.from('do:list[[2,"[1,\\"a\\",\\"visible\\",\\"worksheet\\"]"],[3,"[0,1,[1]]"]]'), {timeoutMs: 5000})).to.equal('OXCEL_CRASHED');
       expect(await code(Buffer.from('do:list[[5,"null"]]'), {timeoutMs: 5000})).to.equal('OXCEL_CRASHED');
       expect(Date.now() - start).to.be.below(5000);
     });
@@ -449,6 +528,135 @@ describe('Reading in another process', () => {
         const same = Object.entries(rows).map(([number, values]) => [number, [0, 1, 2, 3].map(i => (values[i] === undefined ? null : values[i]))]);
         expect(Object.fromEntries(same)).to.deep.equal(wanted);
       }
+    });
+  });
+
+  describe('a CSV', () => {
+    const read = async (source, csv, others) => {
+      const rows = [];
+      let same;
+      for await (const block of readRows(source, {format: 'csv', csv, ...others})) {
+        block.rows.forEach(({number, values}) => rows.push([number, ...values.slice(1)]));
+        if (same) expect([block.csv, block.warnings]).to.deep.equal(same);
+        same = [block.csv, block.warnings];
+      }
+      return {rows, csv: same[0], warnings: same[1]};
+    };
+    const parser = parserOptions => ({parserOptions});
+    const swapped = text => Buffer.from(text, 'utf16le').swap16();
+    const inFile = bytes => {
+      const file = path.join(folder(), 'a.csv');
+      fs.writeFileSync(file, bytes);
+      return file;
+    };
+
+    it('says its encoding with its first bytes', async () => {
+      const text = '\ufeffação,1\n😀,2\n';
+      const files = [['utf8', Buffer.from(text)], ['utf16le', Buffer.from(text, 'utf16le')], ['utf16be', swapped(text)]];
+      for (const [encoding, bytes] of files) {
+        for (const source of [bytes, inFile(bytes)]) {
+          // they are right also if the caller thinks that it is another one
+          for (const own of [undefined, parser({encoding: 'latin1'})]) {
+            const wanted = {rows: [[1, 'ação', 1], [2, '😀', 2]], csv: {delimiter: ',', encoding}, warnings: []};
+            expect(await read(source, own)).to.deep.equal(wanted);
+          }
+        }
+      }
+    });
+
+    it('has a warning if it is not in UTF-8, and is right with its encoding', async () => {
+      const text = 'ação;“1” €';
+      const bytes = Buffer.from([0x61, 0xe7, 0xe3, 0x6f, 0x3b, 0x93, 0x31, 0x94, 0x20, 0x80]);
+      const {warnings: [{feature, count, message}], rows} = await read(bytes);
+      expect([feature, count, rows.length]).to.deep.equal(['encoding', 1, 1]);
+      expect(message).to.include("csv: {parserOptions: {encoding: 'windows-1252'}}");
+      const right = await read(bytes, parser({encoding: 'Windows-1252'}));
+      expect([right.rows, right.warnings]).to.deep.equal([[[1, ...text.split(';')]], []]);
+      expect((await read(bytes, parser({encoding: 'latin1'}))).rows[0][1]).to.equal('ação');
+
+      for (const [encoding, wide] of [['utf16le', Buffer.from('é,1\n', 'utf16le')], ['utf16be', swapped('é,1\n')]]) {
+        expect((await read(wide)).warnings[0].message).to.include("encoding: 'utf16le'");
+        expect(await read(wide, parser({encoding}))).to.deep.equal({rows: [[1, 'é', 1]], csv: {delimiter: ',', encoding}, warnings: []});
+      }
+    });
+
+    it('may have a letter in two pieces', async () => {
+      const PIECE = 256 * 1024;
+      for (const [encoding, letter] of [['utf8', '😀'], ['utf16le', '😀'], ['utf16be', '😀']]) {
+        const toBytes = text => (encoding === 'utf16be' ? swapped(text) : Buffer.from(text, encoding));
+        const size = toBytes('x').length;
+        for (let left = 1; left < 5; left++) {
+          const start = 'x'.repeat(Math.ceil((PIECE - left) / size) - 2);
+          const text = `${start},1\n`.replace(/,1\n$/, `${letter}${letter},1\n`);
+          const bytes = toBytes(text);
+          for (const source of [bytes, inFile(bytes)]) {
+            const {rows, warnings} = await read(source, parser({encoding}));
+            expect([rows[0][1] === `${start}${letter}${letter}`, rows[0][2], warnings.length]).to.deep.equal([true, 1, 0]);
+          }
+        }
+      }
+      // a letter that is cut where a piece ends, and one that is cut at the end of the file
+      const wrong = Buffer.concat([Buffer.alloc(PIECE - 1, 'x'), Buffer.from([0xe7, 0x61])]);
+      expect((await read(wrong)).warnings.length).to.equal(1);
+      expect((await read(Buffer.from([0x61, 0xc3]))).warnings.length).to.equal(1);
+    });
+
+    it('has the delimiter of its first line', async () => {
+      const files = {
+        'a,b;c\n1,2\n': ',',
+        'a;b\n1,5;2\n': ';',
+        'a\tb\n1;2\t3\n': '\t',
+        'a;b;c\td\n': ';',
+        '"a,b";c\n1;2\n': ';',
+        '"a ""x"",\nb";c\n': ';',
+        '5" pipe, long;c\n': ',',
+        '\r\n\r\na;b\r\n': ';',
+        'a\n1;2\n': ',',
+        a: ',',
+        '': ',',
+      };
+      for (const [text, delimiter] of Object.entries(files)) {
+        const {csv} = text ? await read(Buffer.from(text)) : {csv: {delimiter}};
+        expect([text, csv.delimiter]).to.deep.equal([text, delimiter]);
+      }
+      expect((await read(Buffer.from('nome;total\nAna;10\n'))).rows).to.deep.equal([[1, 'nome', 'total'], [2, 'Ana', 10]]);
+      const some = parser({skipLines: 1, comment: '#', quote: "'"});
+      expect((await read(Buffer.from("#a,b\nx,y\n'a,b';c\n"), some)).rows).to.deep.equal([[1, 'a,b', 'c']]);
+      // who says it is right
+      const own = await read(Buffer.from('a;b\n'), parser({delimiter: ','}));
+      expect([own.rows, own.csv.delimiter]).to.deep.equal([[[1, 'a;b']], ',']);
+    });
+
+    it('may say its delimiter in a line for Excel, that is no row', async () => {
+      for (const text of ['sep=;\r\na,b;c\r\n', '"sep=;"\na,b;c\n', '\ufeffSEP=;\na,b;c\n']) {
+        for (const bytes of [Buffer.from(text), Buffer.from(`\ufeff${text.replace('\ufeff', '')}`, 'utf16le')]) {
+          const {rows, csv} = await read(bytes);
+          expect([rows, csv.delimiter]).to.deep.equal([[[1, 'a,b', 'c']], ';']);
+        }
+      }
+      const bytes = Buffer.from('sep=|\na|b\n1|2\n');
+      expect((await read(bytes)).rows).to.deep.equal([[1, 'a', 'b'], [2, 1, 2]]);
+      expect((await read(bytes, parser({delimiter: '|'}))).rows.length).to.equal(2);
+      expect((await read(bytes, parser({headers: true}))).rows.length).to.equal(2);
+      // this caller knows the line
+      for (const own of [{skipLines: 1}, {skipRows: 1}]) expect((await read(bytes, parser(own))).rows.length).to.equal(2);
+    });
+
+    it('takes all the options of fast-csv', async () => {
+      // it is not in the exports of fast-csv
+      const {parserOptions: known} = require('fast-csv').parse();
+      const {PARSER_OPTIONS} = verquire('isolated/csv');
+      const made = ['escapedDelimiter', 'escapeChar', 'supportsComments', 'NEXT_TOKEN_REGEXP', 'limitRows'];
+      expect(PARSER_OPTIONS.slice().sort()).to.deep.equal(Object.keys(known).filter(name => !made.includes(name)).sort());
+      expect((await read(Buffer.from('a,b\n'), parser({objectMode: false}))).rows).to.deep.equal([[1, 'a', 'b']]);
+      const error = await errorOf(Buffer.from('a'), {format: 'csv', csv: {delimiter: ';'}});
+      expect(error.message).to.equal('csv has no option delimiter. It is one of csv.parserOptions');
+    });
+
+    it('is the same as before for workbook.csv', async () => {
+      const {Readable} = require('stream');
+      const sheet = await new ExcelJS.Workbook().csv.read(Readable.from([Buffer.from('sep=;\na;b\n')]));
+      expect([sheet.getCell('A1').value, sheet.getCell('A2').value]).to.deep.equal(['sep=;', 'a;b']);
     });
   });
 
@@ -736,7 +944,7 @@ describe('Reading in another process', () => {
 
     describe('for a process that a file has taken over', () => {
       const [SHEET_FRAME, ROWS, ERROR, END] = [2, 3, 4, 5];
-      const one = [SHEET_FRAME, '[1,"one","visible"]'];
+      const one = [SHEET_FRAME, '[1,"one","visible","worksheet"]'];
       const row = cells => [ROWS, `[0,1,${JSON.stringify(cells)}]`];
       const send = (frames, options) => act(`send${JSON.stringify(frames)}`, {timeoutMs: 20000, ...options});
 
@@ -757,8 +965,10 @@ describe('Reading in another process', () => {
         'rows without a sheet': [row([1])],
         'an end that has something': [one, [END, '{}']],
         'a sheet that is no list': [[SHEET_FRAME, '{"name":"one"}']],
-        'a sheet without a name': [[SHEET_FRAME, '[1,5,"visible"]']],
-        'a sheet with more': [[SHEET_FRAME, '[1,"one","visible",1]']],
+        'a sheet without a name': [[SHEET_FRAME, '[1,5,"visible","worksheet"]']],
+        'a sheet with more': [[SHEET_FRAME, '[1,"one","visible","worksheet",1]']],
+        'a sheet of a type that has no rows': [[SHEET_FRAME, '[1,"one","visible","chartsheet"]']],
+        'the delimiter of a file that is no CSV': [[7, '[";","utf8"]'], one],
         'an error without a text': [[ERROR, '{"message":{}}']],
         'an error that is null': [[ERROR, 'null']],
         'rows that are no list': [one, [ROWS, '{"length":3}']],
@@ -794,7 +1004,7 @@ describe('Reading in another process', () => {
       });
 
       it('that sends more than the limits', async () => {
-        const two = [one, row([1, 2]), [SHEET_FRAME, '[2,"two","visible"]'], row([1, 2])];
+        const two = [one, row([1, 2]), [SHEET_FRAME, '[2,"two","visible","worksheet"]'], row([1, 2])];
         for (const limit of [{maxSheets: 1}, {maxCells: 3}, {maxCols: 0.5}, {maxResultMB: 0.00005}]) {
           expect(await send(two, limit), JSON.stringify(limit)).to.equal('OXCEL_CRASHED');
         }

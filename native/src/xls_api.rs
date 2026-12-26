@@ -118,6 +118,7 @@ pub struct XlsSheetName {
     pub index: u32,
     pub name: String,
     pub state: u32,
+    pub kind: u32,
 }
 
 #[napi(object)]
@@ -135,6 +136,7 @@ pub fn xls_sheets(input: &[u8], limits: ReadLimits) -> Result<XlsSheets> {
         index: sheet.index,
         name: sheet.name,
         state: sheet.state.into(),
+        kind: sheet.kind.into(),
     });
     Ok(XlsSheets {
         sheets: sheets.collect(),

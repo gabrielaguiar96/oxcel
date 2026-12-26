@@ -2772,7 +2772,9 @@ try {
 }
 ```
 
-`await listSheets(filename)` gives `{sheets: [{id, name, state}], hasMacros}` without reading the cells, and `readRows(filename, {sheets: ['Data', 2]})` reads only some of them, by name or by place.
+`await listSheets(filename)` gives `{sheets: [{id, name, state, type}], hasMacros}` without reading the cells, and `readRows(filename, {sheets: ['Data', 2]})` reads only some of them, by name or by place. A chart sheet has the type `chartsheet` and no rows.
+
+For a CSV, `readRows` finds a delimiter that is a semicolon or a tab, and the encoding of a file that starts with a mark for it. Each block says which ones: `csv: {delimiter, encoding}`.
 
 Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
 
