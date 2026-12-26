@@ -1,4 +1,4 @@
-declare interface Buffer extends ArrayBuffer { }
+export declare interface Buffer extends ArrayBuffer { }
 
 /**
  * The content of a file: a Buffer of Node, a Uint8Array or an ArrayBuffer
@@ -10,6 +10,30 @@ export type BinaryData = Buffer | ArrayBuffer | Uint8Array;
 type NodeStream = import('stream').Stream;
 // @ts-ignore
 type NodeEventEmitter = import('events').EventEmitter;
+// @ts-ignore
+type NodeBuffer = globalThis.Buffer;
+
+// `import ExcelJS from 'exceljs'` works without `esModuleInterop` too
+import { all } from './lib/default-export';
+export default all;
+
+/**
+ * What `writeBuffer` gives: a Buffer of Node, which goes everywhere that a `Buffer` or a
+ * `Uint8Array` goes. It is also an `ArrayBuffer` for the compiler, because ExcelJS says that and
+ * there is code with `const data: ArrayBuffer = await workbook.xlsx.writeBuffer()`. It is none:
+ * `data.buffer` has one, which can be longer. Without the types of Node this is only `Buffer`
+ */
+export type WrittenBuffer = 0 extends 1 & NodeBuffer
+	? Buffer
+	: Buffer & Omit<NodeBuffer, keyof ArrayBuffer> & {
+		slice: ArrayBuffer['slice'] & NodeBuffer['slice'];
+		// each of the two has the name of its own class here
+		// @ts-ignore
+		readonly [Symbol.toStringTag]: any;
+		// old compilers leave it out of `Omit`
+		// @ts-ignore
+		[Symbol.iterator]: NodeBuffer[typeof Symbol.iterator];
+	};
 
 export declare enum RelationshipType {
 	None = 0,
@@ -1983,7 +2007,7 @@ export interface Xlsx {
 	/**
 	 * write to a buffer
 	 */
-	writeBuffer(options?: Partial<XlsxWriteOptions>): Promise<Buffer>;
+	writeBuffer(options?: Partial<XlsxWriteOptions>): Promise<WrittenBuffer>;
 
 	/**
 	 * write to a file
@@ -1998,8 +2022,8 @@ export interface Xlsx {
 
 // https://c2fo.github.io/fast-csv/docs/parsing/options
 
-type HeaderArray = (string | undefined | null)[];
-type HeaderTransformFunction = (headers: HeaderArray) => HeaderArray;
+export type HeaderArray = (string | undefined | null)[];
+export type HeaderTransformFunction = (headers: HeaderArray) => HeaderArray;
 export interface FastCsvParserOptionsArgs {
 	objectMode: boolean;
 	delimiter: string;
@@ -2020,19 +2044,19 @@ export interface FastCsvParserOptionsArgs {
 	skipRows: number;
 }
 
-interface QuoteColumnMap {
+export interface QuoteColumnMap {
 	[s: string]: boolean;
 }
-declare type QuoteColumns = boolean | boolean[] | QuoteColumnMap;
+export type QuoteColumns = boolean | boolean[] | QuoteColumnMap;
 
-interface RowMap {
+export interface RowMap {
 	[key: string]: any;
 }
-declare type RowHashArray = [string, any][];
-declare type RowArray = string[];
-declare type Rows = RowArray | RowMap | RowHashArray;
-declare type RowTransformCallback = (error?: Error | null, row?: Rows) => void;
-interface RowTransformFunction {
+export type RowHashArray = [string, any][];
+export type RowArray = string[];
+export type Rows = RowArray | RowMap | RowHashArray;
+export type RowTransformCallback = (error?: Error | null, row?: Rows) => void;
+export interface RowTransformFunction {
 	(row: Rows, callback: RowTransformCallback): void;
 	(row: Rows): Rows;
 }
@@ -2183,7 +2207,7 @@ export interface Csv {
 	/**
 	 * write to a buffer
 	 */
-	writeBuffer(options?: Partial<CsvWriteOptions>): Promise<Buffer>;
+	writeBuffer(options?: Partial<CsvWriteOptions>): Promise<WrittenBuffer>;
 
 	/**
 	 * write to a file
@@ -2654,30 +2678,6 @@ export namespace stream {
 			zip: Partial<ArchiverZipOptions>;
 		}
 
-		class WorkbookWriter extends Workbook {
-			constructor(options: Partial<WorkbookStreamWriterOptions>);
-			/**
-			 * Where the file goes: the `stream` of the options, that of `filename`, or one in memory
-			 */
-			readonly stream: NodeStream;
-			// commit all worksheets, then add suplimentary files
-			commit(): Promise<void>;
-			/**
-			 * Waits until the destination took enough of the rows that are in memory, or fails if the
-			 * destination did. To call when `commit()` of a row gives false
-			 */
-			waitForDrain(): Promise<void>;
-			addStyles(): Promise<void>;
-			addThemes(): Promise<void>;
-			addOfficeRels(): Promise<void>;
-			addContentTypes(): Promise<void>;
-			addApp(): Promise<void>;
-			addCore(): Promise<void>;
-			addSharedStrings(): Promise<void>;
-			addWorkbookRels(): Promise<void>;
-			addWorkbook(): Promise<void>;
-		}
-
 		/**
 		 * What a `Worksheet` has, and the sheet of a `WorkbookWriter` does not
 		 */
@@ -2780,8 +2780,8 @@ export namespace stream {
 			getTables: Worksheet['getTables'];
 		}
 
-
-		interface WorkbookStreamReaderOptions {
+		class WorkbookWriter extends Workbook {
+			constructor(options: Partial<WorkbookStreamWriterOptions>);
 			addWorksheet(name?: string, options?: Partial<AddWorksheetOptions>): WorksheetOfWriter;
 			getWorksheet(idOrName?: number | string): WorksheetOfWriter | undefined;
 			/** @deprecated A stream does not write it */
@@ -2818,6 +2818,30 @@ export namespace stream {
 			eachSheet(callback: (worksheet: Worksheet, id: number) => void): void;
 			/** @deprecated It does not exist in a stream */
 			clearThemes(): void;
+			/**
+			 * Where the file goes: the `stream` of the options, that of `filename`, or one in memory
+			 */
+			readonly stream: NodeStream;
+			// commit all worksheets, then add suplimentary files
+			commit(): Promise<void>;
+			/**
+			 * Waits until the destination took enough of the rows that are in memory, or fails if the
+			 * destination did. To call when `commit()` of a row gives false
+			 */
+			waitForDrain(): Promise<void>;
+			addStyles(): Promise<void>;
+			addThemes(): Promise<void>;
+			addOfficeRels(): Promise<void>;
+			addContentTypes(): Promise<void>;
+			addApp(): Promise<void>;
+			addCore(): Promise<void>;
+			addSharedStrings(): Promise<void>;
+			addWorkbookRels(): Promise<void>;
+			addWorkbook(): Promise<void>;
+		}
+
+
+		interface WorkbookStreamReaderOptions {
 			/**
 			 * @default 'emit'
 			 */

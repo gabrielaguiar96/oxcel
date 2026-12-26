@@ -43,7 +43,14 @@ export async function load(node: Buffer, bytes: Uint8Array, array: ArrayBuffer) 
   const own: ExcelBuffer = written;
   const plain: ArrayBuffer = written;
   const copy: Buffer = Buffer.from(written);
-  return [own, plain, copy, written.byteLength];
+
+  // it is a Buffer of Node
+  const view: Uint8Array = written;
+  const csv: Buffer = await workbook.csv.writeBuffer();
+  const all: Buffer = Buffer.concat([written, csv]);
+  fs.writeFileSync('b.xlsx', written);
+  const text: string = written.toString('base64') + written[0] + written.readUInt32LE(0);
+  return [own, plain, copy, written.byteLength, view, all, text];
 }
 
 export function images(node: Buffer, bytes: Uint8Array, array: ArrayBuffer) {
@@ -118,13 +125,6 @@ export async function streams() {
   const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx')});
   writer.stream.on('error', () => undefined);
   writer.addWorksheet('one').addRow([1]).commit();
-  await writer.commit();
-  await workbook.xlsx.write(fs.createWriteStream('b.xlsx'));
-  await workbook.xlsx.read(fs.createReadStream('b.xlsx'));
-  workbook.csv.createInputStream().on('done', () => undefined);
-
-  for await (const reader of new stream.xlsx.WorkbookReader('a.xlsx', {})) {
-    const name: string = reader.name;
   // with this type, what does not work in a stream is an error
   const sheet: stream.xlsx.WorksheetWriter = writer.addWorksheet('two');
   sheet.columns = [{key: 'a', width: 9}];
@@ -136,6 +136,13 @@ export async function streams() {
   // @ts-expect-error
   sheet.addTable({name: 'Table', ref: 'A1', columns: [], rows: []});
   sheet.commit();
+  await writer.commit();
+  await workbook.xlsx.write(fs.createWriteStream('b.xlsx'));
+  await workbook.xlsx.read(fs.createReadStream('b.xlsx'));
+  workbook.csv.createInputStream().on('done', () => undefined);
+
+  for await (const reader of new stream.xlsx.WorkbookReader('a.xlsx', {})) {
+    const name: string = reader.name;
     const column: Column = reader.getColumn(1);
     for await (const row of reader) {
       const typed: Row = row;

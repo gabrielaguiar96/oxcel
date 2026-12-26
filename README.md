@@ -362,7 +362,12 @@ All are environment variables, and all are optional.
 - The old password of a sheet (Excel 2010 and before) is kept until you call `protect` or `unprotect`. ExcelJS leaves the sheet locked without a password.
 - `true` and `false` in a file, as LibreOffice writes them, are read. ExcelJS knows only `1` and `0`, so such a sheet loses its protection, and dates since 1904 are four years off.
 - Page breaks, the lock of the structure of a workbook, and the hidden name of a filter (Excel needs it to sort) are still there after you read a file and write it.
-- `exceljs/index` is JavaScript with types, not TypeScript, and has no `default` in the types: use `import * as ExcelJS` or `esModuleInterop`. The types need no `@types/node`, and `row.dimensions` is `{min, max}` or `null` there, as it always was when the code runs.
+- `exceljs/index` is JavaScript with types, not TypeScript. `import ExcelJS from` works there and in the package itself, with and without `esModuleInterop`.
+- The types need no `@types/node`, and say more of what is there when the code runs:
+  - `writeBuffer` gives a `Buffer` of Node. It is still an `ArrayBuffer` for the compiler too, as in ExcelJS. Only `new DataView(data)`, which always failed, is an error now.
+  - `cell.col` and `cell.row` are numbers, and `string` in the types of ExcelJS. Here they are `any`, so old code and `cell.col + 1` both compile. `cell.fullAddress` has them as `number`.
+  - An editor strikes out what the sheet of a `WorkbookWriter` does not have, like `insertRow` or `addTable`. With the type `stream.xlsx.WorksheetWriter` it is an error.
+  - `row.dimensions` is `{min, max}` or `null`. In ExcelJS it is a `number`, which it never was.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).

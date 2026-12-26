@@ -2665,6 +2665,7 @@ await workbook.xlsx.writeFile('report.xlsm');
 await workbook.xlsx.write(stream);
 
 // write to a new buffer
+// this is a Buffer of Node, in TypeScript too: fs.writeFileSync(path, buffer) and res.end(buffer) take it
 const buffer = await workbook.xlsx.writeBuffer();
 
 // oxcel: with the macros of the file that was read. Save or send it with a name that ends with .xlsm
@@ -2917,7 +2918,6 @@ As seen above, the WorkbookWriter will typically require the output stream or fi
 The properties, the page setup and the views of a worksheet are written with its first committed row.
  What you change in them after that is not in the file.
 
-**Committing Data**
 **What a stream does not have**
 
 A committed row is gone, so the worksheet has nothing that moves or counts rows and columns: no `insertRow`, `spliceRows`,
@@ -2928,6 +2928,7 @@ A committed row is gone, so the worksheet has nothing that moves or counts rows 
 const worksheet: ExcelJS.stream.xlsx.WorksheetWriter = workbook.addWorksheet('My Sheet');
 ```
 
+**Committing Data**
 
 When a worksheet row is ready, it should be committed so that the row object and contents can be freed.
  Typically this would be done as each row is added...
