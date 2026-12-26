@@ -18,6 +18,9 @@ const SHAPE_SIZE: usize = 2000;
 const MAX_DEPTH: usize = 100;
 /// what a number in a list of a shape takes in the end, with the strings on the way to it
 const NUMBER_SIZE: usize = 256;
+/// the same for a line of its text, and for a part of the text with a font of its own
+const LINE_SIZE: usize = 1400;
+const RUN_SIZE: usize = 2500;
 
 const CONTAINER: u16 = 15;
 
@@ -337,7 +340,8 @@ impl Drawing {
             need(reader.next_record(), what)?;
             let flags = need(reader.u8(), what)?;
             need(reader.wide(count, flags & 1 != 0, &mut text.text), what)?;
-            budget.spend(text.text.len() + runs * 16)?;
+            let lines = text.text.bytes().filter(|byte| matches!(byte, b'\n' | b'\r')).count();
+            budget.spend(text.text.len() + lines * LINE_SIZE + runs / 8 * RUN_SIZE)?;
             for _ in 0..runs / 8 {
                 text.runs.push(need(reader.u16(), what)?);
                 text.runs.push(need(reader.u16(), what)?);
@@ -497,7 +501,11 @@ pub fn usual(bytes: &[u8], budget: &mut Budget) -> Result<String> {
     let mut out = String::from("[");
     for group in Atoms::of(bytes).filter(|atom| atom.kind == 0xf000) {
         for atom in Atoms::inside(&group).filter(|atom| is_properties(atom.kind)) {
-            properties(&atom, &mut out);
+            // each shape gets them all, so a long list here would be there once for each of them
+            for Property { id, value, .. } in Properties::of(&atom).filter(|one| one.data.is_none()) {
+                let comma = if out.ends_with('[') { "" } else { "," };
+                let _ = write!(out, "{comma}[{id},{}]", value as i32);
+            }
         }
     }
     out.push(']');
