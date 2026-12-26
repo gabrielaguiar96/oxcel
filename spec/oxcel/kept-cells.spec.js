@@ -1,5 +1,6 @@
 // What a file says of a cell and `cell.value` does not: the formula of a cell with a link, and the
 // value of a cell that a merge covers.
+const JSZip = require('jszip');
 const {check} = require('./package');
 const {load, patch, fileOf, SHEET} = require('./edit-xml');
 
@@ -322,7 +323,7 @@ describe('a table that never had a row of totals', () => {
   });
 });
 
-describe('a note that is always visible', () => {
+describe('how a note of a file looks', () => {
   const looksOf = async workbook => {
     const written = await check(await workbook.xlsx.writeBuffer());
     const [name] = Object.keys(written.parts).filter(part => /vmlDrawing[^/]*$/.test(part));
@@ -337,7 +338,56 @@ describe('a note that is always visible', () => {
     worksheet.getCell('B2').note = {texts: [{text: 'not seen'}]};
     const expected = ['visibility:visible', '<x:Visible/>', 'visibility:hidden'];
     expect(await looksOf(workbook)).to.deep.equal(expected);
-    expect(await looksOf(await load(await workbook.xlsx.writeBuffer()))).to.deep.equal(expected);
+    const again = await load(await workbook.xlsx.writeBuffer());
+    expect(await looksOf(again)).to.deep.equal(expected);
+    // the user can hide it
+    again.worksheets[0].getCell('A1').note = {texts: [{text: 'seen'}], visible: false};
+    expect(await looksOf(again)).to.deep.equal(['visibility:hidden', 'visibility:hidden']);
+  });
+
+  it('is kept if the parts of the file have other names', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('S');
+    worksheet.addTable({name: 'T', ref: 'A1', columns: [{name: 'x'}], rows: [[1]]});
+    worksheet.getCell('A1').note = 'one';
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const move = async (from, to, change) => {
+      zip.file(to, change(await zip.file(from).async('string')));
+      zip.remove(from);
+    };
+    // as openpyxl does it
+    await move('xl/comments1.xml', 'xl/comments/comment1.xml', xml => xml.replace('<text>', '<text><!-- -->'));
+    await move('xl/drawings/vmlDrawing1.vml', 'xl/drawings/commentsDrawing1.vml', xml => xml.replace('fillcolor="infoBackground [80]"', 'fillcolor="#ffffe1"'));
+    const changed = await patch(await zip.generateAsync({type: 'nodebuffer'}), {
+      'xl/tables/table1.xml': xml => xml.replace('<table ', '<table comment="kept" '),
+      'xl/worksheets/_rels/sheet1.xml.rels': xml =>
+        xml.replace('../comments1.xml', '/xl/comments/comment1.xml').replace('../drawings/vmlDrawing1.vml', '/xl/drawings/commentsDrawing1.vml').replace('../tables/', '/xl/tables/'),
+      '[Content_Types].xml': xml => xml.replace('/xl/comments1.xml', '/xl/comments/comment1.xml'),
+    });
+    const written = await check(await (await load(changed)).xlsx.writeBuffer());
+    const [name] = Object.keys(written.parts).filter(part => /vmlDrawing[^/]*$/.test(part));
+    expect(written.text(name)).to.include('fillcolor="#ffffe1"');
+    expect(written.text('xl/tables/table1.xml')).to.include('comment="kept"');
+  });
+
+  it('keeps its color and is still visible with another text or another size', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('S');
+    worksheet.addRow([1]);
+    worksheet.getCell('A1').note = {texts: [{font: {bold: true}, text: 'one'}], visible: true};
+    const buffer = await patch(await workbook.xlsx.writeBuffer(), {
+      'xl/drawings/vmlDrawing1.vml': xml => xml.replace('fillcolor="infoBackground [80]"', 'fillcolor="#ff0000"'),
+    });
+    const read = await load(buffer);
+    const cell = read.worksheets[0].getCell('A1');
+    expect(cell.note.visible).to.equal(true);
+    for (const change of [{}, {texts: [{font: {bold: true}, text: 'two'}]}, {size: {width: 300, height: 200}}]) {
+      cell.note = {...cell.note, ...change};
+      const written = await check(await read.xlsx.writeBuffer());
+      const [name] = Object.keys(written.parts).filter(part => /vmlDrawing[^/]*$/.test(part));
+      expect(written.text(name)).to.include('fillcolor="#ff0000"').and.to.include('visibility:visible').and.to.include('<x:Visible');
+      if (change.size) expect(written.text(name)).to.include('width:225pt;height:150pt');
+    }
   });
 });
 
@@ -356,3 +406,33 @@ describe('the names of who made a file', () => {
   });
 });
 
+
+describe('the arrow of a field of a pivot table', () => {
+  it('stays on its cell, also with a new font', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('S');
+    worksheet.addRow(['Region', 'Day', 'Sum']);
+    worksheet.getCell('A1').font = {bold: true};
+    worksheet.getCell('B1').numFmt = '0.00';
+    const made = await patch(await workbook.xlsx.writeBuffer(), {
+      // one with a format, and one that has nothing else
+      'xl/styles.xml': xml => xml.replace(/(<cellXfs count=")\d+("><xf .*?\/>)(<xf )/, '$14$2<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" pivotButton="1"/>$3pivotButton="1" '),
+      [SHEET]: xml => xml.replace('r="B1" s="2"', 'r="B1" s="1"').replace(/r="A1" s="1"/, 'r="A1" s="2"'),
+    });
+    const again = await load(made);
+    const buttons = async book => {
+      const {text: textOf} = await check(await book.xlsx.writeBuffer());
+      const xfs = /<cellXfs.*?<\/cellXfs>/
+        .exec(textOf('xl/styles.xml'))[0]
+        .split('<xf ')
+        .slice(1);
+      return ['A1', 'B1', 'C1'].map(address => {
+        const [, style = 0] = / s="(\d+)"/.exec(cellOf(textOf(SHEET), address)) || [];
+        return xfs[style].includes('pivotButton="1"');
+      });
+    };
+    expect(await buttons(again)).to.deep.equal([true, true, false]);
+    again.worksheets[0].getCell('B1').font = {italic: true};
+    expect(await buttons(await reopen(again))).to.deep.equal([true, true, false]);
+  });
+});

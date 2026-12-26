@@ -5,6 +5,7 @@ const JSZip = require('jszip');
 const Original = require('exceljs-original');
 const {operations, apply, edit, snapshot} = require('./random-sheet');
 const {parts, expectSameParts, corpus} = require('./oracle');
+const {known} = require('./known-changes');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
@@ -34,10 +35,6 @@ const look = ws => [
   ws.dimensions.model,
 ];
 
-// ExcelJS has no `preserved` and no tooltip of a link: it loses them. It gives other values for the
-// header and the filters of a table (see tables.spec.js), and forgets the results that are 0, false or ''
-const OTHERS = ['preserved', 'headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
-const known = (key, item) => (OTHERS.includes(key) || (key === 'result' && !item) ? undefined : item);
 const plain = value => JSON.parse(JSON.stringify(value, known));
 
 // a small file with this sheet data, strings and styles
@@ -157,6 +154,8 @@ describe('reading', function() {
     const ws = wb.addWorksheet('a');
     ws.addRow([1, 'a', null, {text: 'link', hyperlink: 'http://a'}]);
     ws.getCell('A1').note = 'one';
+    // ExcelJS loses the note of a cell without a style too. See notes.spec.js
+    ws.getCell('C1').font = {bold: true};
     ws.getCell('C1').note = 'on nothing';
     ws.getCell('B1').value = {text: 'other', hyperlink: 'http://b', tooltip: 't'};
     ws.getCell('B1').note = 'two';

@@ -48,6 +48,7 @@ const ALLOWED = [
   [/^worksheet .*\/hyperlinks\/hyperlink@(display|location)=/, 'the cell has the text'],
   [/^workbook workbook\/(AlternateContent|revisionPtr)/, 'where the file was, and its version in the cloud'],
   [/^workbook workbook\/definedNames$/, 'an empty list'],
+  [/^workbook workbook\/workbookProtection$/, 'one that locks nothing'],
   [/^workbook workbook\/calcPr@calcId=/, 'with an old number Excel calculates all formulas again, as it must'],
 
   [/^styles styleSheet\/(fonts|fills|borders|cellXfs|cellStyleXfs|cellStyles|numFmts)\b/, 'the lists of the formats are new ones, and tested elsewhere'],

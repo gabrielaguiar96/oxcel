@@ -201,6 +201,21 @@ All are environment variables, and all are optional.
 - A cell with a formula and a link keeps the formula in the file. `cell.value` is `{text, hyperlink}`, as in ExcelJS, which loses the formula. A new value takes the place of both.
 - A link of many cells is one link again in the file, and so are the links of formulas and of empty cells, which `cell.value` does not show. ExcelJS loses them.
 - A value in a cell that a merge covers is still in the file, and Excel shows it again when the merge goes away. ExcelJS loses it. `cell.value` is the one of the first cell, as in ExcelJS, and `null` after `unMergeCells`.
+- The same picture more than once in a sheet, or two sheets with different pictures, show the right ones. ExcelJS mixes them up. Pictures whose file has any name (`Image 1.png`) are read, and the types of `.emf`, `.svg` and `.wmf` are right.
+- A picture is where the fraction of a cell says: `{col: 0.5}` is the middle of the cell, whatever its width is. ExcelJS counts with a width of its own, so some pictures of old code move by a few pixels.
+- A picture of a file keeps its rotation, crop, border, effects, name, alternative text, the mark that it is only decoration, and what it does when the cells change (`editAs`), and its real size is in the file. ExcelJS loses them. One between two cells whose file says nothing about `editAs` is `'twoCell'`, as in the format, and not `'oneCell'`.
+- `worksheet.model = other.model` brings the pictures when the other sheet is of another workbook. In ExcelJS the sheet shows other pictures, or cannot be written.
+- A picture that is in a cell ("Place in Cell" of Excel), and not over it, is in the value of the cell (`{error: '#VALUE!', imageId}`) and is still there after you read a file and write it. ExcelJS loses it. See [Pictures in a cell](docs/exceljs.md#pictures-in-a-cell).
+- A picture with one cell and a size has no `editAs` in the file, because the format has none there, and openpyxl loses all the pictures of such a sheet.
+- Notes keep their size and author, and those that are always visible stay so. All three can change (`note.size`, `note.author`, `note.visible`). A note that is only text also keeps its margins and its lock. A note without margins in the file has the usual ones, and not `NaN`. The note of a cell that has nothing else, and a note that is only text (EasyExcel), are read. Files of openpyxl with notes open.
+- The print areas of a sheet are one valid name, and can be whole columns, whole rows or one cell. ExcelJS writes one name for each, and Excel repairs the file or uses only the last.
+- A sheet with `fitToPage` and `outlineProperties` opens in Excel. The file of ExcelJS does not.
+- `headerFooter` is an object for a sheet of a file that has none, so you can set it. In `addWorksheet`, a header for the first page or for even pages turns on `differentFirst` or `differentOddEven`, if you do not say otherwise.
+- A sheet of a file gets nothing new in its page setup. ExcelJS adds `firstPageNumber="1" useFirstPageNumber="1"`, so each sheet starts again at page 1. `pageSetup` has the same values as before, and `useFirstPageNumber: false` is what it says.
+- The old password of a sheet (Excel 2010 and before) is kept until you call `protect` or `unprotect`. ExcelJS leaves the sheet locked without a password.
+- `true` and `false` in a file, as LibreOffice writes them, are read. ExcelJS knows only `1` and `0`, so such a sheet loses its protection, and dates since 1904 are four years off.
+- Page breaks, the lock of the structure of a workbook, and the hidden name of a filter (Excel needs it to sort) are still there after you read a file and write it.
+- `exceljs/index` is JavaScript with types, not TypeScript, and has no `default` in the types: use `import * as ExcelJS` or `esModuleInterop`. The types need no `@types/node`, and `row.dimensions` is `{min, max}` or `null` there, as it always was when the code runs.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).

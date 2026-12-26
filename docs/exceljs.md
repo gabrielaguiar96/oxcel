@@ -467,6 +467,7 @@ worksheet.pageSetup.printTitlesColumn = 'A:C';
 | showRowColHeaders     | false         | Whether to show the row numbers and column letters |
 | showGridLines         | false         | Whether to show grid lines |
 | firstPageNumber       |               | Which number to use for the first page |
+| useFirstPageNumber    |               | Whether `firstPageNumber` is in use. In a new sheet it is, if there is one |
 | horizontalCentered    | false         | Whether to center the sheet data horizontally |
 | verticalCentered      | false         | Whether to center the sheet data vertically |
 
@@ -1182,7 +1183,22 @@ The following table defines the properties supported by cell comments.
 | margins | N        | {}  | Determines the value of margins for automatic or custom cell comments
 | protection   | N        | {} | Specifying the lock status of objects and object text using protection attributes |
 | editAs   | N        | 'absolute' | Use the 'editAs' attribute to specify how the annotation is anchored to the cell  |
-| visible  | N        | false | Whether the note shows without the mouse over its cell (oxcel only) |
+| author   | N        | 'Author' | Who wrote the comment |
+| size     | N        | {width: 124, height: 82} | The size of the box of the comment, in pixels at 96 dpi |
+| visible  | N        | false | Whether the box is always there, and not only when the pointer is on the cell |
+
+### Cell Comments Size
+
+A long text needs a bigger box. The box stays next to the cell.
+
+```javascript
+ws.getCell('B1').note = {
+  texts: [{text: 'a long text'}],
+  size: {width: 300, height: 200},
+};
+```
+
+Note: after a file is read, a comment that is only text is a string. It has no `size` and no `author` then, but the file that is written has the same ones.
 
 ### Cell Comments Margins
 
@@ -2119,8 +2135,8 @@ It can have one of the following values:
 
 | Value     | Description |
 | --------- | ----------- |
-| undefined | It specifies the image will be moved and sized with cells |
 | oneCell   | This is the default. Image will be moved with cells but not sized |
+| twoCell   | Image will be moved and sized with cells |
 | absolute  | Image will not be moved or sized with cells |
 
 ```javascript
@@ -2141,6 +2157,22 @@ worksheet.addImage(imageId2, {
   ext: { width: 500, height: 200 }
 });
 ```
+
+### Pictures in a cell
+
+A picture can also be the content of a cell ("Place in Cell" of Excel 365), so that it is as big as the cell and moves with it. Such a cell has an error, which older programs show, and `imageId`. These pictures are not in `getImages()`.
+
+```javascript
+const {value} = worksheet.getCell('B2');
+if (value && value.imageId !== undefined) {
+  const {buffer, extension} = workbook.getImage(value.imageId);
+}
+
+// a new one. The alternative text is optional
+worksheet.getCell('B3').value = {error: '#VALUE!', imageId: imageId2, altText: 'a red car'};
+```
+
+The streaming writer writes only the error.
 
 ### Add image with hyperlinks[⬆](#contents)<!-- Link generated with jump2header -->
 

@@ -290,9 +290,9 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
     const other = new ExcelJS.Workbook();
     other.addWorksheet('Data').model = {...wb.getWorksheet('Data').model, media: []};
     const file = await write(other, {});
-    // a dynamic array is in the model, so it gets a number of the new workbook
-    expect(sheetText(file, 'Data').match(/ [cv]m="\d+"/g)).to.deep.equal([' cm="1"']);
-    expect(only(file, /sheetMetadata/)).not.to.include('XLRICHVALUE');
+    // a dynamic array and a picture are in the model, so they get numbers of the new workbook
+    expect(sheetText(file, 'Data').match(/ [cv]m="\d+"/g)).to.deep.equal([' cm="1"', ' vm="1"']);
+    expect(only(file, /rdrichvalue\+xml/).match(/<rv /g)).to.have.length(1);
   });
 
   it('go together with a dynamic array that is new', async () => {
@@ -328,6 +328,7 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
 
   it('takes no time to add one to a list that is broken or hostile', () => {
     const {DynamicArrays} = verquire('xlsx/dynamic-arrays');
+    const {KeptMetadata} = verquire('xlsx/metadata');
     const many = '<metadataTypes count="1">'.repeat(20000);
     const lists = [
       many,
@@ -338,7 +339,7 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
       '',
     ];
     const start = Date.now();
-    const numbers = lists.map(xml => new DynamicArrays(xml).use());
+    const numbers = lists.map(xml => new DynamicArrays(new KeptMetadata(xml)).use());
     expect(numbers).to.deep.equal([undefined, undefined, 1, 1, undefined, undefined]);
     expect(Date.now() - start).to.be.below(5000);
   });

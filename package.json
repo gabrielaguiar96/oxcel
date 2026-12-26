@@ -22,7 +22,7 @@
     "LICENSE",
     "README.md",
     "docs/exceljs.md",
-    "index.ts",
+    "index.js",
     "index.d.ts"
   ],
   "scripts": {

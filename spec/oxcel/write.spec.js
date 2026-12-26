@@ -279,6 +279,9 @@ describe('writing', function() {
   // ExcelJS loses the header, the filters or the buttons of tables, and the formula of a cell with a link
   const DIFFERENT = {
     'formulas.xlsx': /^xl\/(worksheets\/sheet1|sharedStrings)\.xml$/,
+    // and how a picture looks
+    '1519293514-KRISHNAPATNAM_LINE_UP.xlsx': /^xl\/drawings\//,
+    'test-issue-880.xlsx': /^xl\/drawings\/(_rels\/)?drawing/,
     'test-issue-988.xlsx': /^xl\/tables\//,
     'test-issue-1669.xlsx': /^xl\/tables\//,
   };
@@ -303,7 +306,9 @@ describe('writing', function() {
     const [actual, expected] = [new ExcelJS.Workbook(), new Original.Workbook()];
     await actual.xlsx.load(buffer);
     await expected.xlsx.load(buffer);
-    // ExcelJS does not read the tooltip
+    // ExcelJS does not read the note of a cell that has nothing else
+    expected.worksheets[0].getCell('Z1').note = actual.worksheets[0].getCell('Z1').note;
+    // and not the tooltip
     const cell = expected.worksheets[0].getCell('A42');
     cell.value = {...cell.value, tooltip: 'dica'};
     await compare(actual, expected);
