@@ -323,7 +323,8 @@ impl Decoder<'_> {
             }
             0x22 => {
                 let count = usize::from(tokens.u8()? & 0x7f);
-                self.call(usize::from(tokens.u16()? & 0x7fff), count)?;
+                // the first bit is for the commands of a macro, which `call` does not know
+                self.call(usize::from(tokens.u16()?), count)?;
             }
             0x23 => {
                 self.operand();

@@ -217,7 +217,7 @@ pub fn read(input: &[u8], limits: Limits) -> Result<Workbook> {
 }
 
 fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget: &mut Budget) -> Result<Workbook> {
-    let mut globals = globals(stream, budget)?;
+    let mut globals = globals(stream, container.is_none(), budget)?;
     if let Some(container) = container {
         let is_macros = |name: &str| container.find(name).is_some_and(|entry| entry.is_folder());
         if is_macros("_VBA_PROJECT_CUR") || is_macros("_VBA_PROJECT") || is_macros("VBA") {
@@ -292,10 +292,10 @@ fn is_biff8(record: &Record, is_bare: bool) -> Result<bool> {
     })
 }
 
-fn globals<'a>(stream: &'a [u8], budget: &mut Budget) -> Result<Globals<'a>> {
+fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Result<Globals<'a>> {
     let mut records = Records { stream, at: 0 };
     let first = need(records.next(), "it is empty")?;
-    let is_bare = first.u16(2) == Some(0x0010);
+    let is_bare = may_be_bare && first.u16(2) == Some(0x0010);
     let is_biff8 = is_biff8(&first, is_bare)?;
     let mut g = Globals {
         context: Context {
@@ -348,7 +348,11 @@ fn globals<'a>(stream: &'a [u8], budget: &mut Budget) -> Result<Globals<'a>> {
             0x041e => {
                 separate(&mut formats);
                 let _ = write!(formats, "[{},", need(r.u16(0), "a number format is cut")?);
-                let text = g.context.string(&mut r.reader(2), !is_biff8)?;
+                let mut reader = r.reader(2);
+                let count = if is_biff8 { reader.u16() } else { reader.u8().map(u16::from) };
+                let mut text = String::new();
+                // some programs write one character less than they say, and Excel opens the file
+                let _ = g.context.characters(&mut reader, usize::from(count.unwrap_or(0)), &mut text);
                 quote(&text, &mut formats);
                 formats.push(']');
             }
