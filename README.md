@@ -224,6 +224,8 @@ All are environment variables, and all are optional.
 - A row that is hidden, in a group or with a style is in the file even if it has no cells. ExcelJS shows it again, or loses the style.
 - The groups of rows and columns of a file stay open or closed as they are there. ExcelJS makes `collapsed` up from the levels, and oxcel does so only for a level that you set. In the model of a row, `collapsed` is what the file says.
 - A size of a font (`10.5`), the angle of a gradient and the place where a sheet is split keep their fraction when you read a file, so `font.size` can be `10.5`. ExcelJS cuts them (`10`), and the new file has a smaller font.
+- A picture with one cell keeps its exact size, and a window with a size of 0 (`views`) keeps it. ExcelJS makes some pictures a bit smaller, and writes 12000 and 24000 for the window.
+- The `charset` of a text with more than one font is a number in the streaming reader. In ExcelJS it is `NaN`.
 - A formula of an `.xlsx` with an empty text as its result, like `IF(A1="","",A1)`, still says so in the new file. For your code it has no `result`, as in ExcelJS, which loses it.
 - An empty name of the author, or of who changed the file last, stays empty in the new file. ExcelJS writes "Unknown".
 - A column with a width of 9 has it in the file, and a column with only a style has `defaultColWidth`. In ExcelJS the first one is lost, because 9 is what a column without a width says, and the second one gets 9. A width that Excel cannot read (`'20px'`, or more than 255) is left out or made smaller.
