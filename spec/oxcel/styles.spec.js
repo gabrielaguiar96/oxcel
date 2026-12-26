@@ -356,10 +356,12 @@ describe('styles', () => {
       expect(xfOf(all, '<c r="A2"')).to.contain('xfId="0"').and.to.contain('applyFont="1"');
     });
 
-    it('stay as they are when somebody reads or copies them, and not when they change', async () => {
+    it('stay with `ownStyles` when somebody reads or copies them, and not when they change', async () => {
       const buffer = await named();
       const before = (await texts(await again(buffer)))[STYLES];
-      const wb = await load(buffer);
+      const wb = new ExcelJS.Workbook();
+      wb.ownStyles = true;
+      await wb.xlsx.load(buffer);
       const [ws] = wb.worksheets;
       const read = () => {
         ws.eachRow(row => row.eachCell(cell => [cell.font, cell.fill, cell.border]));

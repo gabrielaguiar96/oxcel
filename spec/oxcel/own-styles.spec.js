@@ -1,7 +1,11 @@
-// The cells of a file share their fonts, fills and borders. Who changes one of them inside
-// (`cell.font.bold = true`) changes one cell.
+// The cells of a file share their fonts, fills and borders, as in ExcelJS. With `ownStyles`, who changes
+// one of them inside (`cell.font.bold = true`) changes one cell.
+const fs = require('fs');
+const path = require('path');
 const {check} = require('./package');
 const {ExcelJS, load, texts, fileOf, stream, STYLES} = require('./files');
+
+const {engine} = verquire('engine');
 
 const FONT = {name: 'Arial', size: 9, color: {argb: 'FF112233'}};
 const FILL = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFF0000'}};
@@ -19,6 +23,12 @@ const file = () =>
     ws.getColumn(6).style = STYLE;
     ws.getCell('F2').value = 'f';
   });
+const loadOwn = async buffer => {
+  const wb = new ExcelJS.Workbook();
+  wb.ownStyles = true;
+  await wb.xlsx.load(buffer);
+  return wb;
+};
 const again = async wb => (await load(await wb.xlsx.writeBuffer())).worksheets[0];
 
 // each change inside a part, and the part after it
@@ -34,10 +44,36 @@ const CHANGES = [
   ['protection', part => { part.locked = true; }, {locked: true, hidden: true}],
 ];
 
-describe('a part of a style that cells share', () => {
+describe('the style of a file without `ownStyles`', () => {
+  // so that it costs nothing to read the styles of very many cells
+  it('is the same object in all its cells', async () => {
+    const [ws] = (await load(await file())).worksheets;
+    const [a, b] = [ws.getCell('A1'), ws.getCell('B2')];
+    expect(a.style).to.equal(b.style);
+    for (const key of Object.keys(STYLE)) {
+      expect(a[key]).to.equal(b[key]).and.to.equal(a.style[key]).and.to.deep.equal(STYLE[key]);
+      expect(ws.getColumn(6)[key]).to.equal(ws.getColumn(6).style[key]);
+    }
+    a.font.bold = true;
+    expect(b.font.bold).to.equal(true);
+  });
+
+  it('gives way to a new part in one cell', async () => {
+    const wb = await load(await file());
+    const [ws] = wb.worksheets;
+    ws.getCell('A1').font = {...ws.getCell('A1').font, bold: true};
+    ws.getCell('A1').font.italic = true;
+    for (const sheet of [ws, await again(wb)]) {
+      expect(sheet.getCell('A1').font).to.deep.equal({...FONT, bold: true, italic: true});
+      for (const address of ['B1', 'C3', 'F2']) expect(sheet.getCell(address).font).to.deep.equal(FONT);
+    }
+  });
+});
+
+describe('the style of a file with `ownStyles`', () => {
   CHANGES.forEach(([key, change, expected]) => {
     it(`changes in one cell: ${key}, ${String(change).replace(/\s+/g, ' ')}`, async () => {
-      const wb = await load(await file());
+      const wb = await loadOwn(await file());
       const [ws] = wb.worksheets;
       change(ws.getCell('B2')[key]);
       const test = sheet => {
@@ -55,7 +91,7 @@ describe('a part of a style that cells share', () => {
   });
 
   it('changes in one cell of a stream', async () => {
-    const [rows] = await stream(await file());
+    const [rows] = await stream(await file(), {styles: 'cache', ownStyles: true});
     rows[0].getCell(1).font.bold = true;
     rows[1].font = rows[0].getCell(2).font;
     rows[1].font.italic = true;
@@ -66,11 +102,11 @@ describe('a part of a style that cells share', () => {
   });
 
   it('is the same object each time, and it may change later', async () => {
-    const wb = await load(await file());
+    const wb = await loadOwn(await file());
     const [ws] = wb.worksheets;
     const [a, b] = [ws.getCell('A1'), ws.getCell('B1')];
     const fonts = [a.font, b.font];
-    const border = a.border;
+    const {border} = a;
     expect(a.font).to.equal(fonts[0]);
     await wb.xlsx.writeBuffer();
     a.fill = {type: 'pattern', pattern: 'none'};
@@ -90,14 +126,14 @@ describe('a part of a style that cells share', () => {
   });
 
   it('is a plain object that can go to a worker', async () => {
-    const [ws] = (await load(await file())).worksheets;
+    const [ws] = (await loadOwn(await file())).worksheets;
     const {font, border} = ws.getCell('A1');
     expect(structuredClone({font, border})).to.deep.equal({font: FONT, border: BORDER}); // eslint-disable-line no-undef
     expect(Object.getPrototypeOf(font)).to.equal(Object.prototype);
   });
 
   it('goes with a cell that moves, and gives way to a new one', async () => {
-    const [ws] = (await load(await file())).worksheets;
+    const [ws] = (await loadOwn(await file())).worksheets;
     const cell = ws.getCell('A2');
     cell.font.bold = true;
     const {font} = ws.getCell('B2');
@@ -111,22 +147,8 @@ describe('a part of a style that cells share', () => {
     expect(ws.getCell('C1').style).to.deep.equal({numFmt: '0'});
   });
 
-  it('changes in the style that they share too', async () => {
-    const wb = await load(await file());
-    const [ws] = wb.worksheets;
-    const cell = ws.getCell('A1');
-    expect(cell.font.bold).to.equal(undefined);
-    expect(ws.getCell('B1').style).to.equal(cell.style);
-    cell.style.font.bold = true;
-    for (const address of ['A1', 'B1', 'C3']) expect(ws.getCell(address).font.bold).to.equal(true);
-    cell.style.font = {size: 5};
-    for (const sheet of [ws, await again(wb)]) for (const address of ['A1', 'B1', 'C3']) expect(sheet.getCell(address).font).to.deep.equal({size: 5});
-  });
-
-  it('changes in one cell each with `ownStyles`', async () => {
-    const wb = new ExcelJS.Workbook();
-    wb.ownStyles = true;
-    await wb.xlsx.load(await file());
+  it('changes in `cell.style` too', async () => {
+    const wb = await loadOwn(await file());
     const [ws] = wb.worksheets;
     ws.getCell('A1').style.font.bold = true;
     ws.getCell('B1').style.fill = {type: 'pattern', pattern: 'none'};
@@ -140,21 +162,56 @@ describe('a part of a style that cells share', () => {
     }
   });
 
-  it('changes in a column and in its cells', async () => {
-    const wb = await load(await file());
+  it('changes in a column, and not in its cells', async () => {
+    const wb = await loadOwn(await file());
     const [ws] = wb.worksheets;
     ws.getCell('F3').font.size = 20;
     ws.getColumn(6).font.bold = true;
     for (const sheet of [ws, await again(wb)]) {
       expect(sheet.getColumn(6).font).to.deep.equal({...FONT, bold: true});
-      expect(sheet.getCell('F2').font).to.deep.equal({...FONT, bold: true});
+      expect(sheet.getCell('F2').font).to.deep.equal(FONT);
       expect(sheet.getCell('F3').font).to.deep.equal({...FONT, size: 20});
       expect(sheet.getCell('A1').font).to.deep.equal(FONT);
     }
   });
 
+  it('changes in one row', async () => {
+    const buffer = await fileOf(ws => {
+      for (const number of [1, 2]) Object.assign(ws.getRow(number), {style: STYLE, values: ['a', 'b']});
+    });
+    const wb = await loadOwn(buffer);
+    const [ws] = wb.worksheets;
+    ws.getRow(1).font.bold = true;
+    for (const sheet of [ws, await again(wb)]) {
+      expect(sheet.getRow(1).font).to.deep.equal({...FONT, bold: true});
+      expect(sheet.getRow(2).font).to.deep.equal(FONT);
+      expect(sheet.getCell('A1').font).to.deep.equal(FONT);
+    }
+    const [rows] = await stream(buffer, {ownStyles: true});
+    rows[0].font.bold = true;
+    expect(rows[1].font).to.deep.equal(FONT);
+  });
+
+  // only the Rust engine reads them
+  (engine && engine.readXls ? it : it.skip)('changes in one cell of an .xls', async () => {
+    const buffer = fs.readFileSync(path.join(__dirname, 'data/formats.xls'));
+    const cellsOf = wb => {
+      const cells = [];
+      wb.eachSheet(ws => ws.eachRow(row => row.eachCell(cell => cells.push(cell))));
+      return cells;
+    };
+    const shared = cellsOf(await load(buffer));
+    const first = shared.findIndex((cell, i) => cell.font && shared.findIndex(({font}) => font === cell.font) < i);
+    expect(first).to.be.above(0);
+    const cells = cellsOf(await loadOwn(buffer));
+    const fonts = cells.map(({font}) => ({...font}));
+    cells[first].font.size = 77;
+    fonts[first].size = 77;
+    expect(cells.map(({font}) => ({...font}))).to.deep.equal(fonts);
+  });
+
   it('changes in all the cells of a new merge', async () => {
-    const wb = await load(await file());
+    const wb = await loadOwn(await file());
     const [ws] = wb.worksheets;
     ws.mergeCells('A1:B1');
     expect(ws.getCell('B1').style).to.equal(ws.getCell('A1').style);
@@ -165,46 +222,13 @@ describe('a part of a style that cells share', () => {
     }
   });
 
-  // `cell.font` makes a copy, and `cell.style.font` does not
-  it('is not copied by what moves, copies and writes the cells', async () => {
-    const wb = await load(await file());
-    const [ws] = wb.worksheets;
-    const prototype = Object.getPrototypeOf(ws.getCell('A1'));
-    const getters = Object.keys(STYLE).map(key => [key, Object.getOwnPropertyDescriptor(prototype, key)]);
-    const asked = [];
-    let step;
-    const steps = {
-      duplicateRow: () => ws.duplicateRow(1, 2, true),
-      insertRow: () => ws.insertRow(2, [1, 2], 'i'),
-      spliceRows: () => ws.spliceRows(3, 1, [1, 2, 3]),
-      spliceColumns: () => ws.spliceColumns(2, 1, [1], [2]),
-      mergeCells: () => ws.mergeCells('A1:B2'),
-      unMergeCells: () => ws.unMergeCells('A1'),
-      csv: () => wb.csv.writeBuffer(),
-      model: () => { new ExcelJS.Workbook().model = wb.model; },
-      write: () => wb.xlsx.writeBuffer(),
-    };
-    try {
-      getters.forEach(([key, own]) =>
-        Object.defineProperty(prototype, key, {...own, get() { asked.push(`${step}: ${key}`); return own.get.call(this); }})
-      );
-      for (step of Object.keys(steps)) await steps[step]();
-      expect(asked).to.deep.equal([]);
-      step = 'here';
-      expect(ws.getCell('A1').font).to.deep.equal(FONT);
-      expect(asked).to.deep.equal(['here: font']);
-    } finally {
-      getters.forEach(([key, own]) => Object.defineProperty(prototype, key, own));
-    }
-  });
-
   it('does not change the file when it is only read', async () => {
     const buffer = await file();
-    const [wb, other] = [await load(buffer), await load(buffer)];
+    const [wb, other] = [await loadOwn(buffer), await load(buffer)];
     const [ws] = wb.worksheets;
     ws.eachRow(row => row.eachCell(cell => [cell.font, cell.fill, cell.border, cell.alignment, cell.protection, row.font, cell.style]));
     expect(ws.getColumn(6).font).to.deep.equal(FONT);
-    expect(ws.getCell('A1').style).to.equal(ws.getCell('C3').style);
+    expect(ws.getCell('A1').style).to.not.equal(ws.getCell('C3').style);
     const [a, b] = [await wb.xlsx.writeBuffer(), await other.xlsx.writeBuffer()];
     await check(a);
     const parts = await texts(b);

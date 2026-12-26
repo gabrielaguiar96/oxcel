@@ -2334,9 +2334,10 @@ export class Workbook {
 	moveFormulas: boolean;
 
 	/**
-	 * Each cell and column of a file has a `style` of its own, so that a change in it (`cell.style.font.bold = true`)
-	 * changes only that one. Default: false, because the cells of a file share their styles as in ExcelJS.
-	 * Set it before you read the file. `cell.font.bold = true` does not need it
+	 * true: each cell, row and column of a file has a style of its own, so that `cell.font.bold = true`
+	 * changes only that one. Set it before you read the file. Default: false, because the cells of a file
+	 * share their styles as in ExcelJS, and the copies take time and memory.
+	 * `cell.font = {...cell.font, bold: true}` does not need it
 	 */
 	ownStyles: boolean;
 
@@ -2680,6 +2681,11 @@ export namespace stream {
 			 * @default 'ignore'
 			 */
 			styles?: 'cache' | 'ignore';
+			/**
+			 * With `styles: 'cache'`: each cell and row has a style of its own. See `Workbook.ownStyles`
+			 * @default false
+			 */
+			ownStyles?: boolean;
 			/**
 			 * @default 'ignore'
 			 */

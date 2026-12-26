@@ -1631,28 +1631,28 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  If you want the style objects to be independent, you will need to clone them before assigning them.
  Also, by default, when a document is read from file (or stream) if spreadsheet entities share similar styles, then they will reference the same style object too.
  A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
- So does a change inside a part (`cell.font.bold = true`, `cell.border.top.style = 'thick'`). For a column it also changes the cells of the column that had the same font, fill...
- A change in the style object itself (`cell.style.font.bold = true`, `cell.style.fill = {...}`) changes all the cells that share it. With `workbook.ownStyles = true` before the file is read, each cell gets a style object of its own when you ask for it.
- For this `cell.font`, `cell.fill`, `cell.border`, `cell.alignment` and `cell.protection` of a file are copies for that cell, made when you ask for them. To only read them in very many cells, use `cell.style`, which makes no copy:
+ A change inside an object that they share (`cell.font.bold = true`, `cell.style.fill = {...}`) changes all of them. Write `cell.font = {...cell.font, bold: true}`.
+ Or set `workbook.ownStyles = true` before you read the file. Then each cell, row and column has a style of its own, and a change inside it changes only that one:
 
 ```javascript
-worksheet.eachRow(row => {
-  row.eachCell(cell => {
-    if (cell.style.font && cell.style.font.bold) count++; // to read
-  });
-});
-worksheet.getCell('A1').font.bold = true; // to change: only this cell
+const workbook = new ExcelJS.Workbook();
+workbook.ownStyles = true;
+await workbook.xlsx.readFile('old.xlsx');
+workbook.worksheets[0].getCell('A1').font.bold = true; // only A1
+
+// the same for a stream
+new ExcelJS.stream.xlsx.WorkbookReader('old.xlsx', { styles: 'cache', ownStyles: true });
 ```
 
- What it costs to read them in the 500,000 cells of a file, measured on a Mac with Node.js 24:
+ A cell gets its own style when you ask for its font, fill, border, alignment, protection or `style`. This takes time and memory, so it is off by default. For a file with 500,000 cells, on a Mac with Node.js 24:
 
-| | Time | Memory |
+| | without `ownStyles` | with it |
 | --- | --- | --- |
-| `cell.style.font` | 0.04 s | 52 MB |
-| `cell.font` | 0.09 s | 112 MB |
-| `cell.font`, `cell.fill`, `cell.border` and `cell.alignment` | 0.3 s | 250 MB |
+| read the styles of all the cells | 0.07 s | 0.6 s |
+| memory of the workbook after it | 52 MB | 186 MB |
+| write the file after it | 0.1 s | 1.3 s |
 
- The memory is that of the whole workbook after it. A file that is only read and written makes none of these copies.
+ With the option, a file that you read and write without a look at its styles takes the same time as without it.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1699,8 +1699,8 @@ const font = { name: 'Arial', size: 12 };
 ws.getCell('A3').font = font;
 font.size = 20; // Cell A3 now has font size 20!
 
-// The cells of a file with the same font give a font object each, so this changes one cell
-ws.getCell('A4').font.bold = true;
+// Cells that share similar fonts may reference the same font object after
+// the workbook is read from file or stream
 ```
 
 | Font Property | Description       | Example Value(s) |
