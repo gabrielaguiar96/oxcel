@@ -544,7 +544,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       await load(await workbook.xlsx.writeBuffer());
     });
 
-    it('hidden names, and names of one sheet, are in the warnings', async () => {
+    it('hidden names, and names of one sheet', async () => {
       const name = (flags, sheet, text, tokens) => record(0x18, u16(flags), u8(0, text.length), u16(tokens.length, 0, sheet), u8(0, 0, 0, 0), X.characters(text), tokens);
       const place = cat(u8(0x3a), u16(0, 0, 0));
       const after = [
@@ -556,8 +556,13 @@ describe('the .xls of Excel 97 to 2003', () => {
         name(0, 0, 'all', place),
       ];
       const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
-      expect(workbook.definedNames.model.map(({name: text}) => text)).to.deep.equal(['here', 'all']);
-      expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['definedNames', 1], ['localNames', 1]]);
+      const ranges = ['Sheet1!$A$1'];
+      expect(workbook.definedNames.model).to.deep.equal([
+        {name: 'secret', ranges: [], formula: '5', attributes: {hidden: '1'}},
+        {name: 'here', ranges, localSheetId: 0},
+        {name: 'all', ranges},
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
     });
 
     it('merges with a wrong count, or without one', async () => {

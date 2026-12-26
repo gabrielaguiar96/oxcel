@@ -9,10 +9,13 @@ mod write;
 mod xls;
 mod xls_api;
 mod xls_cfb;
+mod xls_drawing;
+mod xls_filters;
 mod xls_formula;
 mod xls_functions;
 mod xls_props;
 mod xls_records;
+mod xls_rules;
 mod xls_text;
 mod zip;
 

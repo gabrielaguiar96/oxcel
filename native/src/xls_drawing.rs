@@ -1,0 +1,445 @@
+//! The pictures and shapes of an .xls: OfficeArt records (MS-ODRAW), which are boxes in boxes. The
+//! workbook has all the pictures, and each sheet has its shapes. The OBJ and TXO records of Excel
+//! say more about them, and each comes where the box that it belongs to ends.
+//!
+//! lib/xls/drawing.js gets the shapes with the numbers of the file.
+use crate::kinds::*;
+use crate::xls::{link_target, need, Budget};
+use crate::xls_cfb::{u16_at, u32_at};
+use crate::xls_records::Record;
+use crate::xls_text::{quote, utf16};
+use flate2::{Decompress, FlushDecompress, Status};
+use std::fmt::Write;
+
+/// About what a shape needs in JavaScript
+const SHAPE_SIZE: usize = 2000;
+/// groups in groups. Nobody makes so many, and JSON.parse must not run out of stack
+const MAX_DEPTH: usize = 100;
+
+const CONTAINER: u16 = 15;
+
+struct Atom<'a> {
+    /// 15 is a box with others in it
+    version: u16,
+    instance: u16,
+    kind: u16,
+    data: &'a [u8],
+    /// where it ends, in all the bytes
+    end: usize,
+}
+
+/// The records in a box. The last one may be cut
+struct Atoms<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    base: usize,
+}
+
+impl<'a> Atoms<'a> {
+    fn of(bytes: &'a [u8]) -> Self {
+        Atoms { bytes, at: 0, base: 0 }
+    }
+
+    fn inside(atom: &Atom<'a>) -> Self {
+        Atoms {
+            bytes: atom.data,
+            at: 0,
+            base: atom.end - atom.data.len(),
+        }
+    }
+}
+
+impl<'a> Iterator for Atoms<'a> {
+    type Item = Atom<'a>;
+
+    fn next(&mut self) -> Option<Atom<'a>> {
+        let (head, kind) = (u16_at(self.bytes, self.at)?, u16_at(self.bytes, self.at + 2)?);
+        let size = u32_at(self.bytes, self.at + 4)? as usize;
+        let from = self.at + 8;
+        let end = from.saturating_add(size).min(self.bytes.len());
+        self.at = end;
+        Some(Atom {
+            version: head & 15,
+            instance: head >> 4,
+            kind,
+            data: self.bytes.get(from..end)?,
+            end: self.base + end,
+        })
+    }
+}
+
+pub struct Medium {
+    /// nothing if it is a kind that oxcel does not know, or if it is damaged
+    pub extension: &'static str,
+    pub data: Vec<u8>,
+}
+
+/// All the pictures of the workbook. A shape has the number of one, from 1
+pub fn media(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Medium>> {
+    let mut media = Vec::new();
+    for group in Atoms::of(bytes).filter(|atom| atom.kind == 0xf000) {
+        for store in Atoms::inside(&group).filter(|atom| atom.kind == 0xf001) {
+            for entry in Atoms::inside(&store) {
+                budget.spend(200)?;
+                let picture = if entry.kind == 0xf007 {
+                    let name = usize::from(entry.data.get(33).copied().unwrap_or(0));
+                    Atoms::of(entry.data.get(36 + name..).unwrap_or(b"")).next()
+                } else {
+                    Some(entry)
+                };
+                let medium = match picture {
+                    Some(picture) => medium(&picture, budget)?,
+                    None => None,
+                };
+                media.push(medium.unwrap_or(Medium {
+                    extension: "",
+                    data: Vec::new(),
+                }));
+            }
+        }
+    }
+    Ok(media)
+}
+
+fn medium(atom: &Atom, budget: &mut Budget) -> Result<Option<Medium>> {
+    // one id, or two
+    let ids = if atom.instance & 1 != 0 { 32 } else { 16 };
+    let Some(rest) = atom.data.get(ids..) else {
+        return Ok(None);
+    };
+    let extension = match atom.kind {
+        0xf01a => "emf",
+        0xf01b => "wmf",
+        0xf01c => "pict",
+        0xf01d | 0xf02a => "jpeg",
+        0xf01e => "png",
+        0xf01f => "bmp",
+        0xf029 => "tiff",
+        _ => return Ok(None),
+    };
+    if atom.kind > 0xf01c {
+        let Some(data) = rest.get(1..) else {
+            return Ok(None);
+        };
+        budget.spend(data.len())?;
+        let data = if extension == "bmp" { bitmap(data) } else { Some(data.to_vec()) };
+        return Ok(data.map(|data| Medium { extension, data }));
+    }
+    let Some((head, packed)) = rest.split_at_checked(34) else {
+        return Ok(None);
+    };
+    let mut data = match extension {
+        "wmf" => placeable(head),
+        // the first bytes of the file have nothing in them
+        "pict" => vec![0; 512],
+        _ => Vec::new(),
+    };
+    if head[32] == 0xfe {
+        budget.spend(packed.len())?;
+        data.extend_from_slice(packed);
+    } else if !unpack(packed, &mut data, budget)? {
+        return Ok(None);
+    }
+    Ok(Some(Medium { extension, data }))
+}
+
+/// False if it is damaged
+fn unpack(packed: &[u8], out: &mut Vec<u8>, budget: &mut Budget) -> Result<bool> {
+    let block = (packed.len() * 4).clamp(1 << 10, 64 << 10);
+    let mut inflate = Decompress::new(true);
+    loop {
+        budget.spend(block)?;
+        out.reserve(block);
+        let (used, made) = (inflate.total_in(), inflate.total_out());
+        let rest = packed.get(used as usize..).unwrap_or(b"");
+        match inflate.decompress_vec(rest, out, FlushDecompress::None) {
+            Ok(Status::StreamEnd) => return Ok(true),
+            Ok(_) if inflate.total_in() > used || inflate.total_out() > made => {}
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// The start of a .bmp, that the picture in a workbook does not have
+fn bitmap(data: &[u8]) -> Option<Vec<u8>> {
+    let head = u32_at(data, 0)? as usize;
+    let colors = match head {
+        12 => {
+            let bits = u16_at(data, 10)?;
+            if bits <= 8 { 3 << bits } else { 0 }
+        }
+        _ => {
+            let (bits, compression) = (u16_at(data, 14)?, u32_at(data, 16)?);
+            let used = u32_at(data, 32)? as usize;
+            let count = if used == 0 && bits <= 8 { 1 << bits } else { used };
+            // where each color is in a pixel
+            let masks = if head == 40 && compression == 3 { 12 } else { 0 };
+            count.checked_mul(4)?.checked_add(masks)?
+        }
+    };
+    let start = head.checked_add(colors)?;
+    if start > data.len() {
+        return None;
+    }
+    let mut out = b"BM".to_vec();
+    out.extend((data.len() as u32 + 14).to_le_bytes());
+    out.extend([0; 4]);
+    out.extend((start as u32 + 14).to_le_bytes());
+    out.extend_from_slice(data);
+    Some(out)
+}
+
+/// The start of a .wmf with the size of the picture
+fn placeable(head: &[u8]) -> Vec<u8> {
+    let bounds = |at: usize| u32_at(head, 4 + at * 4).unwrap_or(0) as i32;
+    let size = |at: usize| f64::from(u32_at(head, 20 + at * 4).unwrap_or(0));
+    let mut words = vec![0xcdd7, 0x9ac6, 0];
+    words.extend((0..4).map(|at| bounds(at).clamp(-0x8000, 0x7fff) as i16 as u16));
+    // how many units an inch has. The size is in EMU
+    let width = f64::from(bounds(2)) - f64::from(bounds(0));
+    let inch = if size(0) > 0.0 { (width.abs() * 914_400.0 / size(0)).round() } else { 0.0 };
+    words.push(if (1.0..=65535.0).contains(&inch) { inch as u16 } else { 1440 });
+    words.extend([0, 0]);
+    words.push(words.iter().fold(0, |sum, word| sum ^ word));
+    words.into_iter().flat_map(u16::to_le_bytes).collect()
+}
+
+/// The background of a sheet
+pub fn background(record: &Record, budget: &mut Budget) -> Result<Option<Medium>> {
+    // 14 is in the form of the system that wrote it
+    if record.u16(0) != Some(9) {
+        return Ok(None);
+    }
+    let bytes = record.whole(8);
+    budget.spend(bytes.len())?;
+    Ok(bitmap(&bytes).map(|data| Medium { extension: "bmp", data }))
+}
+
+struct Object {
+    kind: u16,
+    id: u16,
+    flags: u16,
+    /// what else there is of Excel about it, like a formula or the data of a control
+    has: Vec<u16>,
+}
+
+struct Text {
+    flags: u16,
+    rotation: u16,
+    text: String,
+    /// a position and a font
+    runs: Vec<u16>,
+}
+
+/// The drawing of a sheet
+#[derive(Default)]
+pub struct Drawing {
+    bytes: Vec<u8>,
+    objects: Vec<(usize, Object)>,
+    texts: Vec<(usize, Text)>,
+}
+
+impl Drawing {
+
+    pub fn add(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
+        self.bytes.extend_from_slice(record.data);
+        budget.spend(record.data.len())?;
+        self.go_on(record.more(), budget)
+    }
+
+    /// Excel does not start a new record for the drawing if it is long: it goes on after another one
+    pub fn go_on(&mut self, more: &[&[u8]], budget: &mut Budget) -> Result<()> {
+        for data in more {
+            budget.spend(data.len())?;
+            self.bytes.extend_from_slice(data);
+        }
+        Ok(())
+    }
+
+    pub fn object(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
+        budget.spend(64)?;
+        let mut object = Object {
+            kind: need(record.u16(4), "a shape is cut")?,
+            id: need(record.u16(6), "a shape is cut")?,
+            flags: need(record.u16(8), "a shape is cut")?,
+            has: Vec::new(),
+        };
+        let mut at = 0;
+        while let (Some(kind), Some(size)) = (record.u16(at), record.u16(at + 2)) {
+            // a list has a size that is not true, and it is the last one
+            if kind == 0 || object.has.len() == 32 {
+                break;
+            }
+            object.has.push(kind);
+            at += 4 + usize::from(size);
+        }
+        self.objects.push((self.bytes.len(), object));
+        self.go_on(record.more(), budget)
+    }
+
+    pub fn text(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
+        let what = "the text of a shape is cut";
+        let count = usize::from(need(record.u16(10), what)?);
+        let runs = usize::from(need(record.u16(12), what)?);
+        let mut text = Text {
+            flags: need(record.u16(0), what)?,
+            rotation: need(record.u16(2), what)?,
+            text: String::new(),
+            runs: Vec::new(),
+        };
+        let mut used = 0;
+        if count > 0 {
+            // the text starts in the next record, and the fonts in one more
+            let mut reader = record.reader(record.data.len());
+            need(reader.next_record(), what)?;
+            let flags = need(reader.u8(), what)?;
+            need(reader.wide(count, flags & 1 != 0, &mut text.text), what)?;
+            budget.spend(text.text.len() + runs * 16)?;
+            for _ in 0..runs / 8 {
+                text.runs.push(need(reader.u16(), what)?);
+                text.runs.push(need(reader.u16(), what)?);
+                need(reader.skip(4), what)?;
+            }
+            used = record.more().len() - reader.left();
+        }
+        budget.spend(64)?;
+        self.texts.push((self.bytes.len(), text));
+        self.go_on(&record.more()[used..], budget)
+    }
+
+    /// The shapes as JSON
+    pub fn json(&self, budget: &mut Budget) -> Result<String> {
+        let mut out = String::from("[");
+        for sheet in Atoms::of(&self.bytes).filter(|atom| atom.kind == 0xf002) {
+            for group in Atoms::inside(&sheet).filter(|atom| atom.kind == 0xf003) {
+                // the first one is the sheet itself
+                for atom in Atoms::inside(&group).skip(1) {
+                    self.shape(&atom, 0, &mut out, budget)?;
+                }
+            }
+        }
+        out.push(']');
+        Ok(out)
+    }
+
+    fn shape(&self, atom: &Atom, depth: usize, out: &mut String, budget: &mut Budget) -> Result<()> {
+        if atom.version != CONTAINER || !matches!(atom.kind, 0xf003 | 0xf004) {
+            return Ok(());
+        }
+        budget.spend(SHAPE_SIZE)?;
+        if !out.ends_with('[') {
+            out.push(',');
+        }
+        out.push('{');
+        if atom.kind == 0xf004 {
+            self.parts(atom, out, budget)?;
+            out.push('}');
+            return Ok(());
+        }
+        let mut children = Atoms::inside(atom);
+        if let Some(own) = children.next().filter(|own| own.kind == 0xf004) {
+            self.parts(&own, out, budget)?;
+            out.push(',');
+        }
+        out.push_str("\"children\":[");
+        if depth < MAX_DEPTH {
+            for child in children {
+                self.shape(&child, depth + 1, out, budget)?;
+            }
+        }
+        out.push_str("]}");
+        Ok(())
+    }
+
+    fn parts(&self, atom: &Atom, out: &mut String, budget: &mut Budget) -> Result<()> {
+        let from = out.len();
+        out.push_str("\"props\":[");
+        for (i, atom) in Atoms::inside(atom).filter(|atom| is_properties(atom.kind)).enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            properties(&atom, out);
+        }
+        out.push(']');
+        for part in Atoms::inside(atom) {
+            let words = || part.data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+            let numbers = || part.data.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            match part.kind {
+                0xf009 => add(out, "group", numbers().take(4)),
+                0xf00a => {
+                    let _ = write!(out, ",\"preset\":{}", part.instance);
+                    add(out, "shape", numbers().take(2));
+                }
+                0xf00f => add(out, "child", numbers().take(4)),
+                0xf010 => add(out, "anchor", words().take(9)),
+                0xf011 => self.object_at(part.end, out),
+                0xf00d => self.text_at(part.end, out),
+                _ => {}
+            }
+            budget.spend(8)?;
+        }
+        budget.spend(out.len() - from)
+    }
+
+    fn object_at(&self, end: usize, out: &mut String) {
+        if let Ok(at) = self.objects.binary_search_by_key(&end, |object| object.0) {
+            let object = &self.objects[at].1;
+            let _ = write!(out, ",\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
+            add(out, "has", object.has.iter());
+        }
+    }
+
+    fn text_at(&self, end: usize, out: &mut String) {
+        if let Ok(at) = self.texts.binary_search_by_key(&end, |text| text.0) {
+            let text = &self.texts[at].1;
+            out.push_str(",\"text\":");
+            quote(&text.text, out);
+            let _ = write!(out, ",\"textFlags\":{},\"textRotation\":{}", text.flags, text.rotation);
+            add(out, "runs", text.runs.iter());
+        }
+    }
+}
+
+fn add<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl Iterator<Item = T>) {
+    let _ = write!(out, ",\"{name}\":[");
+    for (i, number) in numbers.enumerate() {
+        let _ = write!(out, "{}{number}", if i > 0 { "," } else { "" });
+    }
+    out.push(']');
+}
+
+fn is_properties(kind: u16) -> bool {
+    matches!(kind, 0xf00b | 0xf121 | 0xf122)
+}
+
+/// How a shape looks: `[number, value]`, where some values are texts
+fn properties(atom: &Atom, out: &mut String) {
+    let count = usize::from(atom.instance).min(atom.data.len() / 6);
+    let (table, mut more) = atom.data.split_at(count * 6);
+    for (i, property) in table.chunks_exact(6).enumerate() {
+        let id = u16::from_le_bytes([property[0], property[1]]);
+        let value = u32::from_le_bytes([property[2], property[3], property[4], property[5]]);
+        let _ = write!(out, "{}[{},", if i > 0 { "," } else { "" }, id & 0x3fff);
+        if id & 0x8000 == 0 {
+            let _ = write!(out, "{}]", value as i32);
+            continue;
+        }
+        let data;
+        (data, more) = more.split_at((value as usize).min(more.len()));
+        match id & 0x3fff {
+            // the words of WordArt and its font, and the name, the text for the blind and the tip
+            0x00c0 | 0x00c5 | 0x0105 | 0x0380 | 0x0381 | 0x038d => {
+                let mut text = String::new();
+                utf16(data, &mut text);
+                quote(text.trim_end_matches('\0'), out);
+            }
+            // where a click on it goes
+            0x0382 => match link_target(&mut Record::of(data).reader(20)) {
+                Some(target) => quote(&target, out),
+                None => out.push_str("null"),
+            },
+            _ => out.push_str("null"),
+        }
+        out.push(']');
+    }
+}

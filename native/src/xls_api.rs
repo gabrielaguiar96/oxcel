@@ -1,13 +1,31 @@
 //! The .xls reader for JavaScript. lib/xls is the other side of this file.
 use crate::read::Limits;
+use crate::xls_drawing::Medium;
 use crate::{guard, xls, ReadLimits, ReadSheet, Texts};
 use napi::bindgen_prelude::*;
 use napi::{Env, Task};
 use napi_derive::napi;
 
 #[napi(object)]
+pub struct XlsMedium {
+    pub extension: String,
+    pub data: Buffer,
+}
+
+impl From<Medium> for XlsMedium {
+    fn from(medium: Medium) -> Self {
+        XlsMedium {
+            extension: medium.extension.to_string(),
+            data: medium.data.into(),
+        }
+    }
+}
+
+#[napi(object)]
 pub struct XlsSheet {
     pub meta: String,
+    pub more: String,
+    pub background: Option<XlsMedium>,
     pub cells: ReadSheet,
     pub rows: Uint32Array,
     pub merges: Uint32Array,
@@ -20,6 +38,7 @@ pub struct XlsWorkbook {
     pub strings: Texts,
     pub runs: Uint32Array,
     pub sheets: Vec<XlsSheet>,
+    pub media: Vec<XlsMedium>,
 }
 
 pub struct XlsTask {
@@ -45,12 +64,15 @@ impl Task for XlsTask {
                 .into_iter()
                 .map(|sheet| XlsSheet {
                     meta: sheet.meta,
+                    more: sheet.more,
+                    background: sheet.background.map(XlsMedium::from),
                     cells: sheet.cells.into(),
                     rows: sheet.rows.into(),
                     merges: sheet.merges.into(),
                     links: sheet.links.into(),
                 })
                 .collect(),
+            media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }
 }

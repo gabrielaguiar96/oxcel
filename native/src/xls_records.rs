@@ -49,6 +49,15 @@ impl<'a> Iterator for Records<'a> {
 }
 
 impl<'a> Record<'a> {
+    /// bytes from another place
+    pub fn of(data: &'a [u8]) -> Self {
+        Record {
+            kind: 0,
+            data,
+            more: Vec::new(),
+        }
+    }
+
     pub fn u8(&self, at: usize) -> Option<u8> {
         self.data.get(at).copied()
     }
@@ -63,6 +72,18 @@ impl<'a> Record<'a> {
 
     pub fn f64(&self, at: usize) -> Option<f64> {
         Some(f64::from_le_bytes(self.data.get(at..at + 8)?.try_into().ok()?))
+    }
+
+    /// the records where this one goes on
+    pub fn more(&self) -> &[&'a [u8]] {
+        &self.more
+    }
+
+    /// all the bytes from a position on
+    pub fn whole(&self, at: usize) -> Vec<u8> {
+        let mut bytes = self.data.get(at..).unwrap_or(b"").to_vec();
+        self.more.iter().for_each(|more| bytes.extend_from_slice(more));
+        bytes
     }
 
     /// Reads from a position on, also in the records where this one goes on
@@ -89,6 +110,16 @@ impl<'a> Reader<'a, '_> {
             }
             None => false,
         }
+    }
+
+    /// Leaves the rest of this record
+    pub fn next_record(&mut self) -> Option<()> {
+        self.go_on().then_some(())
+    }
+
+    /// how many records come after this one
+    pub fn left(&self) -> usize {
+        self.more.len()
     }
 
     pub fn is_end(&mut self) -> bool {

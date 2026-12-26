@@ -12,9 +12,12 @@
 use crate::kinds::*;
 use crate::read::{self, Limits, Share, Texts};
 use crate::xls_cfb::{u16_at, Container, MAGIC};
+use crate::xls_drawing::{self as drawing, Drawing, Medium};
+use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
+use crate::xls_rules::Rules;
 use crate::xls_text::{quote, CodePage};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -37,10 +40,15 @@ pub struct Workbook {
     /// index of the string, count, and then a position and a font for each run
     pub runs: Vec<u32>,
     pub sheets: Vec<Sheet>,
+    /// the pictures that the shapes use
+    pub media: Vec<Medium>,
 }
 
 pub struct Sheet {
     pub meta: String,
+    /// what can be long: the shapes and the comments
+    pub more: String,
+    pub background: Option<Medium>,
     pub cells: read::Sheet,
     /// position in `cells.rows`, height, flags and style
     pub rows: Vec<u32>,
@@ -54,7 +62,7 @@ fn damaged<T>(what: &str) -> Result<T> {
     Err(Fail::Error(format!("The .xls file is damaged or incomplete: {what}")))
 }
 
-fn need<T>(value: Option<T>, what: &str) -> Result<T> {
+pub fn need<T>(value: Option<T>, what: &str) -> Result<T> {
     match value {
         Some(value) => Ok(value),
         None => damaged(what),
@@ -66,7 +74,7 @@ fn error<T>(message: &str) -> Result<T> {
 }
 
 /// How much comes out of the file
-struct Budget {
+pub struct Budget {
     file: usize,
     used: usize,
     max: usize,
@@ -74,7 +82,7 @@ struct Budget {
 }
 
 impl Budget {
-    fn spend(&mut self, bytes: usize) -> Result<()> {
+    pub fn spend(&mut self, bytes: usize) -> Result<()> {
         self.used = self.used.saturating_add(bytes);
         if self.used > self.max {
             return Err(Fail::TooBig(self.used - self.file));
@@ -143,6 +151,8 @@ struct Name<'a> {
     text: String,
     is_hidden: bool,
     is_built_in: bool,
+    /// a macro has this name
+    is_macro: bool,
     /// from 1. Zero is the whole workbook
     sheet: u16,
     tokens: &'a [u8],
@@ -157,6 +167,7 @@ struct Globals<'a> {
     runs: Vec<u32>,
     not_read: NotRead,
     styles: u32,
+    drawings: Vec<u8>,
     meta: String,
 }
 
@@ -176,7 +187,7 @@ impl Context {
         Ok(text)
     }
 
-    fn characters(&self, reader: &mut Reader, count: usize, text: &mut String) -> Result<()> {
+    pub fn characters(&self, reader: &mut Reader, count: usize, text: &mut String) -> Result<()> {
         if !self.is_biff8 {
             return match need(reader.narrow(count, &self.page, text), "a text ends too early")? {
                 Known::Yes => Ok(()),
@@ -266,6 +277,7 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
         strings: globals.strings,
         runs: globals.runs,
         sheets,
+        media: drawing::media(&globals.drawings, budget)?,
     })
 }
 
@@ -312,6 +324,7 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
         runs: Vec::new(),
         not_read: NotRead::default(),
         styles: 0,
+        drawings: Vec::new(),
         meta: format!("{{\"biff8\":{is_biff8}"),
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
@@ -336,7 +349,21 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
                 let _ = write!(g.meta, ",\"country\":{}", r.u16(0).unwrap_or(0));
             }
             0x003d => list(&mut g.meta, "window", words(&r, 7)),
-            0x0012 if r.u16(0) == Some(1) => g.not_read.add("workbookProtection", 1),
+            0x0012 | 0x0013 | 0x0019 => {
+                let name = match r.kind {
+                    0x0012 => "protect",
+                    0x0013 => "password",
+                    _ => "protectWindows",
+                };
+                list(&mut g.meta, name, words(&r, 1));
+            }
+            // asks to open it only to read
+            0x005b => {
+                let user = if r.data.len() > 6 { g.context.string(&mut r.reader(4), !is_biff8)? } else { String::new() };
+                list(&mut g.meta, "readOnly", words(&r, 2));
+                g.meta.push_str(",\"readOnlyUser\":");
+                quote(&user, &mut g.meta);
+            }
             0x0092 => {
                 let count = usize::from(r.u16(0).unwrap_or(0));
                 list(&mut g.meta, "palette", (0..count).map_while(|i| r.u32(2 + i * 4)).map(|c| c & 0xff_ffff));
@@ -407,6 +434,13 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
                 g.context.books.push(Book { source, names: Vec::new() });
             }
             0x0018 => name(&mut g, &r)?,
+            0x00eb => {
+                let bytes = r.whole(0);
+                budget.spend(bytes.len())?;
+                g.drawings.extend_from_slice(&bytes);
+                // the pictures are counted when they come out
+                continue;
+            }
             0x00fc => strings(&mut g, &r, budget)?,
             _ => {}
         }
@@ -563,6 +597,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
         text,
         is_hidden: flags & 1 != 0,
         is_built_in,
+        is_macro: flags & 14 != 0,
         sheet,
         tokens,
         extra,
@@ -583,6 +618,7 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         quote(&name.text, meta);
         let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
         match text {
+            _ if name.is_macro => meta.push_str("null"),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
         }
@@ -701,7 +737,7 @@ struct RowInfo {
 }
 
 /// a number in 30 bits
-fn compact(bits: u32) -> f64 {
+pub fn compact(bits: u32) -> f64 {
     let value = if bits & 2 != 0 {
         f64::from(bits as i32 >> 2)
     } else {
@@ -766,6 +802,12 @@ fn sheet<'a>(
     let mut margins = [None; 4];
     // the formula whose text comes in the next record
     let mut waits: Option<usize> = None;
+    let mut drawing = Drawing::default();
+    let mut background = None;
+    let mut notes = Notes::default();
+    let mut rules = Rules::default();
+    let mut filters = Filters::default();
+    let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
     loop {
@@ -773,9 +815,25 @@ fn sheet<'a>(
         if depth > 0 {
             match r.kind {
                 BOF => depth += 1,
-                EOF => depth -= 1,
+                EOF => {
+                    depth -= 1;
+                    if depth == 0 {
+                        drawing.go_on(r.more(), budget)?;
+                    }
+                }
                 _ => {}
             }
+            continue;
+        }
+        // the same things once more, for a view that a user made
+        if matches!(r.kind, 0x01aa | 0x01ab) {
+            if r.kind == 0x01aa {
+                not_read.add("customViews", 1);
+            }
+            is_other_view = r.kind == 0x01aa;
+            continue;
+        }
+        if is_other_view && r.kind != EOF {
             continue;
         }
         match r.kind {
@@ -953,23 +1011,39 @@ fn sheet<'a>(
                 meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
                 quote(&g.context.string(&mut r.reader(0), !g.context.is_biff8)?, &mut meta);
             }
+            // for the first page and for the even ones
+            0x089c if r.data.get(12..28).is_some_and(|view| view.iter().all(|byte| *byte == 0)) => {
+                list(&mut meta, "pages", r.u16(28));
+                let sizes = [30, 32, 34, 36].map(|at| r.u16(at).unwrap_or(0));
+                let mut reader = r.reader(38);
+                meta.push_str(",\"pageTexts\":[");
+                for (i, size) in sizes.into_iter().enumerate() {
+                    if i > 0 {
+                        meta.push(',');
+                    }
+                    let text = if size > 0 { g.context.string(&mut reader, false)? } else { String::new() };
+                    quote(&text, &mut meta);
+                }
+                meta.push(']');
+            }
+            0x0866 if r.data.len() > 14 => not_read.add("headerImages", 1),
             0x0083 => list(&mut meta, "centerX", words(&r, 1)),
             0x0084 => list(&mut meta, "centerY", words(&r, 1)),
             0x002a => list(&mut meta, "headings", words(&r, 1)),
             0x002b => list(&mut meta, "gridLines", words(&r, 1)),
             0x0081 => list(&mut meta, "options", words(&r, 1)),
-            0x001b => {
-                let size = if g.context.is_biff8 { 6 } else { 2 };
-                let count = usize::from(r.u16(0).unwrap_or(0));
-                list(&mut meta, "rowBreaks", (0..count).map_while(|i| r.u16(2 + i * size)));
+            0x001a | 0x001b => {
+                // a break, and where it starts and ends, or only the break in Excel 5.0
+                let name = if r.kind == 0x001b { "rowBreaks" } else { "colBreaks" };
+                let count = usize::from(r.u16(0).unwrap_or(0)) * if g.context.is_biff8 { 3 } else { 1 };
+                list(&mut meta, name, (0..count).map_while(|i| r.u16(2 + i * 2)));
             }
-            0x001a => not_read.add("columnBreaks", usize::from(r.u16(0).unwrap_or(0))),
 
             // protection
             0x0012 => list(&mut meta, "protect", words(&r, 1)),
             0x0063 => list(&mut meta, "protectObjects", words(&r, 1)),
             0x00dd => list(&mut meta, "protectScenarios", words(&r, 1)),
-            0x0013 if r.u16(0).unwrap_or(0) != 0 => not_read.add("sheetPassword", 1),
+            0x0013 if r.u16(0).unwrap_or(0) != 0 => list(&mut meta, "password", words(&r, 1)),
             0x0867 if r.u16(12) == Some(2) => list(&mut meta, "allow", r.u32(19)),
 
             0x01b8 => match link(&r) {
@@ -982,23 +1056,50 @@ fn sheet<'a>(
 
             // what lib/xls does not know yet
             0x009d => meta.push_str(",\"hasFilter\":1"),
-            0x009e => not_read.add("filterCriteria", 1),
-            0x001c => not_read.add("comments", 1),
-            0x01be => not_read.add("dataValidations", 1),
-            0x01b0 | 0x0879 => not_read.add("conditionalFormattings", 1),
+            0x009e => {
+                if !filters.old(&g.context, &r, budget)? {
+                    not_read.add("filterCriteria", 1);
+                }
+            }
+            0x087e => filters.new_one(&r, budget)?,
+            0x087f => filters.go_on(&g.context, &r, budget)?,
+            0x001c => notes.add(&g.context, &r, budget)?,
+            0x01be => {
+                if !rules.validation(&g.context, &r, budget)? {
+                    not_read.add("dataValidations", 1);
+                }
+            }
+            0x01b0 | 0x0879 => rules.group(&r, r.kind == 0x0879, budget)?,
+            0x01b1 | 0x087a => {
+                if !rules.rule(&g.context, &r, r.kind == 0x087a, budget)? {
+                    not_read.add("conditionalFormattings", 1);
+                }
+            }
+            0x087b => rules.more(&r, budget)?,
             0x00b0 => not_read.add("pivotTables", 1),
             0x0872 | 0x0878 => not_read.add("tables", 1),
-            0x00af => not_read.add("scenarios", 1),
-            0x00e9 => not_read.add("images", 1),
+            0x00ae => list(&mut meta, "scenario", words(&r, 3).skip(1)),
+            0x00af => {
+                if !filters.scenario(&g.context, &r, budget)? {
+                    not_read.add("scenarios", 1);
+                }
+            }
+            0x00e9 => match drawing::background(&r, budget)? {
+                Some(medium) => background = Some(medium),
+                None => not_read.add("images", 1),
+            },
+            0x00ec => drawing.add(&r, budget)?,
+            0x005d if g.context.is_biff8 => drawing.object(&r, budget)?,
             0x005d => match r.u16(4) {
                 // a chart is here once more, and so are a comment and the arrow of a list
                 Some(5 | 0x19 | 0x14) => {}
                 Some(8) => not_read.add("images", 1),
                 _ => not_read.add("shapes", 1),
             },
+            0x01b6 => drawing.text(&r, budget)?,
             _ => {}
         }
-        if matches!(r.kind, 0x0014 | 0x0015 | 0x001b) {
+        if matches!(r.kind, 0x0014 | 0x0015 | 0x001a | 0x001b | 0x089c) {
             budget.spend(r.data.len() * 6)?;
         }
         // A sheet has each of these once, and a hostile file many times
@@ -1042,8 +1143,20 @@ fn sheet<'a>(
     meta.push(']');
     not_read.json(&mut meta);
     meta.push('}');
+    let more = format!(
+        "{{\"shapes\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}]}}",
+        drawing.json(budget)?,
+        notes.json,
+        rules.validations,
+        rules.conditions,
+        filters.old,
+        filters.new,
+        filters.scenarios
+    );
     Ok(Sheet {
         meta,
+        more,
+        background,
         cells: out,
         rows: row_info,
         merges,
@@ -1058,6 +1171,58 @@ fn number(cells: &mut Cells, strings: &mut Texts, at: (u16, u16), style: u16, va
     // Excel has no such numbers
     let index = budget.push(strings, "#NUM!")?;
     cells.add(at, style, ERROR, index, budget)
+}
+
+/// The comments: `[row, column, flags, shape, author, text]`. The text is in the shape, but Excel 5.0
+/// has it here
+#[derive(Default)]
+struct Notes {
+    json: String,
+    /// how much of the last text comes in other records
+    left: usize,
+}
+
+impl Notes {
+    fn add(&mut self, context: &Context, r: &Record, budget: &mut Budget) -> Result<()> {
+        let what = "a comment is cut";
+        let [row, col, third] = [0, 2, 4].map(|at| r.u16(at));
+        let (row, col, third) = (need(row, what)?, need(col, what)?, need(third, what)?);
+        let mut text = String::new();
+        if context.is_biff8 {
+            let id = need(r.u16(6), what)?;
+            // some programs write nothing if there is no author
+            if r.data.len() > 8 {
+                text = context.string(&mut r.reader(8), false)?;
+            }
+            budget.spend(text.len() + 1000)?;
+            separate(&mut self.json);
+            let _ = write!(self.json, "[{row},{col},{third},{id},");
+            quote(&text, &mut self.json);
+            self.json.push(']');
+            return Ok(());
+        }
+        let goes_on = row == 0xffff;
+        if goes_on && self.left == 0 {
+            return Ok(());
+        }
+        if !goes_on {
+            self.left = usize::from(third);
+            budget.spend(1000)?;
+            separate(&mut self.json);
+            let _ = write!(self.json, "[{row},{col},0,0,\"\",\"\"]");
+        }
+        let count = self.left.min(r.data.len().saturating_sub(6));
+        context.characters(&mut r.reader(6), count, &mut text)?;
+        self.left -= count;
+        budget.spend(text.len())?;
+        // before the quote and the bracket
+        let mut quoted = String::new();
+        quote(&text, &mut quoted);
+        self.json.truncate(self.json.len() - 2);
+        self.json.push_str(&quoted[1..]);
+        self.json.push(']');
+        Ok(())
+    }
 }
 
 /// the fonts after a text in a cell
@@ -1238,10 +1403,13 @@ fn separate_merges(mut merges: Vec<[u16; 4]>, not_read: &mut NotRead, budget: &m
 
 /// Where a link goes. MS-XLS 2.4.140 and MS-OSHARED 2.3.7.1
 fn link(r: &Record) -> Option<([u16; 4], String)> {
+    let range = [r.u16(0)?, r.u16(4)?, r.u16(2)?, r.u16(6)?];
+    link_target(&mut r.reader(28)).map(|target| (range, target))
+}
+
+pub fn link_target(reader: &mut Reader) -> Option<String> {
     const URL: [u8; 4] = [0xe0, 0xc9, 0xea, 0x79];
     const FILE: [u8; 4] = [0x03, 0x03, 0x00, 0x00];
-    let range = [r.u16(0)?, r.u16(4)?, r.u16(2)?, r.u16(6)?];
-    let mut reader = r.reader(28);
     let flags = reader.u32()?;
     let text = |reader: &mut Reader, bytes: usize| -> Option<String> {
         let mut text = String::new();
@@ -1256,20 +1424,20 @@ fn link(r: &Record) -> Option<([u16; 4], String)> {
     let mut target = String::new();
     // the text to show, and the window
     if flags & 0x10 != 0 {
-        string(&mut reader)?;
+        string(reader)?;
     }
     if flags & 0x80 != 0 {
-        string(&mut reader)?;
+        string(reader)?;
     }
     if flags & 0x101 == 0x101 {
-        target = string(&mut reader)?;
+        target = string(reader)?;
     } else if flags & 1 != 0 {
         let id: [u8; 4] = [reader.u8()?, reader.u8()?, reader.u8()?, reader.u8()?];
         reader.skip(12)?;
         match id {
             URL => {
                 let bytes = reader.u32()? as usize;
-                target = text(&mut reader, bytes)?;
+                target = text(reader, bytes)?;
             }
             FILE => {
                 let up = reader.u16()?;
@@ -1281,7 +1449,7 @@ fn link(r: &Record) -> Option<([u16; 4], String)> {
                 if reader.u32()? > 0 {
                     let bytes = reader.u32()? as usize;
                     reader.skip(2)?;
-                    target = text(&mut reader, bytes)?;
+                    target = text(reader, bytes)?;
                 }
                 target = "..\\".repeat(usize::from(up.min(64))) + &target;
             }
@@ -1289,9 +1457,9 @@ fn link(r: &Record) -> Option<([u16; 4], String)> {
         }
     }
     if flags & 8 != 0 {
-        target = format!("{target}#{}", string(&mut reader)?);
+        target = format!("{target}#{}", string(reader)?);
     }
-    (!target.is_empty()).then_some((range, target))
+    (!target.is_empty()).then_some(target)
 }
 
 /// Finds the cells of a link. False if there is none for it: ExcelJS has a link in place of a
