@@ -3,6 +3,7 @@
 const JSZip = require('jszip');
 const {build, check, chart, drawing, anchor, chartFrame, rels, types} = require('./package');
 const {THREAD, MAIN, SHEET, REL} = require('./everything');
+const {patch, fileOf, SHEET: SHEET1} = require('./edit-xml');
 const {load, write, all, loadAll, replace, features, sheetText, byType, only, MACROS} = require('./kept');
 
 const ExcelJS = verquire('exceljs');
@@ -532,5 +533,24 @@ describe('sheets that are selected together', () => {
     const wb = await loadAll();
     wb.addWorksheet('Copy').model = {...wb.getWorksheet('Data').model, name: 'Copy'};
     expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+  });
+});
+
+describe('a picture in the header', () => {
+  it('stays in a sheet without notes', async () => {
+    const target = 'vmlDrawing1.vml';
+    const vml = '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape id="LH" style="width:20pt;height:20pt"/></xml>';
+    const buffer = await patch(await fileOf([[1]]), {
+      [SHEET1]: xml => xml.replace('</worksheet>', '<legacyDrawingHF r:id="rId1"/></worksheet>'),
+      'xl/worksheets/_rels/sheet1.xml.rels': rels({rId1: ['vmlDrawing', `../drawings/${target}`]}),
+      [`xl/drawings/${target}`]: vml,
+      '[Content_Types].xml': xml =>
+        xml.replace(/(<Types[^>]*>)/, '$1<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>'),
+    });
+    const file = await write(await load(buffer), {});
+    const text = sheetText(file, 'S');
+    expect(text).to.include('<legacyDrawingHF r:id=');
+    expect(text).not.to.include('<legacyDrawing ');
+    expect(only(file, /vmlDrawing/)).to.include('id="LH"');
   });
 });
