@@ -509,13 +509,16 @@ describe('the .xls of Excel 97 to 2003', () => {
       const cells = cat(u8(0x25), u16(1, 4, 0xc001, 0xc001));
       const sum = cat(u8(0x19, 0x10), u16(0));
       // two cells have the words, and the last one is over the data
-      const two = cat(u32(0x80000002), u16(0, 0xc000, 1, 0xc003));
+      const two = cat(u32(0x80000002), u16(0, 0, 1, 3));
+      // only the first number says that they stay where they are
+      const fixed = cat(u32(2), u16(0, 0xc000, 1, 0xc003));
       const formulas = {
         'SUM(B2:B5)': [cat(word(0x0a, 0, 1), cells, sum)],
         'SUM(B2:B5) ': [cat(word(0x0b, 9, 9), cells, sum), two],
         'B8*$C8': [cat(word(0x07, 0, 1), word(0x07, 0, 2, 0), u8(5))],
         'A3+A$4': [cat(word(0x06, 2, 1, 0xc000), word(0x06, 3, 1, 0), u8(3))],
         'D8': [word(0x0f, 9, 9), two],
+        '$D8': [word(0x0f, 9, 9, 0), fixed],
         'B3': [cat(word(0x03, 0, 1), word(0x02, 2, 0), u8(0x0f))],
         'SUM($B$3)': [cat(word(0x02, 2, 0, 0), word(0x03, 0, 1, 0), u8(0x0f), sum)],
         'D3': [cat(word(0x0d, 9, 9), word(0x02, 2, 0), u8(0x0f)), two],
@@ -529,6 +532,8 @@ describe('the .xls of Excel 97 to 2003', () => {
       }
       const unknown = {
         'a column that ends where nobody knows': [cat(word(0x03, 0, 1), sum)],
+        'something around a column': [cat(word(0x03, 0, 1), u8(0x15), word(0x02, 2, 0), u8(0x0f))],
+        'something around a row': [cat(word(0x03, 0, 1), word(0x02, 2, 0), u8(0x14, 0x0f))],
         'two columns': [cat(word(0x03, 0, 1), word(0x03, 0, 2), u8(0x0f))],
         'words that are not there': [word(0x0f, 0, 0)],
         'words that are cut': [word(0x0f, 0, 0), u32(0x3fffffff)],

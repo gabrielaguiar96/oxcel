@@ -517,15 +517,17 @@ impl Decoder<'_> {
     fn label(&mut self, tokens: &mut Tokens, extra: &mut Tokens) -> Result<()> {
         let kind = tokens.u8()?;
         let mut cell = self.cell(tokens, false)?;
+        // one of the flags is that the words have quotes, and the other is for the row and the column
+        let mut is_relative = cell.flags & ROW_RELATIVE != 0;
         if matches!(kind, 0x0b | 0x0d | 0x0f) {
             // more than one cell has the words, and the last one is next to the data
-            let count = extra.u32()? & 0x3fff_ffff;
-            let bytes = extra.take((count as usize).checked_mul(4).ok_or(Why::Unknown)?)?;
+            let count = extra.u32()?;
+            is_relative = count >> 31 != 0;
+            let bytes = extra.take(((count & 0x3fff_ffff) as usize).checked_mul(4).ok_or(Why::Unknown)?)?;
             let last = bytes.len().checked_sub(4).ok_or(Why::Unknown)?;
             cell = self.cell(&mut Tokens(&bytes[last..]), false)?;
         }
-        // one of the flags is that the words have quotes, and the other is for the row and the column
-        cell.flags = if cell.flags & ROW_RELATIVE != 0 { ROW_RELATIVE | COL_RELATIVE } else { 0 };
+        cell.flags = if is_relative { ROW_RELATIVE | COL_RELATIVE } else { 0 };
         match kind {
             // the reference comes next
             0x0a | 0x0b => {}
@@ -557,7 +559,9 @@ impl Decoder<'_> {
         let [.., one, two] = &self.labels[..] else {
             return false;
         };
-        if one.start != first || two.start != second || one.is_col == two.is_col {
+        // with something around one of them it is another thing
+        let is_alone = self.out[first..].trim().is_empty();
+        if !is_alone || one.start != first || two.start != second || one.is_col == two.is_col {
             return false;
         }
         let (row, col) = if one.is_col { (two.cell, one.cell) } else { (one.cell, two.cell) };
