@@ -224,6 +224,32 @@ describe('how a picture looks', () => {
     expect((await looks(old => old.replace(/<xdr:spPr>.*<\/xdr:spPr>/, '<xdr:spPr/>'))).xml).to.include('<a:prstGeom prst="rect">');
   });
 
+  it('can be only decoration', async () => {
+    const {wb, ws, add} = create();
+    const id = add(PNG);
+    ws.addImage(id, 'A1:B2');
+    ws.addImage(id, 'C1:D2');
+    const mark =
+      '<a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext>';
+    const read = async change => {
+      const again = await load(
+        await patchFile(await wb.xlsx.writeBuffer(), {[DRAWING1]: xml => xml.replace('</a:extLst>', `${change}</a:extLst>`)})
+      );
+      return [again, (await write(again)).text(DRAWING1)];
+    };
+    const [again, xml] = await read(mark);
+    // only the first one
+    expect(xml.split('</xdr:pic>')[0]).to.include(`${mark}</a:extLst></xdr:cNvPr>`);
+    expect(xml.split(mark)).to.have.length(2);
+    expect(xml.match(/<a:extLst>/g)).to.have.length(2);
+
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('S').model = again.worksheets[0].model;
+    expect((await write(other)).text(DRAWING1).split(mark)).to.have.length(2);
+
+    expect((await read(mark.replace('val="1"', 'val="0"')))[1]).not.to.include('adec');
+  });
+
   it('is nothing new in the model', async () => {
     const {wb, ws, add} = create();
     ws.addImage(add(PNG), {tl: {col: 1, row: 1}, ext: {width: 40, height: 20}});
