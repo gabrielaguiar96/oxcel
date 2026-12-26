@@ -1,5 +1,8 @@
 // A part of a file can be longer than the longest string of Node, 512 MB. The engines read and write
 // its texts in pieces. Here the longest string is short, so that the files are small
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const {load, texts, patch, fileOf, SHEET, STRINGS} = require('./files');
 
 const engines = verquire('engine');
@@ -70,6 +73,32 @@ describe('a part that is too long for a string', () => {
       else process.env.OXCEL_MAX_UNPACKED_MB = before;
     }
   });
+
+  if (engines.engine.name === 'rust') {
+    it('needs no new binary for the other files', async () => {
+      // what a binary of an older version knows
+      const binary = path.join(os.tmpdir(), `oxcel-older-${process.pid}.js`);
+      fs.writeFileSync(
+        binary,
+        `exports.read = async () => [{name: 'a', strings: {text: 'onetwo', ends: [3, 6]}, xml: []}];
+         exports.write = async parts => parts;`
+      );
+      const {OXCEL_BINARY: before} = process.env;
+      process.env.OXCEL_BINARY = binary;
+      try {
+        const older = verquire('engine/native')();
+        const [{strings}] = await older.read(Buffer.alloc(0), {});
+        expect([strings.get(0), strings.get(1)]).to.deep.equal(['one', 'two']);
+        const list = ['one', 'two'];
+        const [part] = await older.write([{name: 'a', data: {strings: {count: 2, list, rich: new Map()}}}], 1);
+        expect(part.strings.list).to.deep.equal({text: 'one\ntwo\n', lengths: new Uint32Array([3, 3])});
+      } finally {
+        if (before === undefined) delete process.env.OXCEL_BINARY;
+        else process.env.OXCEL_BINARY = before;
+        fs.unlinkSync(binary);
+      }
+    });
+  }
 
   if (engines.engine.name !== 'js') return;
 

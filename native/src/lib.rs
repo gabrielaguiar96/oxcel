@@ -75,15 +75,17 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
 
 #[napi(object)]
 pub struct Texts {
-    /// more than one if they are too long for a string of JavaScript
-    pub text: Vec<String>,
+    pub text: String,
+    /// what comes after `text`, if all of it is too long for a string of JavaScript
+    pub more: Option<Vec<String>>,
     pub ends: Uint32Array,
 }
 
 impl From<read::Texts> for Texts {
     fn from(texts: read::Texts) -> Self {
         Texts {
-            text: std::iter::once(texts.text).chain(texts.more).collect(),
+            text: texts.text,
+            more: (!texts.more.is_empty()).then_some(texts.more),
             ends: texts.ends.into(),
         }
     }
@@ -275,8 +277,9 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
 /// that keeps the surrogates of two strings apart
 #[napi(object)]
 pub struct JoinedTexts {
-    /// more than one if they are too long for a string of JavaScript
-    pub text: Vec<String>,
+    pub text: String,
+    /// what comes after `text`, if all of it is too long for a string of JavaScript
+    pub more: Option<Vec<String>>,
     pub lengths: Uint32Array,
 }
 
@@ -302,14 +305,14 @@ pub(crate) fn bytes_of(text: &[u8], units: usize) -> usize {
 
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
-        let mut pieces = self.text.iter();
-        let (mut text, mut at) = ("", 0);
+        let mut more = self.more.iter().flatten();
+        let (mut text, mut at) = (self.text.as_str(), 0);
         self.lengths
             .iter()
             .map(|length| {
                 // there is a character after each string, so this is the end of a piece
                 if at == text.len() {
-                    text = pieces.next().map_or("", String::as_str);
+                    text = more.next().map_or("", String::as_str);
                     at = 0;
                 }
                 let from = at;
