@@ -1,3 +1,6 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const {PassThrough, Readable} = require('stream');
 const dayjs = require('dayjs');
 const {random} = require('./random-sheet');
@@ -112,6 +115,44 @@ describe('CSV', () => {
       expect(ws.rowCount).to.equal(5000);
       // it was 25 times as much
       expect(Date.now() - start).to.be.below(1000);
+    });
+  });
+
+  describe('encoding', () => {
+    const book = () => {
+      const wb = new ExcelJS.Workbook();
+      wb.addWorksheet('a').addRows([['ção', 'é'], ['ü', 1]]);
+      return wb;
+    };
+    const TEXT = 'ção,é\nü,1';
+
+    ['latin1', 'utf16le', 'utf8', undefined].forEach(encoding => {
+      it(`${encoding} in writeBuffer, writeFile and write`, async () => {
+        const expected = Buffer.from(TEXT, encoding);
+        const options = encoding && {encoding};
+        expect((await book().csv.writeBuffer(options)).equals(expected)).to.equal(true);
+
+        const filename = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-csv-')), 'a.csv');
+        await book().csv.writeFile(filename, options);
+        expect(fs.readFileSync(filename).equals(expected)).to.equal(true);
+
+        const chunks = [];
+        const stream = new PassThrough();
+        stream.on('data', chunk => chunks.push(chunk));
+        await book().csv.write(stream, options);
+        expect(Buffer.concat(chunks).equals(expected)).to.equal(true);
+      });
+    });
+
+    it('with a byte order mark', async () => {
+      const buffer = await book().csv.writeBuffer({encoding: 'utf16le', formatterOptions: {writeBOM: true}});
+      expect(buffer.equals(Buffer.from(`\ufeff${TEXT}`, 'utf16le'))).to.equal(true);
+    });
+
+    ['gbk', 'base64', 'hex'].forEach(encoding => {
+      it(`${encoding}, not one for a text file: UTF-8, as before`, async () => {
+        expect((await book().csv.writeBuffer({encoding})).toString()).to.equal(TEXT);
+      });
     });
   });
 });

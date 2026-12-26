@@ -111,6 +111,7 @@ All are environment variables, and all are optional.
 - `WorkbookWriter` keeps some things that ExcelJS loses: the rich texts with `useSharedStrings` (there they all become the first one), the clones of a shared formula in later rows, icon sets with mixed icons, and `views`, `properties` or `pageSetup` that you change after `addWorksheet` and before the first committed row.
 - `useSharedStrings: false` works in `xlsx.writeFile`, `write` and `writeBuffer`: the texts are in the sheets.
 - `WorkbookReader` gives what ExcelJS loses: the names of the sheets in files of openpyxl, the dates (with `styles: 'cache'`) if the styles come after the sheets, `hidden` of rows and columns, `worksheet.columns`, and the result of a formula that is an error or `true`/`false` (there it is `NaN`, 1 or 0).
+- In CSV, `parserOptions.headers` works (there it is an error), a field with nothing but spaces stays a text (there it is 0), and `encoding` can be `latin1` or `utf16le` in all three ways to write (there it is always UTF-8).
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.

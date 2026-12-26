@@ -2280,7 +2280,7 @@ Options supported when writing to a CSV file.
 | ---------------- | ----------- | ----------- | ----------- |
 | dateFormat       |     N       |  String     | Specify the date encoding format of dayjs. |
 | dateUTC          |     N       |  Boolean    | Specify whether ExcelJS uses `dayjs.utc ()` to convert time zone for parsing dates. |
-| encoding         |     N       |  String     | Specify file encoding format. (Only applies to `.writeFile`.) |
+| encoding         |     N       |  String     | `utf8` (the default), `utf16le` or `latin1`. Any other is written as `utf8`. For Excel, `formatterOptions: {writeBOM: true}` helps with `utf8` and `utf16le`. |
 | includeEmptyRows |     N       |  Boolean    | Specifies whether empty rows can be written. |
 | map              |     N       |  Function   | Custom Array.prototype.map() callback function for processing row values. |
 | sheetName        |     N       |  String     | Specify worksheet name. |
