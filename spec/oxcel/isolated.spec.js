@@ -660,6 +660,47 @@ describe('Reading in another process', () => {
     });
   });
 
+  describe('a file that is no Excel file', () => {
+    const messageOf = async (source, ask = errorOf) => {
+      const {code, message} = await ask(source);
+      return `${code} ${message}`;
+    };
+    const zipOf = files => {
+      const zip = verquire('engine/zip');
+      return zip.build(files.map(([name, text]) => ({name, method: 0, crc: 0, size: text.length, data: [Buffer.from(text)]})));
+    };
+    const types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>';
+    const files = {
+      'an .ods': [zipOf([['mimetype', 'application/vnd.oasis.opendocument.spreadsheet'], ['content.xml', '<a/>']]), '.ods'],
+      'an .xlsb': [zipOf([['[Content_Types].xml', types], ['xl/workbook.bin', 'x']]), '.xlsb'],
+      'a web page': [Buffer.from('\ufeff\r\n<!DOCTYPE html>\n<html lang="pt"><table><tr><td>1'), 'web page'],
+      'a table of a web page in UTF-16': [Buffer.from('\ufeff<table border="1"><tr><td>1', 'utf16le'), 'web page'],
+      'an XML Spreadsheet 2003': [
+        Buffer.from('<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"/>'),
+        'XML Spreadsheet 2003',
+      ],
+      'a CSV without its format': [Buffer.from('nome;a\xe7\xe3o\r\n1;2', 'latin1'), "format: 'csv'"],
+      'a file without a byte': [Buffer.alloc(0), 'is empty'],
+    };
+    Object.entries(files).forEach(([name, [bytes, words]]) => {
+      it(`says that it is ${name}`, async () => {
+        const file = path.join(folder(), 'a.xls');
+        fs.writeFileSync(file, bytes);
+        const list = source => listSheets(source).catch(error => error);
+        for (const message of [await messageOf(bytes), await messageOf(file), await messageOf(file, list)]) {
+          expect(message).to.match(/^OXCEL_INVALID_FILE /).and.include(words);
+        }
+      });
+    });
+
+    it('has the error of an ordinary read if nobody knows what it is', async () => {
+      for (const bytes of [Buffer.from('%PDF-1.7\n1 0 obj'), Buffer.from([1, 2, 3, 4]), (await fileOf([[1]])).slice(0, 500)]) {
+        const {message} = await load(bytes).catch(error => error);
+        expect(await messageOf(bytes)).to.equal(`OXCEL_INVALID_FILE ${message}`);
+      }
+    });
+  });
+
   describe('a damaged file', () => {
     const JSZip = require('jszip');
     const THEME = 'xl/theme/theme1.xml';
@@ -1134,6 +1175,26 @@ describe('Reading in another process', () => {
       const {stdout, status} = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: 10000});
       expect([status, stdout.trim().split('\n').pop()]).to.deep.equal([0, '2']);
     });
+  });
+
+  it('has a warning if the system refuses the second limit of the memory', async function() {
+    if (!isRust) this.skip();
+    const {platform} = process;
+    const real = process.env.OXCEL_BINARY || path.join(ROOT, `native/oxcel.${verquire('engine/platform')()}.node`);
+    const binary = path.join(folder(), 'binary.js');
+    const other = `const real = require(${JSON.stringify(path.resolve(real))});
+      module.exports = Object.assign(Object.create(real), real, {confine: (...args) => real.confine(...args) && false});`;
+    fs.writeFileSync(binary, other);
+    const file = await fileOf([[1]]);
+    const featuresOf = async source => {
+      const {warnings} = await listSheets(file);
+      for await (const block of readRows(...source)) expect(block.warnings.slice(0, warnings.length)).to.deep.equal(warnings);
+      return warnings.map(({feature}) => feature);
+    };
+    const csv = [Buffer.from('1,2'), {format: 'csv'}];
+    for (const source of [[file], csv]) expect(await featuresOf(source), platform).to.deep.equal([]);
+    process.env.OXCEL_BINARY = binary;
+    for (const source of [[file], csv]) expect(await featuresOf(source)).to.deep.equal(['memory']);
   });
 
   it('works in a server that is bundled, on another machine', function() {

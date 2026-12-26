@@ -2129,7 +2129,8 @@ export interface RowBlock<Value = CellValue> {
 	formulasWithoutResult: number;
 	/**
 	 * what the file has and the read does not, as in `Workbook.warnings`. The same list in each block.
-	 * The feature `encoding` is for a CSV whose letters are wrong
+	 * The feature `encoding` is for a CSV whose letters are wrong, and `memory` for a system that
+	 * refused the second limit of the memory
 	 */
 	warnings: WorkbookWarning[];
 	/** how a CSV was read. Not there for an Excel file */
@@ -2153,7 +2154,12 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
 	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
-): Promise<{sheets: SheetInfo[]; hasMacros: boolean}>;
+): Promise<{
+	sheets: SheetInfo[];
+	hasMacros: boolean;
+	/** only those about the process. `readRows` has those about the file */
+	warnings: WorkbookWarning[];
+}>;
 
 /** The error of `readRows` and `listSheets`. A file that is not there has the code of the system, like ENOENT */
 export class IsolatedReadError extends Error {
