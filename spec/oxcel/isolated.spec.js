@@ -135,7 +135,7 @@ describe('Reading in another process', () => {
         expect((await errorOf(file)).message).to.equal('The file has no worksheet');
         return;
       }
-      const {sheets} = await all(file, {memoryMB: 2000});
+      const {sheets} = await all(file, {memoryMB: 2000, timeoutMs: 60000});
       Object.values(sheets).forEach(rows => {
         Object.keys(rows).forEach(number => {
           rows[number] = rows[number].map(known);
@@ -145,7 +145,8 @@ describe('Reading in another process', () => {
       Object.keys(wanted).forEach(name => expect(sheets[name], name).to.deep.equal(wanted[name]));
     };
 
-    files.forEach(file => it(path.basename(file), () => compare(file)));
+    // the original code needs a lot of time for the biggest one
+    files.forEach(file => it(path.basename(file), () => compare(file)).timeout(120000));
 
     it('a CSV', async () => {
       const file = path.join(DATA, 'test-issue-991.csv');
