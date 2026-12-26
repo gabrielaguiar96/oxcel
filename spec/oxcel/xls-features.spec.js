@@ -509,7 +509,7 @@ describe('what an .xls has around its cells', () => {
       expect(xml).to.include('view="pageLayout"');
     });
 
-    it('a view of one user is a warning, and changes nothing', async () => {
+    it('a damaged view of a user is a warning, and changes nothing', async () => {
       const {workbook, sheet} = await save([
         record(0x26, f64(0.5)),
         record(0x1aa, Buffer.alloc(48)),

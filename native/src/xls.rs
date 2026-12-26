@@ -22,6 +22,7 @@ use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_text::{hex, quote, CodePage};
+use crate::xls_views::{self as views, Views};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -76,7 +77,7 @@ pub struct Sheet {
     pub links: Vec<u32>,
 }
 
-fn damaged<T>(what: &str) -> Result<T> {
+pub fn damaged<T>(what: &str) -> Result<T> {
     Err(Fail::Error(format!("The .xls file is damaged or incomplete: {what}")))
 }
 
@@ -121,10 +122,10 @@ impl Budget {
 
 /// what is in the file and does not go to the workbook, and how many of it
 #[derive(Default)]
-struct NotRead(Vec<(&'static str, usize)>);
+pub struct NotRead(Vec<(&'static str, usize)>);
 
 impl NotRead {
-    fn add(&mut self, what: &'static str, count: usize) {
+    pub fn add(&mut self, what: &'static str, count: usize) {
         match self.0.iter_mut().find(|known| known.0 == what) {
             Some(known) => known.1 += count,
             None if count > 0 => self.0.push((what, count)),
@@ -142,7 +143,7 @@ impl NotRead {
 }
 
 /// adds `,"name":[1,2]`
-fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIterator<Item = T>) {
+pub fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIterator<Item = T>) {
     let _ = write!(out, ",\"{name}\":[");
     for (i, number) in numbers.into_iter().enumerate() {
         let _ = write!(out, "{}{number}", if i > 0 { "," } else { "" });
@@ -150,7 +151,7 @@ fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIt
     out.push(']');
 }
 
-fn words<'r>(record: &'r Record, count: usize) -> impl Iterator<Item = u16> + 'r {
+pub fn words<'r>(record: &'r Record, count: usize) -> impl Iterator<Item = u16> + 'r {
     (0..count).map_while(|i| record.u16(i * 2))
 }
 
@@ -439,6 +440,7 @@ fn globals<'a>(
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
     let mut looks = Looks::default();
     let mut own_looks = String::new();
+    let mut own_views = String::new();
     let mut names = Vec::new();
     if is_bare {
         // there is only a sheet
@@ -465,6 +467,12 @@ fn globals<'a>(
                 let _ = write!(g.meta, ",\"country\":{}", r.u16(0).unwrap_or(0));
             }
             0x003d => list(&mut g.meta, "window", words(&r, 7)),
+            // the numbers that the views have for the sheets
+            0x013d => list(&mut g.meta, "sheetIds", words(&r, r.data.len() / 2)),
+            0x01a9 => match views::of_workbook(&g.context, &r, &mut own_views, budget) {
+                Some(result) => result?,
+                None => g.not_read.add("customViews", 1),
+            },
             0x0012 | 0x0013 | 0x0019 => {
                 let name = match r.kind {
                     0x0012 => "protect",
@@ -635,7 +643,7 @@ fn globals<'a>(
     }
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
-    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}]", looks.json());
+    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}],\"views\":[{own_views}]", looks.json());
     style_names(&names, &mut g.meta);
     let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
     Ok(g)
@@ -1109,7 +1117,7 @@ fn sheet<'a>(
     let mut rules = Rules::default();
     let mut filters = Filters::default();
     let mut extras = Extras::default();
-    let mut is_other_view = false;
+    let mut views = Views::default();
     // a chart in the sheet has records of its own
     let mut depth = 0;
     let mut chart = Chart::default();
@@ -1120,6 +1128,10 @@ fn sheet<'a>(
     let is_chart = bound.kind == 2;
     loop {
         let r = need(records.next(), "the end of a sheet is not there")?;
+        // the same things once more, for a view that a user made
+        if depth == 0 && views.add(&g.context, &r, &mut media, &mut not_read, budget)? {
+            continue;
+        }
         if is_chart && depth == 0 && chart.add(&g.context, &r, budget)? {
             continue;
         }
@@ -1167,17 +1179,6 @@ fn sheet<'a>(
                 }
                 _ => {}
             }
-            continue;
-        }
-        // the same things once more, for a view that a user made
-        if matches!(r.kind, 0x01aa | 0x01ab) {
-            if r.kind == 0x01aa {
-                not_read.add("customViews", 1);
-            }
-            is_other_view = r.kind == 0x01aa;
-            continue;
-        }
-        if is_other_view && r.kind != EOF {
             continue;
         }
         match r.kind {
@@ -1354,42 +1355,13 @@ fn sheet<'a>(
                     }
                 }
             }
-            0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
-            0x00a1 => {
-                let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
-                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more));
-            }
-            0x0014 | 0x0015 if !r.data.is_empty() => {
-                meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
-                quote(&g.context.string(&mut r.reader(0), !g.context.is_biff8)?, &mut meta);
-            }
-            // for the first page and for the even ones
-            0x089c if r.data.get(12..28).is_some_and(|view| view.iter().all(|byte| *byte == 0)) => {
-                list(&mut meta, "pages", r.u16(28));
-                let sizes = [30, 32, 34, 36].map(|at| r.u16(at).unwrap_or(0));
-                let mut reader = r.reader(38);
-                meta.push_str(",\"pageTexts\":[");
-                for (i, size) in sizes.into_iter().enumerate() {
-                    if i > 0 {
-                        meta.push(',');
-                    }
-                    let text = if size > 0 { g.context.string(&mut reader, false)? } else { String::new() };
-                    quote(&text, &mut meta);
-                }
-                meta.push(']');
+            0x0014 | 0x0015 | 0x001a | 0x001b | 0x0026..=0x0029 | 0x0083 | 0x0084 | 0x00a1 | 0x089c => {
+                views::page(&g.context, &r, None, &mut meta, &mut margins, budget)?;
             }
             0x0866 if r.data.len() > 14 => not_read.add("headerImages", 1),
-            0x0083 => list(&mut meta, "centerX", words(&r, 1)),
-            0x0084 => list(&mut meta, "centerY", words(&r, 1)),
             0x002a => list(&mut meta, "headings", words(&r, 1)),
             0x002b => list(&mut meta, "gridLines", words(&r, 1)),
             0x0081 => list(&mut meta, "options", words(&r, 1)),
-            0x001a | 0x001b => {
-                // a break, and where it starts and ends, or only the break in Excel 5.0
-                let name = if r.kind == 0x001b { "rowBreaks" } else { "colBreaks" };
-                let count = usize::from(r.u16(0).unwrap_or(0)) * if g.context.is_biff8 { 3 } else { 1 };
-                list(&mut meta, name, (0..count).map_while(|i| r.u16(2 + i * 2)));
-            }
 
             // protection
             0x0012 => list(&mut meta, "protect", words(&r, 1)),
@@ -1502,7 +1474,7 @@ fn sheet<'a>(
             0x01b6 => drawing.text(&g.context, &r, budget)?,
             _ => {}
         }
-        if matches!(r.kind, 0x0014 | 0x0015 | 0x01ba | 0x001a | 0x001b | 0x089c) {
+        if r.kind == 0x01ba {
             budget.spend(r.data.len() * 6)?;
         }
         // A sheet has each of these once, and a hostile file many times
@@ -1563,7 +1535,7 @@ fn sheet<'a>(
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"views\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
@@ -1575,6 +1547,7 @@ fn sheet<'a>(
         extras.features,
         extras.watches,
         extras.sorts,
+        views.json,
         charts
     );
     Ok(Sheet {
@@ -1593,7 +1566,7 @@ fn sheet<'a>(
 
 /// Two bytes, and then a DEVMODEW: how big it is without the part of the driver, and with it. An
 /// .xlsx has the same. A Mac and Excel 5.0 have something else
-fn is_printer(bytes: &[u8]) -> bool {
+pub fn is_printer(bytes: &[u8]) -> bool {
     let data = Record::of(bytes);
     let sizes = data.u16(2 + 68).zip(data.u16(2 + 70));
     data.u16(0) == Some(0) && sizes.is_some_and(|(own, driver)| usize::from(own) + usize::from(driver) + 2 == bytes.len())
