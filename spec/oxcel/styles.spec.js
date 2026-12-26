@@ -366,6 +366,74 @@ describe('styles', () => {
     });
   });
 
+  // the xf of the first element that starts with `start`
+  const styleIn = (all, start) => {
+    const id = Number((new RegExp(`${start}[^>]* s="(\\d+)"`).exec(all[SHEET]) || [])[1] || 0);
+    return /<cellXfs.*<\/cellXfs>/.exec(all[STYLES])[0].split('<xf ')[id + 1];
+  };
+
+  describe('with an apostrophe before the text', () => {
+    // A1, row 3 and column E
+    const quoted = async () =>
+      patch(
+        await fileOf(ws => {
+          ws.addRow(['007', '008']);
+          ws.getCell('A1').numFmt = '@';
+          ws.getCell('B1').numFmt = '0.00';
+          ws.getRow(3).height = 30;
+          ws.getRow(3).numFmt = '@';
+          ws.getColumn(5).width = 20;
+          ws.getColumn(5).numFmt = '@';
+        }),
+        {[STYLES]: xml => xml.replace('<xf numFmtId="49"', '<xf quotePrefix="1" numFmtId="49"')}
+      );
+    const PLACES = ['<c r="A1"', '<row r="3"'];
+
+    it('keep it', async () => {
+      const wb = await load(await quoted());
+      const [ws] = wb.worksheets;
+      for (const {style} of [ws.getCell('A1'), ws.getRow(3), ws.getColumn(5)]) expect(style.quotePrefix).to.equal(true);
+      expect(ws.getCell('B1').style).to.not.have.property('quotePrefix');
+      ws.getCell('A1').font = {bold: true};
+      const buffer = await wb.xlsx.writeBuffer();
+      await check(buffer);
+      const all = await texts(buffer);
+      for (const place of PLACES) expect(styleIn(all, place)).to.contain('quotePrefix="1"').and.to.contain('numFmtId="49"');
+      expect(styleIn(all, '<c r="B1"')).to.not.contain('quotePrefix');
+      expect((await load(buffer)).worksheets[0].getColumn(5).quotePrefix).to.equal(true);
+    });
+
+    it('keep it in a stream', async () => {
+      const [rows] = await stream(await quoted());
+      expect(rows[0].getCell(1).quotePrefix).to.equal(true);
+      expect(rows[1].quotePrefix).to.equal(true);
+      const all = await texts(
+        await streamOut(ws => {
+          const row = ws.addRow(['007', '008']);
+          row.getCell(1).style = rows[0].getCell(1).style;
+          row.commit();
+        })
+      );
+      expect(styleIn(all, '<c r="A1"')).to.contain('quotePrefix="1"');
+      expect(all[STYLES].split('quotePrefix')).to.have.length(2);
+    });
+
+    it('get it and lose it like any other part of a style', async () => {
+      const wb = await load(await quoted());
+      const [ws] = wb.worksheets;
+      ws.getCell('A1').quotePrefix = false;
+      ws.getCell('B1').quotePrefix = true;
+      ws.getRow(5).quotePrefix = true;
+      ws.getCell('B5').value = '009';
+      ws.getColumn(7).quotePrefix = true;
+      ws.getCell('G6').value = '010';
+      const all = await texts(await wb.xlsx.writeBuffer());
+      expect(styleIn(all, '<c r="A1"')).to.not.contain('quotePrefix');
+      expect(styleIn(all, '<c r="B1"')).to.contain('quotePrefix="1"').and.to.contain('numFmtId="2"');
+      for (const place of ['<c r="B5"', '<c r="G6"', '<row r="3"']) expect(styleIn(all, place)).to.contain('quotePrefix="1"');
+    });
+  });
+
   it('keep a last line that is justified', async () => {
     const alignment = {horizontal: 'distributed', justifyLastLine: true};
     const buffer = await patch(await fileOf(ws => Object.assign(ws.getCell('A1'), {value: 'x y', alignment: {horizontal: 'distributed'}})), {

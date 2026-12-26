@@ -313,6 +313,8 @@ export interface Style {
 	protection: Partial<Protection>;
 	border: Partial<Borders>;
 	fill: Fill;
+	/** The text was typed with an apostrophe before it, so Excel does not make a number or a formula of it */
+	quotePrefix?: boolean;
 }
 
 export type DataValidationOperator =

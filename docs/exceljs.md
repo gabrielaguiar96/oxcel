@@ -1815,6 +1815,15 @@ ws.getCell('A1').protection = {
 };
 ```
 
+### Text with an Apostrophe
+
+In Excel, an apostrophe before a text (`'007`) keeps it a text when the cell is edited. It is not in the value: `quotePrefix` says that it is there.
+
+```javascript
+ws.getCell('A1').value = '007';
+ws.getCell('A1').quotePrefix = true;
+```
+
 **Supported Protection Properties**
 
 | Property | Default | Description |

@@ -169,7 +169,7 @@ All are environment variables, and all are optional.
 - If the active sheet is hidden, the first sheet that is not hidden is the active one in the file, because Excel shows the active sheet even when it is hidden. `workbook.views` stays as it is.
 - A new `fill`, `font` or other part of the style of a cell, a row or a column that came from a file changes only that one. In ExcelJS it also changes all the others with the same style. The objects themselves are still shared, as there: write `cell.font = {...cell.font, bold: true}`, not `cell.font.bold = true`.
 - `workbook.defaultFont` is the font of the cells without one. It can be set, also for `WorkbookWriter`. A file that is read and written keeps its own, and the styles with a name (`Percent`, `Good` and those of the user). In ExcelJS the font becomes Calibri 11 and those styles are gone.
-- `justifyLastLine` of an alignment is read and written. ExcelJS loses it.
+- `justifyLastLine` of an alignment and `quotePrefix` of a style (the apostrophe before a text like `'007`) are read and written. ExcelJS loses them.
 - A side of a border without a line (`style="none"`, or only a color) is not in `cell.border`.
 - If the destination of `WorkbookWriter` fails or closes too early, `workbook.commit()` rejects. With ExcelJS it can wait for ever, and a path that cannot be opened ends the process. An error of the stream you give is in that promise too, also when nobody else listens to it.
 - `WorkbookWriter` keeps some things that ExcelJS loses: the rich texts with `useSharedStrings` (there they all become the first one), the clones of a shared formula in later rows, icon sets with mixed icons, and `views`, `properties` or `pageSetup` that you change after `addWorksheet` and before the first committed row.
