@@ -271,3 +271,14 @@ describe('what happens to a picture when the cells change', () => {
     expect(anchors(await write(again))).to.deep.equal(['two twoCell']);
   });
 });
+
+it('each picture has its own creationId', async () => {
+  const {wb, ws, add} = create();
+  const id = add(PNG);
+  for (let i = 0; i < 300; i++) ws.addImage(id, {tl: {col: i, row: 0}, ext: {width: 9, height: 9}});
+  wb.addWorksheet('b').addImage(id, 'A1:A1');
+  const {text} = await write(wb);
+  const ids = [DRAWING1, 'xl/drawings/drawing2.xml'].flatMap(name => text(name).match(/\{0[-0-9A-F]{35}\}/g));
+  expect(ids).to.have.length(301);
+  expect(new Set(ids).size).to.equal(301);
+});
