@@ -241,3 +241,34 @@ describe('a value that a merge covers', () => {
     expect(cellOf(await write(workbook), 'B1')).to.equal('<c r="B1"/>');
   });
 });
+
+describe('what goes with rows and columns', () => {
+  const sheet = async (cells, change) => patch(await file(cells), {[SHEET]: change});
+  const FILTER = '<autoFilter ref="A1:D6"><filterColumn colId="1"><customFilters and="1"><customFilter operator="greaterThan" val="3"/></customFilters></filterColumn><filterColumn colId="3"><filters><filter val="x"/></filters></filterColumn></autoFilter>';
+  const withFilter = () => sheet({A1: number('A1', 1), D1: number('D1', 1)}, xml => xml.replace('</sheetData>', () => `</sheetData>${FILTER}`));
+  const filterOf = xml => (/<autoFilter[^>]*\/>|<autoFilter.*?<\/autoFilter>/.exec(xml) || [])[0];
+
+  it('takes the criteria of a filter along', async () => {
+    const workbook = await load(await withFilter());
+    const worksheet = workbook.getWorksheet('S');
+    expect(filterOf(await write(workbook))).to.equal(FILTER);
+    worksheet.insertRow(2, ['new']);
+    worksheet.spliceColumns(2, 0, [1]);
+    expect(filterOf(await write(workbook))).to.equal(FILTER.replace('D6', 'E7').replace('"3"><filters', '"4"><filters').replace('colId="1"', 'colId="2"'));
+    worksheet.spliceColumns(1, 1); // the first one goes away
+    worksheet.spliceColumns(2, 1); // and one with a criterion
+    expect(filterOf(await write(workbook))).to.match(/^<autoFilter ref="A1:C7"><filterColumn colId="2"><filters>/);
+    expect(workbook.warnings).to.deep.equal([]);
+  });
+
+  it('says that the criteria are not there with another range', async () => {
+    const workbook = await load(await withFilter());
+    workbook.getWorksheet('S').autoFilter = 'A1:C3';
+    expect(filterOf(await write(workbook))).to.equal('<autoFilter ref="A1:C3"/>');
+    expect(workbook.warnings.map(({feature, worksheet}) => [feature, worksheet])).to.deep.equal([['filters', 'S']]);
+    const other = await load(await withFilter());
+    other.getWorksheet('S').autoFilter = null;
+    expect(filterOf(await write(other))).to.equal(undefined);
+    expect(other.warnings).to.deep.equal([]);
+  });
+});
