@@ -61,6 +61,11 @@ const eventsOf = async (Reader, input, options = ALL, each = async () => {}) => 
     list.push(['error']);
     return {list: list.map(plain), error};
   }
+  // ExcelJS does not say what a name is if it is not a list of ranges
+  ((reader.model && reader.model.definedNames) || []).forEach(name => {
+    delete name.formula;
+    delete name.attributes;
+  });
   list.push(['workbook', reader.sharedStrings, reader.model, reader.properties, reader.workbookRels]);
   return {list: list.map(plain)};
 };

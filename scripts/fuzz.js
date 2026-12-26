@@ -105,6 +105,12 @@ const sorted = (key, value) =>
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
     : value;
 
+// ExcelJS drops the names that are not a list of ranges, and which sheet knows a name
+const known = ({definedNames = [], ...model}) => ({
+  ...model,
+  definedNames: definedNames.filter(({formula}) => !formula).map(({name, ranges}) => ({name, ranges})),
+});
+
 const see = async (lib, bytes) => {
   let timer;
   const late = new Promise(resolve => {
@@ -114,7 +120,7 @@ const see = async (lib, bytes) => {
     const wb = new lib.Workbook();
     try {
       await wb.xlsx.load(bytes);
-      return JSON.stringify([wb.model, wb.worksheets.map(ws => [ws.getSheetValues(), ws.dimensions.model])], sorted);
+      return JSON.stringify([known(wb.model), wb.worksheets.map(ws => [ws.getSheetValues(), ws.dimensions.model])], sorted);
     } catch (error) {
       return `error: ${error.message}`;
     }
