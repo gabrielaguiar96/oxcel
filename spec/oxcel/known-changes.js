@@ -17,7 +17,14 @@ const areas = xml => xml.replace(/<definedName name="_xlnm._FilterDatabase"[^>]*
 const USUAL = / (orientation="portrait"|(horizontal|vertical)Dpi="4294967295"|scale="100"|(fitToWidth|fitToHeight|firstPageNumber|copies)="1"|useFirstPageNumber="\w+"|pageOrder="downThenOver"|(blackAndWhite|draft|usePrinterDefaults)="(0|false)"|cellComments="[Nn]one"|errors="displayed")/g;
 const pageSetup = xml => xml.replace(/<pageSetup [^>]*>/, all => all.replace(USUAL, '')).replace('<pageSetup/>', '');
 
+// ExcelJS adds the days of 1900 to a rounded part of a day: 07:00 is not the same number as in Excel, from
+// the 12th digit on. This gives both the nearest millisecond. Only cells with a style have dates
+const nearestMs = number => (Math.round((number - 25569) * 864e5) + (25569 * 864e5)) / 864e5;
+const dates = xml =>
+  xml.replace(/(<c r="\w+"(?: s="\d+")?>(?:<f[^<]*<\/f>)?<v>)(\d+\.\d{8,})(?=<)/g, (all, start, number) => start + nearestMs(+number));
+
 const CHANGES = [
+  [/^xl\/worksheets\/sheet\d+\.xml$/, dates],
   [/^xl\/worksheets\/sheet\d+\.xml$/, pageSetup],
   [/^xl\/workbook\.xml$/, areas],
   // Row.addPageBreak gives another max
