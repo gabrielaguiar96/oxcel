@@ -478,6 +478,7 @@ describe('what an .xls has around its cells', () => {
         const props = [color(13, 3, 4, 16384), gradient, cat(u16(15, 6, 20)), cat(u16(14, 6, 2))];
         const {sheet} = await save([X.number(0, 0, 1)], {globals: [X.font('Arial'), ...formats, good, extension(...props)]});
         const {font, fill, alignment} = sheet.getCell('A1');
+        expect(sheet.workbook.defaultFont).to.deep.equal(font);
         expect(font).to.deep.include({name: 'Arial', scheme: 'minor', color: {theme: 4, tint: 0.500015}});
         expect(fill).to.deep.equal({
           type: 'gradient',

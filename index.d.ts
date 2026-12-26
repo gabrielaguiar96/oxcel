@@ -297,6 +297,8 @@ export interface Alignment {
 	indent: number;
 	readingOrder: 'rtl' | 'ltr';
 	textRotation: number | 'vertical';
+	/** With `horizontal: 'distributed'`: the last line is as wide as the others */
+	justifyLastLine?: boolean;
 }
 
 export interface Protection {
@@ -313,6 +315,8 @@ export interface Style {
 	fill: Fill;
 	/** The cell shows the arrow of a field of a pivot table, as it did in the file */
 	pivotButton?: boolean;
+	/** The text was typed with an apostrophe before it, so Excel does not make a number or a formula of it */
+	quotePrefix?: boolean;
 }
 
 export type DataValidationOperator =
@@ -1913,6 +1917,12 @@ export class Workbook {
 	calcProperties: CalculationProperties;
 
 	/**
+	 * the font of the cells without one. After a file is read, the one of that file.
+	 * Without it, a new file has Calibri 11
+	 */
+	defaultFont?: Partial<Font>;
+
+	/**
 	 * xlsx file format operations
 	 */
 	readonly xlsx: Xlsx;
@@ -2145,6 +2155,11 @@ export namespace stream {
 			 * Styles can add some performance overhead. Default is false
 			 */
 			useStyles: boolean;
+
+			/**
+			 * the font of the cells without one. Default is Calibri 11
+			 */
+			defaultFont?: Partial<Font>;
 		}
 
 		interface ArchiverZipOptions {
