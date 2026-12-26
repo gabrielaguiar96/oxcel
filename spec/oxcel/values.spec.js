@@ -76,6 +76,59 @@ describe('values', () => {
     });
   });
 
+  describe('that look like an escape of the format', () => {
+    const LIST = ['CODE_x0041_1', '_x000D_', '_x000d_', '_x005F_x0041_', '__x0041__', '_x0041_x0042_', '_x00zz_', '_x41_', ' _x0041_ ', '_', 'x_x'];
+    const fill = ws => {
+      LIST.forEach(text => ws.addRow([text, {richText: [{text}, {font: {bold: true}, text}]}]));
+      ws.getCell('C1').value = {text: LIST[0], hyperlink: 'http://a'};
+    };
+    const checkAll = value => {
+      LIST.forEach((text, i) => {
+        const [a, b] = value(i + 1);
+        expect(a).to.equal(text);
+        expect(b.richText.map(run => run.text)).to.deep.equal([text, text]);
+      });
+    };
+
+    it('come back as they were', async () => {
+      const buffer = await fileOf(fill);
+      const ws = (await load(buffer)).worksheets[0];
+      checkAll(row => [ws.getCell(row, 1).value, ws.getCell(row, 2).value]);
+      expect(ws.getCell('C1').value.text).to.equal(LIST[0]);
+      const [rows] = await stream(buffer);
+      checkAll(row => [rows[row - 1].getCell(1).value, rows[row - 1].getCell(2).value]);
+      const streamed = (await load(await streamOut(fill))).worksheets[0];
+      LIST.forEach((text, i) => expect(streamed.getCell(i + 1, 1).value).to.equal(text));
+    });
+
+    it('have the escape that Excel writes', async () => {
+      const all = await texts(await fileOf(ws => ws.addRow(['CODE_x0041_1', 'a_b'])));
+      expect(all[STRINGS]).to.include('<t>CODE_x005F_x0041_1</t>').and.to.include('<t>a_b</t>');
+    });
+
+    it('come back from a file without shared strings too', async () => {
+      const buffer = await streamOut(fill, {useSharedStrings: false});
+      const ws = (await load(buffer)).worksheets[0];
+      LIST.forEach((text, i) => expect(ws.getCell(i + 1, 1).value).to.equal(text));
+    });
+
+    it('take no time in a long text', async () => {
+      const text = '_x00'.repeat(1e5);
+      const start = Date.now();
+      const ws = (await load(await fileOf(sheet => sheet.addRow([text, '_'.repeat(4e5)])))).worksheets[0];
+      expect(ws.getCell('A1').value).to.equal(text);
+      expect(Date.now() - start).to.be.below(1500);
+    });
+
+    it('are read from a file of Excel in every reader', async () => {
+      const buffer = await patch(await fileOf(ws => ws.addRow(['one'])), {
+        [STRINGS]: xml => xml.replace('>one<', '>a_x000D_\nb_x005F_x0041_<'),
+      });
+      expect((await load(buffer)).worksheets[0].getCell('A1').value).to.equal('a\r\nb_x0041_');
+      expect((await stream(buffer))[0][0].getCell(1).value).to.equal('a\r\nb_x0041_');
+    });
+  });
+
   it('a file with all of them is whole', async () => {
     await check(await fileOf(ws => ws.addRow([NaN, '_x0041_', '\uFFFF', new Date('x')])));
   });

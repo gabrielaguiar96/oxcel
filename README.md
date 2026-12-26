@@ -132,6 +132,7 @@ All are environment variables, and all are optional.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
 - A number that Excel does not have (`NaN`, `Infinity`) or an invalid date is the error `#NUM!` in the file, and as the result of a formula it is left out. The file of ExcelJS is damaged for Excel.
 - The result of a formula in a cell with a date format is a date only if it is a number. ExcelJS makes an invalid date of a text, and then writes a damaged file.
+- A text that looks like an escape of the format, such as `CODE_x0041_1`, comes back as it was (in ExcelJS it is `CODEA1`), and `WorkbookReader` reads those escapes.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
