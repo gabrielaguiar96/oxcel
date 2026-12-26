@@ -311,6 +311,23 @@ describe('what an .xls has around its cells', () => {
       ]);
     });
 
+    it('a conditional format with a format of the program, and with the usual color of a text', async () => {
+      const font = Buffer.alloc(118);
+      u32(0xffffffff, 2, 400, 0).copy(font, 64);
+      u32(0x7fff, 0, 0x9a, 1, 1, 1).copy(font, 80);
+      // their numbers are not those that a cell has
+      const looks = [...[21, 30, 14].map(id => [0x0237ffff, u8(0, id)]), [0x043fffff, font]];
+      const records = looks.flatMap(([flags, look], i) => [
+        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(flags), u16(0), look, u8(0x1d, 1)),
+      ]);
+      const {workbook, parts} = await save(records);
+      const styles = workbook.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style);
+      expect(styles.map(({numFmt}) => numFmt)).to.deep.equal(['d-mmm', '@', '0.00%', undefined]);
+      expect(styles[3].font.color).to.deep.equal({auto: true});
+      expect(parts['xl/styles.xml']).to.include('formatCode="d-mmm"').and.include('<color auto="1"/>');
+    });
+
     it('a conditional format that takes something away from a cell', async () => {
       // bold, italic, struck and underlined: what the format says about each one, and what it leaves as it is
       const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0]}) =>

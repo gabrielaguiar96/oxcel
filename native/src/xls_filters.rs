@@ -11,9 +11,10 @@ const RECORD_SIZE: usize = 500;
 
 #[derive(Default)]
 pub struct Filters {
-    /// `[column,flags,[operator,value],[operator,value]]`, and for one of Excel 2007
-    /// `[column,flags,kind,moment,icon set,icon,"look",value...]`. See `go_on` for a value
+    /// see `criteria`
     pub old: String,
+    /// those of Excel 2007: `[table,column,has no arrow,kind,moment,icon set,icon,"look",value...]`. The table
+    /// of the filter of a sheet is `u32::MAX`. See `go_on` for a value
     pub new: String,
     /// how many records come with the values of the last one, and with its dates after them
     left: u32,
@@ -75,6 +76,16 @@ fn finish(context: &Context, operand: Operand, reader: &mut Reader, out: &mut St
     Some(())
 }
 
+/// What a column shows: `[column,flags,[operator,value],[operator,value]]`
+pub fn criteria(context: &Context, reader: &mut Reader) -> Option<String> {
+    let mut out = format!("[{},{}", reader.u16()?, reader.u16()?);
+    let (one, two) = (operand(reader)?, operand(reader)?);
+    finish(context, one, reader, &mut out)?;
+    finish(context, two, reader, &mut out)?;
+    out.push(']');
+    Some(out)
+}
+
 fn date(r: &Record, out: &mut String) -> Option<()> {
     let word = |at: usize| r.u16(12 + at);
     let _ = write!(
@@ -100,20 +111,11 @@ fn separate(out: &mut String) {
 impl Filters {
     pub fn old(&mut self, context: &Context, r: &Record, budget: &mut Budget) -> Result<bool> {
         budget.spend(RECORD_SIZE + r.data.len())?;
-        let mut reader = r.reader(0);
-        let mut read = || {
-            let mut out = format!("[{},{}", reader.u16()?, reader.u16()?);
-            let (one, two) = (operand(&mut reader)?, operand(&mut reader)?);
-            finish(context, one, &mut reader, &mut out)?;
-            finish(context, two, &mut reader, &mut out)?;
-            Some(out)
-        };
-        let Some(out) = read() else {
+        let Some(out) = criteria(context, &mut r.reader(0)) else {
             return Ok(false);
         };
         separate(&mut self.old);
         self.old.push_str(&out);
-        self.old.push(']');
         Ok(true)
     }
 
@@ -125,24 +127,19 @@ impl Filters {
         let mut reader = r.reader(12);
         let mut read = || {
             let column = reader.u16()?;
-            let _hides_arrow = reader.u32()?;
+            let is_hidden = reader.u32()?.min(1);
             let (kind, moment) = (reader.u32()?, reader.u32()?);
             let (values, dates) = (reader.u32()?, reader.u32()?);
-            let flags = reader.u16()?;
-            let _unused = reader.u32()?;
+            let _unused = (reader.u16()?, reader.u32()?);
             let list = reader.u32()?;
-            Some((column, kind, moment, values, dates, flags, list))
+            Some((column, is_hidden, kind, moment, values, dates, list))
         };
-        let Some((column, kind, moment, values, dates, flags, list)) = read() else {
+        let Some((column, is_hidden, kind, moment, values, dates, list)) = read() else {
             return Ok(());
         };
-        // that of a table is no filter of the sheet
-        if list != u32::MAX {
-            return Ok(());
-        }
         let icon = [60, 64].map(|at| r.u32(at).map_or(-1, |n| i64::from(n as i32)));
         separate(&mut self.new);
-        let _ = write!(self.new, "[{column},{flags},{kind},{moment},{},{},\"", icon[0], icon[1]);
+        let _ = write!(self.new, "[{list},{column},{is_hidden},{kind},{moment},{},{},\"", icon[0], icon[1]);
         // a color, as in a conditional format
         if let (1 | 2, Some(look)) = (kind, r.data.get(60..)) {
             budget.spend(look.len() * 2)?;

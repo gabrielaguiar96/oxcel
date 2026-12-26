@@ -181,6 +181,11 @@ pub struct Decoder<'c> {
 
 /// `extra` is what comes after the tokens: the values of the array constants
 pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
+    decode_some(context, tokens, extra, anchor).map(|(text, _)| text)
+}
+
+/// The same, and what is left of `extra`
+pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor: (u16, u16)) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
         context,
         anchor,
@@ -199,7 +204,7 @@ pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)
     if decoder.stack.len() != 1 || decoder.out.is_empty() {
         return Err(Why::Unknown);
     }
-    Ok(decoder.out)
+    Ok((decoder.out, extra.0))
 }
 
 pub fn error_text(code: u8) -> &'static str {
