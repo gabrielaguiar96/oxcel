@@ -135,6 +135,7 @@ exports.originalReader = () => {
   correctAll(name => require(path.join(root, 'lib', name)));
   // rows without a number and cells without an address
   correct('worksheet-reader.js', [
+    ["                      case 'b':\n", "                      case 'd':\n                        cell.value = utils.parseIsoDate(c.v.text);\n                        break;\n                      case 'b':\n"],
     // all the parts of a text in the cell, and nothing around them
     ["              case 'is':\n              case 't':\n                if (c) {\n                  current = c.v = {text: ''};", "              case 'is':\n                if (c) c.v = {text: ''};\n                break;\n              case 'rPh':\n                if (c) c.phonetic = true;\n                break;\n              case 't':\n                if (c && !c.phonetic) {\n                  current = c.v = c.v || {text: ''};"],
     ["            switch (node.name) {\n              case 'cols':\n                inCols = false;", "            switch (node.name) {\n              case 't':\n                current = null;\n                break;\n              case 'cols':\n                inCols = false;"],

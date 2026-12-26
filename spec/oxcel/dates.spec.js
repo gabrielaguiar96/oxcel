@@ -114,4 +114,54 @@ describe('Dates and number formats', () => {
     expect(await cellsOf(written, ids.length)).to.deep.equal(expected);
   });
 
+  describe('as text (ISO 8601), of a file in the strict format', () => {
+    const VALUES = {
+      '2024-02-09': utc('2024-02-09T00:00'),
+      '2024-02-09T10:20:30': utc('2024-02-09T10:20:30'),
+      '2024-02-09T10:20:30.250Z': utc('2024-02-09T10:20:30.250'),
+      '2024-02-09T10:20': utc('2024-02-09T10:20'),
+      '2024-02-09T10:20:30+02:00': utc('2024-02-09T08:20:30'),
+      '10:20:30': utc('1899-12-30T10:20:30'),
+      '45000.5': utc('2023-03-15T12:00:00'),
+      '2024-13-45': '2024-13-45',
+      tomorrow: 'tomorrow',
+    };
+    const list = Object.keys(VALUES);
+    const makeFile = changes => {
+      const rows = list.map((text, i) => {
+        const r = i + 1;
+        const f = '<f>TODAY()</f>';
+        return `<row r="${r}"><c r="A${r}" s="1" t="d"><v>${text}</v></c><c r="B${r}" s="1" t="d">${f}<v>${text}</v></c><c r="C${r}" t="d"><v>${text}</v></c></row>`;
+      });
+      return fileWith(rows.join(''), changes, ws => ws.addRow([new Date(0)]));
+    };
+
+    it('reads dates, times and the results of formulas', async () => {
+      const file = await makeFile();
+      const ws = (await load(file)).worksheets[0];
+      const [rows] = await stream(file);
+      list.forEach((text, i) => {
+        [ws.getRow(i + 1), rows[i]].forEach(row => {
+          expect(row.getCell(1).value, text).to.deep.equal(VALUES[text]);
+          expect(row.getCell(2).value, text).to.deep.equal({formula: 'TODAY()', result: VALUES[text]});
+        });
+      });
+      // without a format for dates, a time is a number
+      expect(ws.getCell('C1').value).to.deep.equal(VALUES['2024-02-09']);
+      expect(ws.getCell('C6').value).to.be.closeTo(0.4309, 0.0001);
+      expect(rows[5].getCell(3).value).to.equal(ws.getCell('C6').value);
+    });
+
+    it('gives the same dates in a file that counts from 1904, and writes them', async () => {
+      const file = await makeFile({[BOOK]: xml => xml.replace('<workbookPr', '<workbookPr date1904="1"')});
+      const wb = await load(file);
+      const again = await load(await wb.xlsx.writeBuffer());
+      [wb, again].forEach(({worksheets: [ws]}) => {
+        list.slice(0, 5).forEach((text, i) => {
+          expect(ws.getCell(i + 1, 1).value, text).to.deep.equal(VALUES[text]);
+        });
+      });
+    });
+  });
+
 });

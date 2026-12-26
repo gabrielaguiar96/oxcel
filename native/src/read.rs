@@ -403,6 +403,8 @@ enum T {
     Str,
     Error,
     Inline,
+    /// a date as text
+    Date,
 }
 
 /// Finds the end of a cell that ExcelJS will parse
@@ -548,6 +550,7 @@ fn parse_cell(
                     b"str" => T::Str,
                     b"e" => T::Error,
                     b"inlineStr" => T::Inline,
+                    b"d" => T::Date,
                     _ => T::Number,
                 }
             }
@@ -687,7 +690,7 @@ fn parse_cell(
                     kind = if t == T::Str { RESULT } else { ERROR };
                     Some(s.strings.push(&decode(text)?) as f64)
                 }
-                T::Inline => None,
+                T::Inline | T::Date => None,
                 _ => {
                     kind = NUMBER;
                     to_number(text)
