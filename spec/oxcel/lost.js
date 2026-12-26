@@ -38,8 +38,8 @@ const ALLOWED = [
   [/^worksheet worksheet\/dimension@ref=/, 'counted again'],
   [/^worksheet .*(@dxfId=)/, 'the list of the formats may be a new one'],
   [/^(worksheet|sharedStrings) .*\/phoneticPr@fontId=/, 'the list of the fonts is a new one'],
-  [/^worksheet .*\/(conditionalFormatting|dataValidations|conditionalFormattings)\b/, 'in the model, and tested elsewhere'],
-  [/^worksheet .*\/ext@uri=\{(78C0D931|CCE6A557)/i, 'the same'],
+  [/^worksheet .*\/ext(@uri=\{CCE6A557|\/dataValidations\/)/i, 'Excel 2010 has a normal list for cells of another sheet, and oxcel writes that'],
+  [/^worksheet .*\/cfRule@id=/, 'a new id, that both places have'],
   [/^worksheet .*\/pivotSelection/, 'a place in a pivot table may be gone'],
   [/^worksheet .*\/hyperlinks\/hyperlink@(display|location)=/, 'the cell has the text'],
   [/^workbook workbook\/(AlternateContent|revisionPtr)/, 'where the file was, and its version in the cloud'],
@@ -49,19 +49,15 @@ const ALLOWED = [
   [/^styles styleSheet\/(fonts|fills|borders|cellXfs|cellStyleXfs|cellStyles|numFmts)\b/, 'the lists of the formats are new ones, and tested elsewhere'],
   [/@count=/, 'counted again'],
   [/^table table@(totalsRowShown|headerRowCount|totalsRowCount|insertRow)=/, 'a default that oxcel writes in another way'],
-  [/^table .*\/(filterColumn|filters|autoFilter|customFilters)\b/, 'in the model, and tested elsewhere'],
-  [/^table .*\/(calculatedColumnFormula|totalsRowFormula)/, 'the same'],
   [/^table .*@dxfId=|@dataDxfId=/, 'the list of the formats may be a new one'],
 
   [/^comments .*\/comment@(authorId|shapeId)=/, 'the list of the authors is a new one'],
   [/^comments .*\/rPr\//, 'fonts are tested elsewhere'],
-  [/^comments .*\/t#/, 'the texts are in the model'],
   [/^vmlDrawing .*\/shapelayout\//, 'the numbers of the shapes are given again'],
   [/^vmlDrawing .*\/shape@id=/, 'the same'],
 
   [/^drawing wsDr\/(twoCellAnchor|oneCellAnchor)\/pic\b/, 'pictures are in the model'],
   [/^extended-properties Properties\/(HeadingPairs|TitlesOfParts|HLinks|Application|AppVersion|DocSecurity)/, 'written for the new file'],
-  [/^core-properties coreProperties\/(modified|lastModifiedBy|created|creator)/, 'in the model'],
 ];
 
 const kindOf = type => type.replace(/\+(xml|data)$/, '').replace(/^.*[./](?=[\w-]+$)/, '').replace(/^main$/, 'workbook');
@@ -75,6 +71,7 @@ const factsOf = (xml, rels) => {
   const parser = new SaxesParser({xmlns: true});
   const path = [];
   let text = '';
+  let hasCells = false;
   const flush = () => {
     if (text.trim()) facts.push(`${path.join('/')}#${text.replace(/\r\n/g, '\n')}`);
     text = '';
@@ -102,12 +99,14 @@ const factsOf = (xml, rels) => {
   });
   parser.on('closetag', ({local, isSelfClosing}) => {
     flush();
-    // a cell or a row with only a format
-    if (isSelfClosing && (local === 'c' || local === 'row')) {
+    // a cell with only a format, or a row with only these
+    if (local === 'c' && !isSelfClosing) hasCells = true;
+    if ((local === 'c' && isSelfClosing) || (local === 'row' && !hasCells)) {
       let i = facts.length - 1;
       while (i > 0 && !facts[i].includes(`/${local}@r=`)) i--;
       if (facts[i]) facts[i] = facts[i].replace(`/${local}@r=`, `/${local}@empty=`);
     }
+    if (local === 'row') hasCells = false;
     path.pop();
   });
   parser.write(xml).close();

@@ -275,7 +275,7 @@ describe('charts and shapes of a file', function() {
     expect(wb.worksheets[0].model).not.to.have.property('preserved');
   });
 
-  it('of a pivot chart become a normal chart, because pivot tables of a file are lost', async () => {
+  it('of a pivot chart become a normal chart if the pivot table is not there', async () => {
     const inner = {before: '<c:pivotSource><c:name>[a.xlsx]Data!PivotTable1</c:name><c:fmtId val="0"/></c:pivotSource>'};
     const file = await write(await load(await simple({parts: {'xl/charts/chart1.xml': [chart({inner}), types.chart]}})));
     expect(file.text(file.follow(file.drawingOf('Report'), 'chart')[0])).to.equal(chart());
