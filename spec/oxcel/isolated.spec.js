@@ -615,6 +615,16 @@ describe('Reading in another process', () => {
       expect(await codeOf(bomb, SMALL)).to.equal('OXCEL_MEMORY');
     });
 
+    it('is refused with the name of the option that has the limit', async function() {
+      if (!engine) this.skip();
+      const bomb = await withBomb(300 * MB);
+      const message = async options => (await errorOf(bomb, options)).message;
+      process.env.OXCEL_MAX_UNPACKED_MB = '200';
+      expect(await message({memoryMB: 100})).to.match(/the limit is 100 MB\. memoryMB changes the limit$/);
+      expect(await message({memoryMB: 250})).to.match(/the limit is 200 MB\. OXCEL_MAX_UNPACKED_MB changes the limit$/);
+      start = process.memoryUsage.rss();
+    });
+
     it('a zip bomb that says that it is small', async () => {
       const sheet = await withBomb(100 * MB, 1000, SHEET);
       const other = await withBomb(100 * MB, 1000);
