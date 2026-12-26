@@ -505,22 +505,38 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
       expect(xml.length).to.be.below(20000);
     });
 
-    it('more points than there is room for', async () => {
-      const points = X.list(4, ...Array(8000).fill(0x10001));
-      const props = [[325, points], [326, X.list(2, 0x4000, ...Array(32).fill(0xa7ff))]];
-      const list = Array.from({length: 40}, (_, i) => box(props, {type: 0, object: X.object(2, i + 1)}));
+    // what `records` give with little room
+    const errorOf = async (...given) => {
       const before = process.env.OXCEL_MAX_UNPACKED_MB;
       process.env.OXCEL_MAX_UNPACKED_MB = 16;
-      let error;
       try {
-        await load(X.file([X.drawing(list)]));
-      } catch (problem) {
-        error = problem;
+        return await load(X.file(...given)).then(() => 'none', ({message}) => message);
       } finally {
         if (before === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
         else process.env.OXCEL_MAX_UNPACKED_MB = before;
       }
-      expect(error && error.message).to.match(/OXCEL_MAX_UNPACKED_MB changes the limit/);
+    };
+    const LIMIT = /OXCEL_MAX_UNPACKED_MB changes the limit/;
+    const many = (count, more) => X.drawing(Array.from({length: count}, (_, i) => box([], {object: X.object(2, i + 1), ...more})));
+    const points = [[325, X.list(4, ...Array(8000).fill(0x10001))], [326, X.list(2, 0x4000, ...Array(32).fill(0xa7ff))]];
+
+    it('more points than there is room for', async () => {
+      expect(await errorOf([many(40, {type: 0, props: points})])).to.match(LIMIT);
+    });
+
+    it('more lines and fonts of a text than there is room for', async () => {
+      expect(await errorOf([many(10, {text: X.boxText('\n'.repeat(4000))})])).to.match(LIMIT);
+      expect(await errorOf([many(10, {text: X.boxText('\r'.repeat(4000))})])).to.match(LIMIT);
+      const runs = Array.from({length: 1000}, (_, i) => [i, 0]);
+      expect(await errorOf([many(10, {text: X.boxText('x'.repeat(1000), runs)})])).to.match(LIMIT);
+    });
+
+    it('a list that all the shapes have', async () => {
+      const usual = X.usualShape([[897, wide('x'.repeat(4000))], ...points, [385, 0xff]]);
+      const {xml} = await save([many(50, {type: 0})], {globals: [X.font('Arial'), X.xf(), usual]});
+      expect(xml.match(/<a:srgbClr val="FF0000"/g)).to.have.length(50);
+      expect(xml).not.to.include('xxx');
+      expect(xml).not.to.include('<a:pt ');
     });
 
     it('more lines than points, and a size that is nothing', async () => {
