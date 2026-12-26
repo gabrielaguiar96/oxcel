@@ -165,6 +165,17 @@ All are environment variables, and all are optional.
 - Names of tables and columns that Excel does not take are changed: `Sales 2020` is `Sales_2020` in the file, and the second column `a` is `a2`. `getTable` still takes the name that you gave. A table without rows has an empty one, as in Excel.
 - All the rules of conditional formatting that Excel makes are still there after you read a file and write it: duplicate and unique values, texts at the start or the end, and the ones that look at another sheet. ExcelJS loses some, makes an error for others, or writes a file that needs a repair. A rule that begins with a text is `type: 'containsText'` with `operator: 'beginsWith'`, as the other texts.
 - A data bar that has no part for Excel 2010 in the file, as in Excel 2007, gets none, and keeps its `minLength` and `maxLength` (10 and 90 if the file does not say). ExcelJS adds one with 0 and 100, so the bars get another length.
+- The same picture more than once in a sheet, or two sheets with different pictures, show the right ones. ExcelJS mixes them up. Pictures whose file has any name (`Image 1.png`) are read, and the types of `.emf`, `.svg` and `.wmf` are right.
+- A picture is where the fraction of a cell says: `{col: 0.5}` is the middle of the cell, whatever its width is. ExcelJS counts with a width of its own, so some pictures of old code move by a few pixels.
+- A picture of a file keeps its rotation, crop, border, effects, name, alternative text and what it does when the cells change (`editAs`), and its real size is in the file. ExcelJS loses them. One between two cells whose file says nothing about `editAs` is `'twoCell'`, as in the format, and not `'oneCell'`.
+- `worksheet.model = other.model` brings the pictures when the other sheet is of another workbook. In ExcelJS the sheet shows other pictures, or cannot be written.
+- A picture that is in a cell ("Place in Cell" of Excel), and not over it, is in the value of the cell (`{error: '#VALUE!', imageId}`) and is still there after you read a file and write it. ExcelJS loses it. See [Pictures in a cell](docs/exceljs.md#pictures-in-a-cell).
+- Notes keep their size and author, and can have new ones (`note.size`, `note.author`). The note of a cell that has nothing else, and a note that is only text (EasyExcel), are read. Files of openpyxl with notes open.
+- The print areas of a sheet are one valid name, and can be whole columns, whole rows or one cell. ExcelJS writes one name for each, and Excel repairs the file or uses only the last.
+- A sheet with `fitToPage` and `outlineProperties` opens in Excel. The file of ExcelJS does not.
+- `headerFooter` is an object for a sheet of a file that has none, so you can set it. In `addWorksheet`, a header for the first page or for even pages turns on `differentFirst` or `differentOddEven`, if you do not say otherwise.
+- Page breaks, the lock of the structure of a workbook, and the hidden name of a filter (Excel needs it to sort) are still there after you read a file and write it.
+- `exceljs/index` is JavaScript with types, not TypeScript, and has no `default` in the types: use `import * as ExcelJS` or `esModuleInterop`. The types need no `@types/node`, and `row.dimensions` is `{min, max}` or `null` there, as it always was when the code runs.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
