@@ -282,9 +282,9 @@ impl Drawing {
         Ok(())
     }
 
-    pub fn object(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
+    pub fn object(&mut self, context: &Context, record: &Record, stores: &Stores, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         if !context.is_biff8 || is_old(record) {
-            self.old.add(context, record, budget)?;
+            self.old.add(context, record, stores, media, budget)?;
             self.last = Some(self.old.number());
             return Ok(());
         }

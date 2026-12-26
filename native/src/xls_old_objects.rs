@@ -7,6 +7,7 @@ use crate::kinds::*;
 use crate::xls::Budget;
 use crate::xls_cfb::u16_at;
 use crate::xls_drawing::{bitmap, formula, Medium, LINE_SIZE, MAX_DEPTH, NUMBER_SIZE, RUN_SIZE, SHAPE_SIZE};
+use crate::xls_embedded::{self as embedded, Embedded, Stores};
 use crate::xls_formula::Context;
 use crate::xls_records::{Known, Record};
 use crate::xls_text::quote;
@@ -50,7 +51,7 @@ impl OldObjects {
         }
     }
 
-    pub fn add(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
+    pub fn add(&mut self, context: &Context, record: &Record, stores: &Stores, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         budget.spend(SHAPE_SIZE)?;
         self.seen += 1;
         self.end();
@@ -88,10 +89,13 @@ impl OldObjects {
         budget.spend(whole.len())?;
         let is_inside = !self.groups.is_empty();
         let is_read = object(context, record, &Record::of(&whole), kind, is_inside, &mut self.json, budget)?;
-        if is_read.is_none() {
+        let Some(source) = is_read else {
             self.json.truncate(from);
             self.lost.push("shapes");
             return Ok(());
+        };
+        if let Some(source) = source {
+            source.json(stores, &mut self.json, media, budget)?;
         }
         budget.spend(self.json.len() - from)?;
         if kind == CHART {
@@ -236,7 +240,7 @@ fn moves_of(old: u16) -> u16 {
     }
 }
 
-/// Without its last `}`. Nothing if it is cut
+/// Without its last `}`, and with what a picture is from. Nothing if it is cut
 fn object(
     context: &Context,
     record: &Record,
@@ -245,7 +249,7 @@ fn object(
     is_inside: bool,
     out: &mut String,
     budget: &mut Budget,
-) -> Result<Option<()>> {
+) -> Result<Option<Option<Embedded>>> {
     let mut words = [0; 10];
     for (i, word) in words.iter_mut().enumerate() {
         match whole.u16(8 + i * 2) {
@@ -287,9 +291,14 @@ fn object(
     let action = if macro_size > 0 { formula(context, whole, at, budget)? } else { None };
     at += macro_size;
 
-    let _ = write!(out, "{{\"kind\":{kind},\"id\":{},\"flags\":{}", word(6), flags_of(flags));
+    // the color and the line that Excel picks, as Excel 97 says it
+    let picks = |at: usize, bit: u16| if kind == PICTURE && word(at) & 0x100 != 0 { bit } else { 0 };
+    let new_flags = flags_of(flags) | picks(36, 0x2000) | picks(40, 0x4000);
+    let _ = write!(out, "{{\"kind\":{kind},\"id\":{},\"flags\":{new_flags}", word(6));
     // what Excel 97 has in parts: a macro, and what the picture is from
     let has_source = kind == PICTURE && word(50) > 0;
+    let place = (at, usize::from(word(50)));
+    let source = if has_source { embedded::old(context, whole, place, word(54), word(44), budget)? } else { None };
     add(out, "has", [(macro_size > 0).then_some(4), has_source.then_some(9)].iter().flatten());
     out.push_str(",\"props\":[");
     if !name.is_empty() {
@@ -332,7 +341,7 @@ fn object(
         }
     }
     out.push('}');
-    Ok(Some(()))
+    Ok(Some(source))
 }
 
 /// The text of a box, with the cell that it is from and its fonts. False if a part of it is not known

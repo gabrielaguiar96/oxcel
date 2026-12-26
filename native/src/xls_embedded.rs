@@ -7,7 +7,7 @@ use crate::xls_cfb::{u32_at, Container, Entry};
 use crate::xls_drawing::{formula, Medium};
 use crate::xls_formula::Context;
 use crate::xls_macros::file_of;
-use crate::xls_records::Record;
+use crate::xls_records::{Known, Record};
 use crate::xls_text::quote;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -113,7 +113,10 @@ pub fn embedded(context: &Context, record: &Record, budget: &mut Budget) -> Resu
             0 => break,
             7 => format = record.u16(at + 4).unwrap_or(0),
             8 => flags = record.u16(at + 4).unwrap_or(0),
-            9 => return place(context, record, at + 4, (flags, format), budget),
+            9 => {
+                let size = usize::from(record.u16(at + 4).unwrap_or(0));
+                return place(context, record, (at + 6, size), (flags, format), budget);
+            }
             _ => {}
         }
         at += 4 + usize::from(size);
@@ -121,18 +124,37 @@ pub fn embedded(context: &Context, record: &Record, budget: &mut Budget) -> Resu
     Ok(None)
 }
 
-fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u16), budget: &mut Budget) -> Result<Option<Embedded>> {
+/// The same in a picture of Excel 5.0. `at` is where the formula and what comes after it start, and
+/// `size` is how long the formula is with the name of the program
+pub fn old(context: &Context, record: &Record, (at, size): (usize, usize), flags: u16, format: u16, budget: &mut Budget) -> Result<Option<Embedded>> {
+    // only these have the same place as in Excel 97. One of the other two says that it is an icon
+    let is_icon = flags & 0x0c != 0;
+    let mut new = flags & (1 | IS_DDE) | if is_icon { 8 } else { 0 };
+    if flags & IS_DDE == 0 && is_place(context, record, at) {
+        new |= IS_CAMERA;
+    }
+    place(context, record, (at, size), (new, format), budget)
+}
+
+/// `at` is where the formula starts
+fn place(
+    context: &Context,
+    record: &Record,
+    (at, size): (usize, usize),
+    (flags, format): (u16, u16),
+    budget: &mut Budget,
+) -> Result<Option<Embedded>> {
     // the formula is not one, if the object is here
     const IS_HERE: u8 = 0x02;
-    let size = usize::from(record.u16(at).unwrap_or(0));
     if flags & IS_CAMERA != 0 {
-        let cells = if is_place(record, at + 2) { formula(context, record, at + 2, budget)? } else { None };
+        let cells = if is_place(context, record, at) { formula(context, record, at, budget)? } else { None };
         return Ok(Some(Embedded::Camera(cells)));
     }
-    if flags & (IS_CONTROL | IS_DDE) == IS_DDE && is_place(record, at + 2) {
-        // the token, the number of the sheets, and the number of the name, that has two bytes too many
-        let item = record.u16(at + 11).filter(|_| record.u8(at + 8).is_some_and(|token| kind_of(token) == NAME_OUTSIDE));
-        let (Some(item), Some(reference)) = (item, formula(context, record, at + 2, budget)?) else {
+    if flags & (IS_CONTROL | IS_DDE) == IS_DDE && is_place(context, record, at) {
+        // the token, the number of the sheets, and the number of the name
+        let item = record.u16(at + if context.is_biff8 { 9 } else { 17 });
+        let item = item.filter(|_| record.u8(at + 6).is_some_and(|token| kind_of(token) == NAME_OUTSIDE));
+        let (Some(item), Some(reference)) = (item, formula(context, record, at, budget)?) else {
             return Ok(None);
         };
         return Ok(Some(Embedded::Link(Link {
@@ -142,17 +164,22 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
             item,
         })));
     }
-    if record.u16(at + 2) != Some(5) || record.u8(at + 8) != Some(IS_HERE) {
+    if record.u16(at) != Some(5) || record.u8(at + 6) != Some(IS_HERE) {
         return Ok(None);
     }
     let mut class = String::new();
-    if let (Some(3), Some(count @ 1..)) = (record.u8(at + 13), record.u8(at + 14)) {
-        let is_wide = record.u8(at + 16).unwrap_or(0) & 1 != 0;
-        if record.reader(at + 17).wide(usize::from(count), is_wide, &mut class).is_none() {
+    if !context.is_biff8 {
+        let count = usize::from(record.u16(at + 12).filter(|_| size > 14).unwrap_or(0));
+        if record.reader(at + 14).narrow(count.min(255), &context.page, &mut class) != Some(Known::Yes) {
+            class.clear();
+        }
+    } else if let (Some(3), Some(count @ 1..)) = (record.u8(at + 11), record.u8(at + 12)) {
+        let is_wide = record.u8(at + 14).unwrap_or(0) & 1 != 0;
+        if record.reader(at + 15).wide(usize::from(count), is_wide, &mut class).is_none() {
             class.clear();
         }
     }
-    let mut next = at + 2 + size;
+    let mut next = at + size;
     let Some(number) = record.u32(next) else {
         return Ok(None);
     };
@@ -207,15 +234,18 @@ fn kind_of(token: u8) -> u8 {
 }
 
 /// If a formula is one cell, one range or one name, and nothing else
-fn is_place(record: &Record, at: usize) -> bool {
-    let size = match record.u8(at + 6).map(kind_of) {
-        Some(0x23 | 0x24) => 5,
-        Some(0x25) => 9,
-        Some(NAME_OUTSIDE | 0x3a) => 7,
-        Some(0x3b) => 11,
+fn is_place(context: &Context, record: &Record, at: usize) -> bool {
+    // in Excel 97, and before
+    let (new, old) = match record.u8(at + 6).map(kind_of) {
+        Some(0x23) => (5, 15),
+        Some(0x24) => (5, 4),
+        Some(0x25) => (9, 7),
+        Some(NAME_OUTSIDE) => (7, 25),
+        Some(0x3a) => (7, 18),
+        Some(0x3b) => (11, 21),
         _ => return false,
     };
-    record.u16(at) == Some(size)
+    record.u16(at) == Some(if context.is_biff8 { new } else { old })
 }
 
 /// The key that the control asks for before somebody may change it. The size is always even, because

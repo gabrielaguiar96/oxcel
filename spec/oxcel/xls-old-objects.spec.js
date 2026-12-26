@@ -6,6 +6,7 @@ const path = require('path');
 const JSZip = require('jszip');
 const X = require('./xls-file');
 const C = require('./chart-records');
+const cfb = require('./cfb');
 
 const ExcelJS = verquire('exceljs');
 const {engine} = verquire('engine');
@@ -507,6 +508,115 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
       ]);
       expect(Object.fromEntries(warnings)).to.deep.equal({images: 5, embeddedObjects: 1});
       expect(namesOf(xml).slice(-1)).to.deep.equal(['Rectangle 7']);
+    });
+
+    describe('of a document', () => {
+      const none = size => Buffer.alloc(size);
+      const letters = words => Buffer.from(words, 'latin1');
+      const formulaOf = tokens => even(cat(u16(tokens.length), u32(0), tokens));
+      // the number of a folder in the file, and the name of the program
+      const inside = (name, number) => {
+        const place = even(cat(u16(5), u32(0), u8(2, 0, 0, 0, 0, 0), u16(name.length), letters(name)));
+        return cat(place, u32(number));
+      };
+      // the size of the formula does not have the number
+      const drawn = (id, source, {flags = 1, format = 2, size = source.length, ...others} = {}) => {
+        const own = cat(looks({fill: NOTHING, line: NO_LINE, ...others}), u16(format, 0, 0, size, 0, flags, 0, 0));
+        return cat(object(PICTURE, id, own, {...others, more: source}), BITMAP);
+      };
+      const document = (id, name, number, more) => {
+        const source = inside(name, number);
+        return drawn(id, source, {size: source.length - 4, ...more});
+      };
+      const DOCUMENT = {WordDocument: Buffer.alloc(5000, 1), '\u0001Ole': Buffer.alloc(20, 2)};
+      const save = async (records, {folders = {}, globals = [], sheets = []} = {}) => {
+        const list = [{name: 'Old', records}, ...sheets];
+        const book = X.stream({version: 0x500, globals: [font5('Arial'), xf5, ...globals], sheets: list});
+        const workbook = await load(X.container({Book: book, ...folders}));
+        const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+        const textOf = name => zip.files[name].async('string');
+        return {
+          workbook,
+          zip,
+          warnings: warningsOf(workbook),
+          sheet: await textOf('xl/worksheets/sheet1.xml'),
+          vml: zip.files['xl/drawings/vmlDrawing1.vml'] ? await textOf('xl/drawings/vmlDrawing1.vml') : '',
+        };
+      };
+      const attributes = (xml, tag) => (xml.match(new RegExp(`<mc:Choice[^>]*><oleObject [^>]*><objectPr[^>]*>`, 'g')) || []).map(
+        one => Object.fromEntries(Array.from(new RegExp(`<${tag} [^>]*>`).exec(one)[0].matchAll(/ ([\w:]+)="([^"]*)"/g), ([, name, value]) => [name, value]))
+      );
+
+      it('have the document, its program, picture, place and macro', async () => {
+        const globals = [record(0x18, u16(0x0e), u8(0, 3), u16(0, 0, 0), u8(0, 0, 0, 0), letters('Run'))];
+        const macro = formulaOf(cat(u8(0x43), u16(1), none(12)));
+        const records = [
+          document(1, 'Word.Document.6', 0x1a2b),
+          document(2, 'Excel.Sheet.5', 0x1a2c, {name: 'Table', macro, format: 9, flags: 4, fill: AUTOMATIC, line: AUTOMATIC}),
+        ];
+        const folders = {MBD00001A2B: DOCUMENT, MBD00001A2C: {Book: Buffer.alloc(4200, 3)}};
+        const {workbook, zip, warnings, sheet, vml} = await save(records, {folders, globals});
+        expect(warnings.filter(([name]) => name !== 'definedNames')).to.deep.equal([]);
+        // the picture is that of the object
+        expect(workbook.worksheets[0].getImages()).to.deep.equal([]);
+        const [first, second] = attributes(sheet, 'oleObject');
+        expect(first).to.include({progId: 'Word.Document.6'}).and.to.not.have.any.keys('dvAspect', 'link');
+        expect(second).to.include({progId: 'Excel.Sheet.5', dvAspect: 'DVASPECT_ICON'});
+        const [one, two] = attributes(sheet, 'objectPr');
+        expect(one).to.include({autoFill: '0', autoLine: '0'}).and.to.not.have.any.keys('autoPict', 'macro');
+        expect(two).to.include({autoPict: '0', macro: '[0]!Run'}).and.to.not.have.any.keys('autoFill', 'autoLine');
+        expect(vml.match(/<x:CF>\w+/g)).to.deep.equal(['<x:CF>Pict', '<x:CF>Bitmap']);
+        expect(vml.match(/<x:Anchor>[^<]*/g)).to.have.length(2);
+        const {files} = cfb(await zip.files['xl/embeddings/oleObject1.bin'].async('nodebuffer'));
+        expect(Object.keys(files).sort()).to.deep.equal(Object.keys(DOCUMENT).sort());
+        expect(files.WordDocument.equals(DOCUMENT.WordDocument)).to.equal(true);
+        const other = cfb(await zip.files['xl/embeddings/oleObject2.bin'].async('nodebuffer')).files;
+        expect(other.Book.equals(Buffer.alloc(4200, 3))).to.equal(true);
+        expect(Object.keys(zip.files).filter(name => /media\/./.test(name))).to.have.length(1);
+      });
+
+      it('that is in another file, or cells of the workbook', async () => {
+        const place = 'Word.Document.6\x03C:\\my docs\\a.doc';
+        const item = (name, flags) => record(0x23, u16(flags), u32(7), u8(name.length), letters(name));
+        const globals = [
+          record(0x16, u16(1)),
+          record(0x17, u8(place.length), letters(place)),
+          item('!OLE_LINK1', 0x12),
+          item('\'', 0x12),
+        ];
+        const linkTo = number => formulaOf(cat(u8(0x59), u16(1), none(8), u16(number), none(12)));
+        const cells = [
+          formulaOf(cat(u8(0x25), u16(0, 2), u8(1, 2))),
+          formulaOf(cat(u8(0x3b), u16(0xfffe), none(8), u16(1, 1, 3, 4), u8(0, 1))),
+        ];
+        const records = [drawn(1, linkTo(2), {flags: 3}), drawn(2, linkTo(1), {flags: 3}), ...cells.map((source, i) => drawn(3 + i, source))];
+        const {warnings, sheet, zip} = await save(records, {globals, sheets: [{name: 'Other', records: []}]});
+        // the link to a part of a document
+        expect(warnings).to.deep.equal([['embeddedObjects', 1]]);
+        const links = attributes(sheet, 'oleObject');
+        expect(links).to.have.length(1);
+        expect(links[0]).to.include({progId: 'Word.Document.6', link: '[1]!&apos;&apos;&apos;&apos;', oleUpdate: 'OLEUPDATE_ALWAYS'});
+        const drawing = await zip.files['xl/drawings/drawing1.xml'].async('string');
+        expect(drawing.match(/cellRange="[^"]*"/g)).to.deep.equal(['cellRange="$B$1:$C$3"', 'cellRange="Other!$A$4:$B$5"']);
+      });
+
+      it('that is not there or is cut is only the picture, with a warning', async () => {
+        const {workbook, warnings} = await save([
+          document(1, 'Word.Document.6', 5),
+          drawn(2, formulaOf(u8(0x1e, 5, 0))),
+          drawn(3, inside('Word.Document.6', 6).subarray(0, 12)),
+        ]);
+        expect(warnings).to.deep.equal([['embeddedObjects', 3]]);
+        expect(workbook.worksheets[0].getImages()).to.have.length(3);
+        const whole = document(1, 'Word.Document.6', 0x1a2b).subarray(4, -BITMAP.length);
+        const kinds = new Set();
+        for (let size = 0; size < whole.length; size += 3) {
+          const {warnings: found} = await save([record(0x5d, whole.subarray(0, size)), BITMAP], {folders: {MBD00001A2B: DOCUMENT}}); // eslint-disable-line no-await-in-loop
+          expect(found, size).to.have.length(1);
+          kinds.add(found[0][0]);
+        }
+        expect([...kinds]).to.deep.equal(['shapes', 'embeddedObjects']);
+      });
     });
 
     it('of Excel 97 keep their color and shadow too', async () => {

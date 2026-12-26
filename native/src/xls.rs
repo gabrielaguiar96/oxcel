@@ -966,7 +966,7 @@ fn sheet<'a>(
             if depth == 1 && !chart.add(&g.context, &r, budget)? {
                 let result = match r.kind {
                     0x00ec => inner.add(&r, budget),
-                    0x005d => inner.object(&g.context, &r, budget),
+                    0x005d => inner.object(&g.context, &r, &Stores::default(), &mut media, budget),
                     0x01b6 => inner.text(&g.context, &r, budget),
                     COORDINATES => inner.old.points(&r, budget),
                     IMAGE => inner.old.image(&r, &mut media, budget).map(|_| ()),
@@ -1324,7 +1324,7 @@ fn sheet<'a>(
                 None => not_read.add("images", 1),
             },
             0x00ec => drawing.add(&r, budget)?,
-            0x005d => drawing.object(&g.context, &r, budget)?,
+            0x005d => drawing.object(&g.context, &r, stores, &mut media, budget)?,
             COORDINATES => drawing.old.points(&r, budget)?,
             IMAGE => {
                 if let Some(medium) = drawing.old.image(&r, &mut media, budget)? {
