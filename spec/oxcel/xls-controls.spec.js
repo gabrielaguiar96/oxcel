@@ -298,20 +298,36 @@ const itemOf = text => cat(u16(text.length), u8(0), Buffer.from(text, 'latin1'))
     });
   });
 
-  describe('that an .xlsx cannot have as they were', () => {
+  describe('that are not in the .xlsx as they were', () => {
+    const shape = (id, child) => ({type: 1, child, flags: 0xa02, object: X.object(2, id), props: [[896, wide(`Shape ${id}`)]]});
+    const inGroup = (kind, id, child) => ({...controlOf(kind, id), anchor: undefined, child, flags: 0xa02});
+    const saveGroup = children =>
+      save([{children, box: [0, 0, 100, 100], anchor: [0, 0, 0, 0, 0, 4, 0, 8, 0], object: X.object(0, 1)}]);
+
     it('are out of their group, in the same place', async () => {
-      const {object} = controlOf(7, 3);
-      const members = [
-        {type: 1, child: [0, 0, 100, 50], flags: 0xa02, object: X.object(2, 2)},
-        {type: 201, child: [50, 50, 100, 100], flags: 0xa02, object},
-      ];
-      const group = {children: members, box: [0, 0, 100, 100], anchor: [0, 0, 0, 0, 0, 4, 0, 8, 0], object: X.object(0, 1)};
-      const {list, warnings, drawing} = await save([group]);
+      const {list, warnings, drawing} = await saveGroup([shape(2, [0, 0, 100, 50]), inGroup(7, 3, [50, 50, 100, 100])]);
       expect(warnings).to.deep.equal([['controlParts', 1]]);
       expect(list).to.have.length(1);
       expect(list[0].place).to.deep.equal([2, 4, 4, 8]);
-      expect(drawing.indexOf('</xdr:grpSp>')).to.be.below(drawing.indexOf('compatExt'));
-      expect(drawing.slice(0, drawing.indexOf('</xdr:grpSp>'))).to.include('prst="rect"');
+      // it was in front of the shape
+      expect(drawing.indexOf('</xdr:grpSp>')).to.be.within(0, drawing.indexOf('compatExt'));
+      expect(drawing.slice(0, drawing.indexOf('</xdr:grpSp>'))).to.include('name="Shape 2"');
+    });
+
+    it('are behind the group if they were behind all in it', async () => {
+      const members = [inGroup(7, 2, [0, 0, 100, 100]), shape(3, [25, 25, 75, 75]), inGroup(11, 4, [0, 0, 50, 50]), shape(5, [0, 0, 10, 10])];
+      const {drawing, warnings} = await saveGroup(members);
+      expect(warnings).to.deep.equal([['controlParts', 2]]);
+      const order = ['name="Button 2"', '<xdr:grpSp>', 'name="Shape 3"', 'name="Shape 5"', '</xdr:grpSp>', 'name="Check Box 4"'];
+      const places = order.map(text => drawing.indexOf(text));
+      expect(places[0]).to.be.above(0);
+      expect(places).to.deep.equal([...places].sort((one, two) => one - two));
+    });
+
+    it('leave no empty group', async () => {
+      const {list, drawing} = await saveGroup([inGroup(12, 2, [0, 0, 100, 50]), inGroup(12, 3, [0, 50, 100, 100])]);
+      expect(list.map(({place}) => place)).to.deep.equal([[0, 0, 4, 4], [0, 4, 4, 8]]);
+      expect(drawing).not.to.include('grpSp');
     });
 
     it('have no cell or macro if it is not known, and a warning', async () => {

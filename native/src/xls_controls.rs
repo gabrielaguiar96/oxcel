@@ -1,11 +1,11 @@
 //! What an OBJ record of an .xls says about a form control, like a button or a list. MS-XLS 2.4.181.
 //! lib/xls/controls.js gets it as JSON.
+use crate::kinds::Result;
 use crate::xls::Budget;
 use crate::xls_drawing::formula;
 use crate::xls_formula::Context;
 use crate::xls_records::{Reader, Record};
 use crate::xls_text::quote;
-use crate::kinds::Result;
 use std::fmt::Write;
 
 /// about what an item of a list needs in JavaScript

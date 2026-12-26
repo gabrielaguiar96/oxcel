@@ -402,7 +402,7 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
       expect(numbersOf(shapes.S4.xml, 'a:ext')).to.deep.equal([cy / 4, cx / 2]);
       // its place is the one that it has on its side
       expect(numbersOf(shapes.S5.xml, 'a:ext')).to.deep.equal([cx / 2, cy / 4]);
-      // Excel does not turn a group with a control, so that one is only out of it
+      // with the button, that is out of the group
       expect(xml.match(/<xdr:sp /g)).to.have.length(4);
     });
 
