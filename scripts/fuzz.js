@@ -155,7 +155,7 @@ const fuzz = async (first, count) => {
     // a zip that lies about a size: both refuse it, but oxcel does so before it unpacks it
     const lies = expected.startsWith('error') && actual === 'error: The file has a part that is too big for a string';
     // a sheet without the rel of its picture, note or table: ExcelJS does not open the file
-    const opens = /^error: Cannot read prop.*(Target|comments)/.test(expected) && !actual.startsWith('error');
+    const opens = /^error: (Cannot read prop|undefined is not an object).*(Target|comments)/.test(expected) && !actual.startsWith('error');
     if (expected === actual || lies || opens) result.same++;
     else {
       let i = 0;
