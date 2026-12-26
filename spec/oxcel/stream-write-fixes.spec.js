@@ -1,6 +1,6 @@
 // What the streaming writer got wrong in ExcelJS too.
 const {PassThrough} = require('stream');
-const {parts} = require('./oracle');
+const {parts, ORDER} = require('./oracle');
 const {random} = require('./random-sheet');
 
 const ExcelJS = verquire('exceljs');
@@ -255,6 +255,40 @@ describe('streaming writer, corrections', () => {
       await write(wb => {
         const row = wb.addWorksheet('a').addRow([{sharedFormula: 'C9'}]);
         expect(() => row.commit()).to.throw(/master must exist/);
+      });
+    });
+  });
+
+  describe('conditional formats that live in the extensions', () => {
+    const cfvo = [{type: 'percent', value: 0}, {type: 'percent', value: 33}, {type: 'percent', value: 67}];
+    const icons = [{iconSet: '5Arrows', iconId: 4}, {iconSet: '3TrafficLights1', iconId: 0}, {iconSet: '3Symbols2', iconId: 2}];
+    const rules = {
+      'mixed icons': {type: 'iconSet', priority: 1, custom: true, cfvo, icons},
+      '3Triangles': {type: 'iconSet', priority: 1, iconSet: '3Triangles', cfvo},
+      'a bar without gradient': {type: 'dataBar', priority: 1, gradient: false, cfvo: [{type: 'min'}, {type: 'max'}], color: {argb: 'FFFF0000'}},
+    };
+    const ids = xml => xml.replace(/\{[0-9A-F-]{36}\}/gi, '{id}');
+
+    Object.keys(rules).forEach(name => {
+      it(`${name}, as in a workbook`, async () => {
+        const fill = wb => {
+          const ws = wb.addWorksheet('a');
+          ws.addRow([1]);
+          ws.addConditionalFormatting({ref: 'A1:A3', rules: [JSON.parse(JSON.stringify(rules[name]))]});
+          return ws;
+        };
+        const {files} = await write(wb => {
+          fill(wb).addBackgroundImage(wb.addImage({buffer: Buffer.from('x'), extension: 'png'}));
+        });
+        const other = new ExcelJS.Workbook();
+        fill(other);
+        const expected = (await parts(await other.xlsx.writeBuffer()))[SHEET].toString();
+        const pick = xml => ids(xml).match(/<conditionalFormatting.*<\/conditionalFormatting>|<extLst><ext .*<\/extLst>/g);
+        expect(pick(files[SHEET]).join('\n')).to.include('x14:cfRule');
+        expect(pick(files[SHEET])).to.deep.equal(pick(expected));
+        const tags = files[SHEET].replace(/<sheetData>.*<\/sheetData>/, '').match(/<(conditionalFormatting|picture|pageMargins|extLst>)/g);
+        const places = tags.map(tag => ORDER.indexOf(/\w+/.exec(tag)[0])).filter((at, i, all) => at !== all[i - 1]);
+        expect(places.slice(0, 1).concat(places.slice(-2))).to.deep.equal([...places.slice(0, 1).concat(places.slice(-2))].sort((a, b) => a - b));
       });
     });
   });
