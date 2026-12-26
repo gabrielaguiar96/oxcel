@@ -717,7 +717,6 @@ worksheet.getColumn(7).values = [,,2,3,,5,,7,,,,11];
 
 // cut one or more columns (columns to the right are shifted left)
 // If column properties have been defined, they will be cut or moved accordingly
-// Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
 worksheet.spliceColumns(3,2);
 
 // remove one column and insert two more.
@@ -965,7 +964,6 @@ const insertedRowsOriginal = worksheet.insertRows(1, rows, 'o');
 
 ```javascript
 // Cut one or more rows (rows below are shifted up)
-// Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
 worksheet.spliceRows(4, 3);
 
 // remove one row and insert two more.
@@ -2873,7 +2871,14 @@ sudo apt-get install libfontconfig
 
 ## Splice vs Merge[⬆](#contents)<!-- Link generated with jump2header -->
 
-If any splice operation affects a merged cell, the merge group will not be moved correctly
+Merged cells move with their rows and columns, as in Excel. A merge gets smaller if a splice takes away
+ a part of it, and keeps its value. It gets bigger if new rows or columns come in the middle of it. The new
+ cells are part of the merge then, so a value for them is lost.
+
+`row.splice()` moves the cells of one row only, so a merge of more rows that these cells are in is undone.
+
+Heights, hidden rows, notes, page breaks and the names of cells move too. These stay where they are: data
+ validations, tables, images, conditional formatting, the auto filter, the print area, and the addresses in formulas.
 
 # Release History[⬆](#contents)<!-- Link generated with jump2header -->
 

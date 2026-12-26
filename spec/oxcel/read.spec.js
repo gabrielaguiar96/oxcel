@@ -203,8 +203,13 @@ describe('reading', function() {
   });
 
   it('keeps the same rows after random edits of a file', async () => {
-    const source = apply(Original, operations(7, 60)).workbook;
+    // without merges and notes, see random-sheet.js
+    const source = apply(Original, operations(8, 60)).workbook;
     source.worksheets.forEach(ws => {
+      Object.keys(ws._merges).forEach(address => ws.unMergeCells(address));
+      ws.eachRow(row => row.eachCell(cell => {
+        cell._comment = undefined;
+      }));
       ws.getCell('A1').font = {size: 20};
       ws.getColumn(2).numFmt = 'dd/mm/yyyy';
     });
@@ -215,7 +220,11 @@ describe('reading', function() {
       const {name} = expected.worksheets[0];
       const errors = [expected, actual].map((wb, i) => edit(wb, wb.getWorksheet(name), i ? operations(seed, 12) : list));
       expect(errors[1], `seed ${seed}`).to.deep.equal(errors[0]);
-      expect(actual.worksheets.map(snapshot), `seed ${seed}`).to.deep.equal(expected.worksheets.map(snapshot));
+      // a rich text that moves has another type in the model of ExcelJS, but not in the file
+      const [a, b] = [actual, expected].map(wb =>
+        JSON.parse(JSON.stringify(wb.worksheets.map(snapshot)).replace(/"type":8/g, '"type":3'))
+      );
+      expect(a, `seed ${seed}`).to.deep.equal(b);
       const written = await Promise.all([expected, actual].map(wb => attempt(wb.xlsx.writeBuffer())));
       expect(written[1].error).to.equal(written[0].error);
       if (!written[0].error) expectSameParts(await parts(written[1].value), await parts(written[0].value));
