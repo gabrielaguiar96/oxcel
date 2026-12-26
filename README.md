@@ -135,6 +135,7 @@ All are environment variables, and all are optional.
 - A text that looks like an escape of the format, such as `CODE_x0041_1`, comes back as it was (in ExcelJS it is `CODEA1`), and `WorkbookReader` reads those escapes.
 - `<b val="0"/>` in a file is not bold, and the same for italic, strike and outline. In ExcelJS it is.
 - A file without a theme (Google Sheets, LibreOffice and others) gets the one of a new file when it is written. In ExcelJS the new file is damaged. The theme is always `theme1.xml`.
+- A file with a prefix in the names of its elements, like `<x:row>` (the Open XML SDK, HAN CELL and other programs), is read as any other. ExcelJS stops with an error such as `Cannot read properties of undefined`. Properties of the document that ExcelJS does not know are passed over.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.

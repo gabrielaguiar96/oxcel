@@ -1,7 +1,7 @@
 //! Reads a sheet or the shared strings of a zip while the bytes come. lib/engine/js-stream.js does
 //! the same in JavaScript.
 use crate::kinds::*;
-use crate::read::{ends_name, read_rows, read_strings, Limits, Sheet, Strings};
+use crate::read::{ends_name, prefix_of, read_rows, read_strings, Limits, Sheet, Strings};
 use flate2::{Decompress, FlushDecompress, Status};
 use memchr::{memchr, memmem, memrchr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -143,8 +143,9 @@ impl Reader {
         let Some(at) = found else {
             // a tag may be cut
             let to = memrchr(b'<', xml).unwrap_or(0);
+            let prefixed: &[u8] = if self.is_sheet { b":sheetData" } else { b":si" };
             // the start of a comment may be there and its end not yet
-            if !is_known(xml) {
+            if !is_known(xml) || prefix_of(xml, prefixed).is_some() {
                 self.place = Place::Text;
             } else if to > 0 {
                 block.before = self.xml.drain(..to).collect();

@@ -752,13 +752,54 @@ fn pieces() -> usize {
     }
 }
 
+/// Where the first <name> starts. Not another element with a longer name
+fn find_tag(bytes: &[u8], tag: &[u8]) -> Option<usize> {
+    memmem::find_iter(bytes, tag).find(|at| bytes.get(at + tag.len()).is_some_and(|b| ends_name(*b)))
+}
+
+/// `x:` if the first <name> is <x:name>. `tag` is `:name`
+pub fn prefix_of<'a>(bytes: &'a [u8], tag: &[u8]) -> Option<&'a [u8]> {
+    memmem::find_iter(bytes, tag).find_map(|at| {
+        // stops at `:` too, so no byte is seen two times
+        let is_name = |b: &u8| *b > b' ' && !b"<>/:=\"'".contains(b);
+        let length = bytes[..at].iter().rev().take_while(|b| is_name(b)).count();
+        let from = at - length;
+        let is_tag = length > 0
+            && bytes[..from].ends_with(b"<")
+            && bytes.get(at + tag.len()).is_some_and(|b| ends_name(*b));
+        is_tag.then(|| &bytes[from..=at])
+    })
+}
+
+/// Some programs write <x:row>: gives the same XML with <row>, if there is no <name> without a prefix
+fn without_prefix<'a>(bytes: &'a [u8], name: &str) -> Result<Cow<'a, [u8]>> {
+    if find_tag(bytes, format!("<{name}").as_bytes()).is_some() {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let Some(prefix) = prefix_of(bytes, format!(":{name}").as_bytes()) else {
+        return Ok(Cow::Borrowed(bytes));
+    };
+    if memmem::find(bytes, b"<!").is_some() {
+        return refuse("a comment in a file with prefixes");
+    }
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut from = 0;
+    for at in memmem::find_iter(bytes, prefix) {
+        if bytes[..at].ends_with(b"<") || bytes[..at].ends_with(b"</") {
+            plain.extend_from_slice(&bytes[from..at]);
+            from = at + prefix.len();
+        }
+    }
+    plain.extend_from_slice(&bytes[from..]);
+    Ok(Cow::Owned(plain))
+}
+
 fn read_sheet(bytes: &[u8], limits: Limits) -> Result<SheetFile> {
     if !bytes.starts_with(b"<") && !bytes.starts_with(b"\xef\xbb\xbf<") {
         return refuse("not utf8");
     }
-    let open =
-        memmem::find_iter(bytes, b"<sheetData").find(|at| bytes.get(at + 10).is_some_and(|b| ends_name(*b)));
-    let Some(open) = open else {
+    let bytes = &*without_prefix(bytes, "sheetData")?;
+    let Some(open) = find_tag(bytes, b"<sheetData") else {
         return Ok(SheetFile {
             head: lossy(bytes),
             tail: String::new(),
@@ -987,7 +1028,7 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
             let content = if is_sheet(&entry.name) {
                 Content::Sheet(Box::new(read_sheet(&data, limits)?))
             } else if entry.name == "xl/sharedStrings.xml" {
-                Content::Strings(read_strings(&data)?)
+                Content::Strings(read_strings(&without_prefix(&data, "si")?)?)
             } else {
                 Content::Bytes(if is_used(&entry.name) { data } else { Vec::new() })
             };

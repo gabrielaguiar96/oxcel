@@ -33,6 +33,22 @@ const correct = load => {
     return render.call(this, xmlStream, `${model}`.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
   });
 
+  // properties that are not in the models
+  const {prototype: core} = load('xlsx/xform/core/core-xform');
+  replace(core, 'parseOpen', parseOpen => function(node) {
+    if (!this.parser && !/coreProperties$/.test(node.name) && !this.map[node.name]) {
+      let depth = 0;
+      this.parser = {parseOpen: () => depth++, parseText() {}, parseClose: () => --depth > 0};
+    }
+    return parseOpen.call(this, node);
+  });
+
+  // a file without a theme
+  replace(load('xlsx/xlsx').prototype, 'addThemes', addThemes => function(zip, model) {
+    const themes = Object.keys(model.themes || {}).length ? model.themes : {theme1: load('xlsx/xml/theme1')};
+    return addThemes.call(this, zip, {...model, themes});
+  });
+
   // <b val="0"/>
   replace(load('xlsx/xform/simple/boolean-xform').prototype, 'parseOpen', parseOpen => function(node) {
     parseOpen.call(this, node);
