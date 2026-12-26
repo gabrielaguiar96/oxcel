@@ -63,8 +63,8 @@ const paper = ({size = 9, scale = 100, flags = 2, header = 0.5, footer = 0.5} = 
   record(0xa1, u16(size, scale, 1, 1, 1, flags, 600, 600), f64(header, footer), u16(1));
 const styles = [X.font('Arial'), X.xf()];
 const CELL = X.number(0, 0, 1);
-const fileOf = (records, {views = [bookView(MINE, 'Mine')], after = [], more = []} = {}) =>
-  X.container({Workbook: X.stream({globals: [...styles, ids(1, 2, 3), ...views], after, sheets: [{name: 'Sheet1', records: [CELL, ...records]}, ...more]})});
+const fileOf = (records, {views = [bookView(MINE, 'Mine')], after = [], more = [], globals = []} = {}) =>
+  X.container({Workbook: X.stream({globals: [...styles, ids(1, 2, 3), ...views, ...globals], after, sheets: [{name: 'Sheet1', records: [CELL, ...records]}, ...more]})});
 const nameOf = (guid, what, ...area) => {
   const name = Buffer.from(`Z_${guid.slice(1, -1).replace(/-/g, '_')}_.wvu.${what}`);
   const tokens = cat(u8(0x3b), u16(0, ...area));
@@ -155,6 +155,15 @@ const OWN = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0))];
     }
   });
 
+  it('a sheet can be hidden in one of them', async () => {
+    const guids = [MINE, OTHER, '33333333222233334444555555550000'];
+    const records = guids.flatMap((guid, i) => [start(guid, {flags: SEEN + i * (1 << 22)}), END]); // eslint-disable-line no-bitwise
+    const {workbook, all} = await save(fileOf(records, {views: guids.map(guid => bookView(guid, guid))}));
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    expect(workbook.worksheets[0].state).to.equal('visible');
+    for (const parts of all) expect(viewsOf(parts).map(({about}) => about.state)).to.deep.equal([undefined, 'hidden', 'veryHidden']);
+  });
+
   it('panes that are only split are in columns and rows too', async () => {
     const panesOf = async options => {
       const {parts} = await save(fileOf([start(MINE, options), END]));
@@ -215,6 +224,27 @@ const OWN = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0))];
     }
   });
 
+  it('its printer is not a picture of the sheet', async () => {
+    const printer = Buffer.alloc(320, 7);
+    u16(0x401, 0x600, 220, 100).copy(printer, 64);
+    const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
+    const globals = [X.pictures([{kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(16), u8(255), PNG)}])];
+    const picture = X.drawing([{props: [[260, 1]], flags: 0xa00, anchor: [2, 1, 0, 2, 0, 3, 0, 6, 0], object: X.object(8, 1)}]);
+    // the second printer has no place
+    const own = [record(0x4d, u16(0), printer), record(0x4d, u16(0), printer.map(byte => byte)), paper()];
+    const {workbook, again, all} = await save(fileOf([picture, start(MINE), ...own, END], {globals}));
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    expect(warningsOf(again)).to.deep.equal([]);
+    expect(workbook.model.media.map(({extension}) => extension)).to.deep.equal(['png']);
+    expect(workbook.worksheets[0].getImages()).to.have.length(1);
+    for (const parts of all) {
+      expect(Object.keys(parts).filter(name => /\.(bin|png)$/.test(name))).to.have.members([
+        'xl/media/image1.png',
+        'xl/printerSettings/printerSettings1.bin',
+      ]);
+    }
+  });
+
   it('a view has a filter of its own, at the place that its name says', async () => {
     const flags = SEEN + 0x2000 + 0x4000;
     const number = cat(u8(4, 4), f64(5));
@@ -262,6 +292,30 @@ const OWN = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0))];
     }
   });
 
+  it('the first sheet of a view is the same one after others come and go', async () => {
+    const chart = C.chart({groups: [C.group(0x1017, u16(0, 150, 0))]});
+    const more = [{name: 'Second', records: [CELL]}, {name: 'Chart', kind: 2, bof: 0x20, records: chart}];
+    const views = [bookView(MINE, 'Mine', {sheet: 3}), bookView(OTHER, 'Other', {sheet: 2})];
+    const bytes = fileOf([], {views, more});
+    const placesOf = parts => {
+      const text = parts['xl/workbook.xml'];
+      const sheets = Array.from(text.matchAll(/<sheet [^>]*>/g), ([tag]) => attributesOf(tag));
+      expect(new Set(sheets.map(({sheetId}) => sheetId)).size).to.equal(sheets.length);
+      const nameById = Object.fromEntries(sheets.map(({sheetId, name}) => [sheetId, name]));
+      return Array.from(text.matchAll(/<customWorkbookView [^>]*>/g), ([tag]) => nameById[attributesOf(tag).activeSheetId]);
+    };
+    const changes = [
+      [() => {}, ['Chart', 'Second']],
+      [workbook => workbook.addWorksheet('New'), ['Chart', 'Second']],
+      [workbook => workbook.removeWorksheet('Sheet1'), ['Chart', 'Second']],
+      [workbook => workbook.removeWorksheet('Second'), ['Chart', 'Sheet1']],
+    ];
+    for (const [change, names] of changes) {
+      const {all} = await save(bytes, change);
+      for (const parts of all) expect(placesOf(parts)).to.deep.equal(names);
+    }
+  });
+
   it('says what it does not know, and changes nothing else', async () => {
     const lostIn = async (records, options) => {
       const {workbook, parts, again} = await save(fileOf(records, options));
@@ -276,12 +330,25 @@ const OWN = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0))];
     // a picture in the header, and what a Mac says of its printer
     expect(await lostIn([start(MINE), record(0x866, Buffer.alloc(40)), END])).to.deep.equal({lost: [['customViews', 1]], count: 1});
     expect(await lostIn([start(MINE), record(0x4d, u16(1), Buffer.alloc(40)), END])).to.deep.equal({lost: [['printerSettings', 1]], count: 1});
-    // without its end, or without another start
-    expect(await lostIn([start(MINE), record(0x26, f64(3))])).to.deep.equal({lost: [], count: 1});
+    // without its end
+    expect(await lostIn([start(MINE), record(0x26, f64(3))])).to.deep.equal({lost: [['customViews', 1]], count: 1});
+    expect(await lostIn([start(MINE), start(MINE), END])).to.deep.equal({lost: [['customViews', 2]], count: 1});
+    // without a part of its start
     expect(await lostIn([start(MINE).subarray(0, 40)].map(bytes => cat(bytes.subarray(0, 2), u16(36), bytes.subarray(4))))).to.deep.equal({lost: [['customViews', 1]], count: 0});
     const {workbook, parts} = await save(fileOf([], {views: [record(0x1a9, Buffer.alloc(30))]}));
     expect(warningsOf(workbook)).to.deep.equal([['customViews', 1]]);
     expect(parts['xl/workbook.xml']).to.not.contain('customWorkbookView');
+  });
+
+  it('a view without its end does not take the rest of the sheet', async () => {
+    const link = cat(u16(0, 0, 0, 0), Buffer.alloc(16), u32(2, 8, 4), Buffer.from('A1\0\0', 'utf16le'));
+    const broken = record(0x1aa, Buffer.alloc(36));
+    for (const first of [start(MINE), broken]) {
+      const {workbook, parts} = await save(fileOf([first, record(0x26, f64(3)), record(0x1b8, link)]));
+      expect(warningsOf(workbook)).to.deep.equal([['customViews', 1]]);
+      expect(workbook.worksheets[0].pageSetup.margins.left).to.equal(0.75);
+      expect(parts[SHEET]).to.contain('<hyperlink ref="A1"');
+    }
   });
 
   it('follows the rows and the name of the sheet, and stays out with ignoreNodes', async () => {

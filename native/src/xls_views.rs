@@ -112,6 +112,7 @@ struct View {
     selections: String,
     filters: Filters,
     extras: Extras,
+    has_printer: bool,
 }
 
 impl View {
@@ -132,6 +133,7 @@ impl View {
             selections: String::new(),
             filters: Filters::default(),
             extras: Extras::default(),
+            has_printer: false,
         })
     }
 
@@ -182,6 +184,16 @@ pub struct Views {
     pub json: String,
     /// the one whose records come now. Nothing in it if it is damaged
     now: Option<Option<View>>,
+    /// the last record was not about the view
+    is_other: bool,
+}
+
+/// The records that can be in a view. MS-XLS 2.1.7.20.6
+fn is_inside(kind: u16) -> bool {
+    matches!(
+        kind,
+        0x0014 | 0x0015 | 0x001a | 0x001b | 0x001d | 0x0026..=0x0029 | 0x0033 | 0x004d | 0x0083 | 0x0084 | 0x009b | 0x009d | 0x009e | 0x00a1 | 0x0866 | 0x087e | 0x087f | 0x0895 | 0x089c
+    )
 }
 
 impl Views {
@@ -193,7 +205,10 @@ impl Views {
         if matches!(r.kind, START | END | EOF) {
             if let Some(Some(view)) = self.now.take() {
                 view.json(&mut self.json);
+                // its end is not there
+                not_read.add("customViews", usize::from(r.kind != END));
             }
+            self.is_other = false;
             if r.kind == START {
                 budget.spend(VIEW_SIZE)?;
                 let view = View::new(r);
@@ -201,6 +216,11 @@ impl Views {
                 self.now = Some(view);
             }
             return Ok(r.kind != EOF);
+        }
+        // a view without its end does not take what the sheet has after it
+        self.is_other = !is_inside(r.kind) || (self.is_other && r.kind == 0x087f);
+        if self.is_other {
+            return Ok(false);
         }
         let Some(Some(view)) = &mut self.now else {
             return Ok(true);
@@ -220,13 +240,14 @@ impl Views {
                 let bytes = r.whole(0);
                 budget.spend(bytes.len())?;
                 if is_printer(&bytes) {
-                    if !view.meta.contains("\"printer\":") {
+                    if !view.has_printer {
+                        view.has_printer = true;
                         let _ = write!(view.meta, ",\"printer\":{}", media.len());
+                        media.push(Medium {
+                            extension: "bin",
+                            data: bytes[2..].to_vec(),
+                        });
                     }
-                    media.push(Medium {
-                        extension: "bin",
-                        data: bytes[2..].to_vec(),
-                    });
                 } else {
                     not_read.add("printerSettings", 1);
                 }
