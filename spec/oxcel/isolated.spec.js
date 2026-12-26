@@ -244,7 +244,7 @@ describe('Reading in another process', () => {
       });
 
     // Two sheets, and the first one needs 88 MB only for its text. So nobody reads it with less memory
-    const LITTLE = {memoryMB: isRust ? 64 : 80};
+    const LITTLE = {memoryMB: isRust ? 25 : 80};
     const makeBigSheet = async () => {
       const workbook = new ExcelJS.Workbook();
       ['big', 'small'].forEach(name => workbook.addWorksheet(name).addRow([1]));
@@ -574,8 +574,7 @@ describe('Reading in another process', () => {
       // 1.2 million cells
       const row = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`;
       const file = await withRows(row.repeat(12000));
-      // Windows counts more than the others
-      const memoryMB = isRust ? 64 : 100;
+      const memoryMB = isRust ? 40 : 100;
       expect(await codeOf(file, {memoryMB, maxCells: 5000})).to.equal('OXCEL_LIMIT');
       expect(await codeOf(file, {memoryMB, maxRows: 100})).to.equal('OXCEL_LIMIT');
       expect(await codeOf(file, {memoryMB, maxCols: 50})).to.equal('OXCEL_LIMIT');
