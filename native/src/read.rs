@@ -675,7 +675,8 @@ fn parse_cell(
                 .as_ref()
                 .and_then(|share| share.kind.as_ref())
                 .is_some_and(|kind| !kind.is_empty());
-        let text = text.filter(|text| !text.is_empty());
+        // a text without characters is a result too, of =IF(A1="","",A1)
+        let text = text.filter(|text| !text.is_empty() || (t == T::Str && has_formula));
         let inline = inline.filter(|text| !text.is_empty());
         if let (true, Some(text)) = (known, text) {
             let number = match t {
