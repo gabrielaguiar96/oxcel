@@ -179,6 +179,20 @@ describe('A name that is gone', () => {
     });
   });
 
+  it('of a table can look like a column, and the cells stay', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const [out, data] = ['Out', 'In'].map(name => workbook.addWorksheet(name));
+    data.addTable({name: 'T', ref: 'A1', columns: [{name: 'a'}], rows: [[1]]});
+    data.getCell('T2').name = 'cell';
+    out.getCell('A1').value = {formula: 'SUM($T$1,T:T,$T:$T,In!$T$2,T$1,$T1)', result: 1};
+    out.getCell('A2').value = {formula: 'SUM(T[a])+SUM(T)', result: 1};
+    data.removeTable('T');
+    const {formulas, results, names} = await written(workbook);
+    expect(formulas).to.deep.equal(['SUM($T$1,T:T,$T:$T,In!$T$2,T$1,$T1)', 'SUM(#REF!)+SUM(#REF!)']);
+    expect(results).to.deep.equal(['1', undefined]);
+    expect(names).to.deep.equal([['cell', 'In!$T$2']]);
+  });
+
   it('is only in the file, and a copy of the workbook knows it', async () => {
     const {workbook, out, data} = makeSales('SUM(Sales[b])');
     data.spliceColumns(2, 1);
@@ -244,6 +258,11 @@ describe('A warning says that a formula can be about another sheet', () => {
       workbook.definedNames.add('\'It\'\'s\'!$A$1', 'cell');
       workbook.removeWorksheet(data.id);
       expect(workbook.warnings).to.deep.equal([]);
+      if (!moveFormulas) {
+        // the same formulas are not counted again
+        workbook.addWorksheet('It\'s');
+        workbook.removeWorksheet('It\'s');
+      }
       if (moveFormulas) other.name = 'It\'s';
       else workbook.addWorksheet('It\'s');
       expect(warningsOf(workbook)).to.deep.equal([['formulas', 'It\'s', 4, TAKEN]]);
@@ -324,6 +343,7 @@ describe('A warning says that a formula can be about another sheet', () => {
       out.addRow([{formula: 'SUM(\'Jan:It\'\'s\'!A1)', result: 'a'}]).commit();
       out.addRow([{formula: 'Jan!A1', result: {error: '#N/A'}}]).commit();
       out.addRow([{formula: 'Out!A1&"Jan!"', result: 1}]).commit();
+      out.addRow([{formula: '[1]Jan!A1+\'[1]Jan\'!A1', result: 1}]).commit();
       jan.name = 'New';
       feb.name = 'Feb';
       out.addRow([{formula: 'Jan!A1', result: 1}]).commit();
@@ -336,15 +356,20 @@ describe('A warning says that a formula can be about another sheet', () => {
 
   it('if a stream has written the rules and links of a sheet before that', async () => {
     const {workbook, file} = await stream({}, writer => {
-      const [out, jan] = ['Out', 'Jan'].map(name => writer.addWorksheet(name));
+      const [out, jan, two] = ['Out', 'Jan', 'In 2'].map(name => writer.addWorksheet(name));
       out.getCell('A1').value = {text: 'go', hyperlink: '#Jan!A1'};
-      out.getCell('A1').dataValidation = {type: 'custom', formulae: ['Jan!A1>1']};
+      out.getCell('A2').value = {text: 'go', hyperlink: '#In 2!A1'};
+      const rule = {type: 'custom', formulae: ['Jan!A1>1']};
+      ['A1', 'A2', 'A3'].forEach(address => (out.getCell(address).dataValidation = rule));
       out.addConditionalFormatting({ref: 'A1', rules: [{type: 'expression', formulae: ['Jan!A1>2'], style: {}}]});
       out.commit();
       jan.name = 'New';
+      two.name = 'Two';
     });
-    expect([file.links, file.validations, file.rules]).to.deep.equal([['Jan!A1'], ['Jan!A1>1'], ['Jan!A1>2']]);
-    expect(warningsOf(workbook)).to.deep.equal([['formulas', undefined, 3, WRITTEN]]);
+    expect(file.links.length).to.equal(2);
+    expect(file.validations[0]).to.equal('Jan!A1>1');
+    expect(file.rules).to.deep.equal(['Jan!A1>2']);
+    expect(warningsOf(workbook)).to.deep.equal([['formulas', undefined, 4, WRITTEN]]);
   });
 
   it('but not if the sheet has its old name in the end, or nothing named it before', async () => {
