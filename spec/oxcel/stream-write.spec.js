@@ -128,7 +128,7 @@ const randomCalls = (seed, n) => {
       () => int(1000) / 4,
       () => `text ${int(9)}`,
       () => ` <&> "${int(3)}'\n `,
-      () => 'João 😀',
+      () => 'João 😀 \u0001',
       () => r() > 0.5,
       () => null,
       () => undefined,

@@ -400,7 +400,8 @@ export interface CellRichTextValue {
 export interface CellHyperlinkValue {
 	/**
 	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
-	 * has more than one font. `cell.text` is a string always
+	 * has more than one font, or a number, a date, a boolean or a `CellErrorValue`, if that is what the cell
+	 * has. The file keeps it. `cell.text` is a string always
 	 */
 	text: string;
 	hyperlink: string;
@@ -1534,6 +1535,8 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	negativeBarBorderColorSameAsPositive?: boolean;
 	axisPosition?: 'auto' | 'middle' | 'none';
 	direction?: 'context' | 'leftToRight' | 'rightToLeft';
+	/** `leftToRight` is what a file without a direction has. With `true` the file says it, as the one that it came from */
+	isDirectionFixed?: boolean;
 	cfvo?: Cvfo[];
 }
 
@@ -2606,11 +2609,12 @@ export namespace stream {
 			useSharedStrings: boolean;
 
 			/**
-			 * Whether a `\r` in a text is still there after the file is read. If not, XML makes `\n` of `\r` and
-			 * of `\r\n`, as in ExcelJS. It needs `useSharedStrings`. The default is `false`, and for the
-			 * `workbook.xlsx` of a file that has such texts it is `true`
+			 * Whether the characters that XML has no place for are written with their numbers, as Excel does it:
+			 * `\r`, `\u0001`... If not, they are left out, and `\r\n` is `\n` for who reads the file, as in
+			 * ExcelJS. It needs `useSharedStrings`. The default is `false`, and for the `workbook.xlsx` of a
+			 * file that has such texts it is `true`
 			 */
-			carriageReturns?: boolean;
+			controlCharacters?: boolean;
 
 			/**
 			 * Specifies whether to add style information to the workbook.

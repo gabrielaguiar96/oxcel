@@ -2886,6 +2886,7 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to. |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to. |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`. |
+| controlCharacters | Whether the characters that XML has no place for (`\r`, `\u0001`...) are written with their numbers, as Excel does it. If not, they are left out, and `\r\n` is `\n` for who reads the file. It needs `useSharedStrings`. Default is `false`. `workbook.xlsx.write`, `writeFile` and `writeBuffer` take it too, and there it is `true` for a file that had such texts. |
 | useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. The styles of conditional formats are always written. |
 | defaultFont      | The font of the cells that have no font of their own. It can also be set later as `workbook.defaultFont`, before the first row is committed. Default is Calibri 11. |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
@@ -2986,6 +2987,7 @@ The constructor takes a required input argument and an optional options argument
 | options.sharedStrings | Specifies whether to cache shared strings (`'cache'`), which inserts them into the respective cell values, or whether to emit them (`'emit'`) or ignore them (`'ignore'`), in both of which case the cell value will be a reference to the shared string's index. Default is `'cache'`. |
 | options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'ignore'`. |
 | options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'ignore'`. Dates need `'cache'`: without the styles they are numbers. |
+| options.inlineRichText | With `true`, a text with more than one font that is in the cell itself, and not in the shared strings, is `{richText}`. Default is `false`: a plain text. |
 | options.worksheets    | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`. |
 
 ```js

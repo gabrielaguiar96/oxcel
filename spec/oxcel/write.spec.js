@@ -29,8 +29,7 @@ const everything = (lib, {date1904, conditional = true} = {}) => {
   numbers.forEach((n, i) => {
     ws.addRow({n, t: `linha ${i % 3}`, d: new Date(1.5e12 + i * 86400000 + i), b: i % 2 === 0});
   });
-  // ExcelJS drops the control characters. See last-sweep.spec.js
-  const strings = ['', ' a ', 'a\nb', 'a\r\nb', 'a\tb', '<a href="x">&amp;\'</a>', 'ação', '😀', '\ud800', '\udc00', '\u00a0x', '\ufeff', '\u0085', '_x0041_', '</t>', ']]>', 'toString', '__proto__', '5'];
+  const strings = ['', ' a ', 'a\nb', 'a\r\nb', 'a\tb', '<a href="x">&amp;\'</a>', 'a\0b', '\x01\x1f\x7f', 'ação', '😀', '\ud800', '\udc00', '\u00a0x', '\ufeff', '\u0085', '_x0041_', '</t>', ']]>', 'toString', '__proto__', '5'];
   strings.forEach(s => ws.addRow([1, s, s]));
   ws.addRow([new Date(NaN)]);
   ws.addRow([null, null, 'depois de vazio']);
@@ -313,7 +312,7 @@ describe('writing', function() {
     // ExcelJS does not read the note of a cell that has nothing else
     expected.worksheets[0].getCell('Z1').note = actual.worksheets[0].getCell('Z1').note;
     // and not the tooltip
-    const cell = expected.worksheets[0].getCell('A40');
+    const cell = expected.worksheets[0].getCell('A42');
     cell.value = {...cell.value, tooltip: 'dica'};
     await compare(actual, expected);
   });

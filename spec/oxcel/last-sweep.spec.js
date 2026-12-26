@@ -1,0 +1,425 @@
+// What still changed when a file of Excel, LibreOffice, Google Sheets, WPS, Hancom Office, openpyxl,
+// XlsxWriter or Apache POI was opened and saved: one test for each kind.
+const {PassThrough, Readable} = require('stream');
+const JSZip = require('jszip');
+const x = require('./package');
+const {pack, MAIN, REL, SHEET, ROOT} = require('./everything');
+const {load, write, all, replace, sheetText} = require('./kept');
+
+const ExcelJS = verquire('exceljs');
+const {HEAD, PNG, rels, types} = x;
+const COMPATIBILITY = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+
+const OFFICE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+const STYLES = `${HEAD}<styleSheet xmlns="${MAIN}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+const DATE = '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>';
+// `xfs` go after the first one
+const stylesWith = (xfs, change = text => text) =>
+  change(STYLES.replace(/<cellXfs count="1">(.*?)<\/cellXfs>/, (match, first) => `<cellXfs>${first}${xfs}</cellXfs>`));
+
+// The parts of a small file. `body` is all that a sheet has, or its cells
+const small = (body, {styles = STYLES, strings, workbook = '', sheetRels, parts = {}, bookRels = {}} = {}) => ({
+  '_rels/.rels': rels({rId1: [`${REL}/officeDocument`, 'xl/workbook.xml']}),
+  'xl/workbook.xml': [`${HEAD}<workbook ${ROOT}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets>${workbook}</workbook>`, types.xlsx],
+  'xl/_rels/workbook.xml.rels': rels({
+    rId1: ['sheet', 'worksheets/sheet1.xml'],
+    rId2: [`${REL}/styles`, 'styles.xml'],
+    ...(strings ? {rId3: [`${REL}/sharedStrings`, 'sharedStrings.xml']} : {}),
+    ...bookRels,
+  }),
+  'xl/styles.xml': [styles, `${OFFICE}styles+xml`],
+  ...(strings ? {'xl/sharedStrings.xml': [`${HEAD}<sst xmlns="${MAIN}">${strings}</sst>`, `${OFFICE}sharedStrings+xml`]} : {}),
+  'xl/worksheets/sheet1.xml': [
+    `${HEAD}<worksheet ${ROOT}>${body.startsWith('<c ') ? `<sheetData><row r="1">${body}</row></sheetData>` : body}</worksheet>`,
+    SHEET,
+  ],
+  ...(sheetRels ? {'xl/worksheets/_rels/sheet1.xml.rels': rels(sheetRels)} : {}),
+  ...parts,
+});
+const file = (...args) => pack(small(...args));
+const again = async buffer => sheetText(await write(await load(buffer)), 'S');
+const cellOf = (xml, address) => (new RegExp(`<c r="${address}"[^>]*?(?:/>|>.*?</c>)`).exec(xml) || [])[0];
+const valueOf = async (buffer, address = 'A1') => (await load(buffer)).getWorksheet('S').getCell(address).value;
+
+const streamed = async (buffer, options) => {
+  const values = {};
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), {worksheets: 'emit', sharedStrings: 'cache', styles: 'cache', hyperlinks: 'cache', ...options});
+  for await (const sheet of reader) {
+    for await (const row of sheet) row.eachCell(cell => (values[cell.address] = cell.value));
+  }
+  return values;
+};
+const written = async (fill, options) => {
+  const chunks = [];
+  const stream = new PassThrough();
+  stream.on('data', chunk => chunks.push(chunk));
+  const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream, useStyles: true, useSharedStrings: true, ...options});
+  await fill(wb);
+  await wb.commit();
+  return Buffer.concat(chunks);
+};
+
+describe('the last things that a file lost', () => {
+  describe('files of other programs', () => {
+    const PLAIN = '<c r="A1"><v>1</v></c><c r="B1" t="str"><v>two</v></c>';
+
+    it('reads what is kept of a file where all names have a prefix', async () => {
+      const parts = small(`<sheetPr><tabColor rgb="FF123456"/></sheetPr><sheetData><row r="1">${PLAIN}</row></sheetData><customSheetViews><customSheetView guid="{66666666-FFFF-4FFF-8FFF-000000000001}" scale="70"/></customSheetViews>`);
+      const [text] = parts['xl/worksheets/sheet1.xml'];
+      parts['xl/worksheets/sheet1.xml'][0] = text
+        .replace(/<(\/?)(?=\w)/g, '<$1x:')
+        .replace('xmlns=', 'xmlns:x=');
+      const buffer = await pack(parts);
+      expect(await valueOf(buffer, 'B1')).to.equal('two');
+      const xml = await again(buffer);
+      expect(xml).to.include('scale="70"').and.to.include('FF123456');
+    });
+
+    it('finds a rel when the prefix is not r', async () => {
+      const parts = small(
+        `<sheetData><row r="1">${PLAIN}</row></sheetData><hyperlinks><hyperlink ref="B1" r:id="rId1"/></hyperlinks>`,
+        {sheetRels: {rId1: ['hyperlink', 'http://a.b/', 'External']}}
+      );
+      ['xl/workbook.xml', 'xl/worksheets/sheet1.xml'].forEach(name => {
+        parts[name][0] = parts[name][0].replace(/\br:id/g, 'rel:id').replace(/xmlns:r=/, 'xmlns:rel=');
+      });
+      const buffer = await pack(parts);
+      expect(await valueOf(buffer, 'B1')).to.deep.equal({text: 'two', hyperlink: 'http://a.b/'});
+      expect(await streamed(buffer)).to.have.property('A1', 1);
+    });
+
+    it(String.raw`reads a zip with xl\workbook.xml`, async () => {
+      const zip = await JSZip.loadAsync(await file(PLAIN));
+      const other = new JSZip();
+      for (const name of Object.keys(zip.files)) {
+        if (!zip.files[name].dir) other.file(name.replace(/\//g, '\\'), await zip.file(name).async('nodebuffer'), {createFolders: false});
+      }
+      const buffer = await other.generateAsync({type: 'nodebuffer'});
+      expect(await valueOf(buffer, 'B1')).to.equal('two');
+      expect(await streamed(buffer)).to.deep.equal({A1: 1, B1: 'two'});
+      expect(await again(buffer)).to.include('<v>1</v>');
+    });
+
+    it('reads the fonts of Hancom Office, which are there twice', async () => {
+      const twice = inner =>
+        `<mc:AlternateContent xmlns:mc="${COMPATIBILITY}"><mc:Choice xmlns:hs="http://schemas.haansoft.com/office/spreadsheet/8.0" Requires="hs">${inner}</mc:Choice><mc:Fallback>${inner}</mc:Fallback></mc:AlternateContent>`;
+      const font = (size, name) => `<font><sz val="${size}"/><name val="${name}"/></font>`;
+      const xf = id => `<xf numFmtId="0" fontId="${id}" fillId="0" borderId="0" xfId="0" applyFont="1"/>`;
+      const styles = stylesWith(twice(xf(1)) + xf(2), text =>
+        text
+          .replace('</fonts>', `${twice(font(9, 'Arial'))}${font(20, 'Verdana')}</fonts>`)
+          .replace('</cellStyles>', `</cellStyles><dxfs count="2">${twice('<dxf><font><b/></font></dxf>')}<dxf><font><i/></font></dxf></dxfs><tableStyles count="1"><tableStyle name="Mine" count="1"><tableStyleElement type="wholeTable" dxfId="1"/></tableStyle></tableStyles>`)
+      );
+      const buffer = await file('<c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>2</v></c>', {styles});
+      const wb = await load(buffer);
+      expect(wb.getWorksheet('S').getCell('A1').font).to.include({size: 9, name: 'Arial'});
+      expect(wb.getWorksheet('S').getCell('B1').font).to.include({size: 20, name: 'Verdana'});
+      const text = (await write(wb)).text('xl/styles.xml');
+      expect(text).to.match(/<dxfs count="2"><dxf><font><b\/><\/font><\/dxf><dxf><font><i\/><\/font><\/dxf><\/dxfs>/);
+    });
+
+    it('reads the sides of a border of a strict file', async () => {
+      const styles = stylesWith('<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>', text =>
+        text.replace('</borders>', '<border><start style="thin"/><end style="double"/><top/><bottom/><diagonal/></border></borders>')
+      );
+      const cell = (await load(await file('<c r="A1" s="1"><v>1</v></c>', {styles}))).getWorksheet('S').getCell('A1');
+      expect(cell.border).to.deep.include({left: {style: 'thin'}, right: {style: 'double'}});
+    });
+  });
+
+  describe('texts', () => {
+    it('reads a text in a CDATA', async () => {
+      const cells = '<c r="B1" t="inlineStr"><is><t><![CDATA[c & d]]></t></is></c><c r="C1" t="str"><v><![CDATA[<e>]]></v></c>';
+      const expected = {B1: 'c & d', C1: '<e>'};
+      const plain = await file(cells);
+      expect(await streamed(plain)).to.deep.equal(expected);
+      const sheet = (await load(plain)).getWorksheet('S');
+      Object.keys(expected).forEach(address => expect(sheet.getCell(address).value).to.equal(expected[address]));
+
+      // the engines leave such shared strings to the code of ExcelJS
+      const shared = await file('<c r="A1" t="s"><v>0</v></c>', {strings: '<si><t><![CDATA[a < b]]></t></si>'});
+      expect(await streamed(shared)).to.deep.equal({A1: 'a < b'});
+      if (!['rust', 'js'].includes(process.env.OXCEL_ENGINE)) expect(await valueOf(shared)).to.equal('a < b');
+    });
+
+    it('reads the characters with a code in the text of a cell', async () => {
+      const buffer = await file('<c r="A1" t="inlineStr"><is><t>a_x0009_b_x005F_x0041_</t></is></c>');
+      expect(await valueOf(buffer)).to.equal('a\tb_x0041_');
+      expect(await streamed(buffer)).to.deep.equal({A1: 'a\tb_x0041_'});
+    });
+
+    it('reads < of a result only once', async () => {
+      const buffer = await file('<c r="A1" t="str"><f>B1</f><v>a&amp;lt;b</v></c><c r="B1" t="str"><v>&amp;amp;</v></c>');
+      const sheet = (await load(buffer)).getWorksheet('S');
+      expect(sheet.getCell('A1').result).to.equal('a&lt;b');
+      expect(sheet.getCell('B1').value).to.equal('&amp;');
+      const values = await streamed(buffer);
+      expect(values.A1.result).to.equal('a&lt;b');
+      expect(values.B1).to.equal('&amp;');
+    });
+
+    it('keeps the characters of a file that XML has no place for', async () => {
+      const strings = '<si><t>a_x000D_\nb_x0001_</t></si><si><r><t>c_x000b_</t></r><r><rPr><b/></rPr><t>d</t></r></si><si><t>_x005F_x0001_</t></si>';
+      const buffer = await file('<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c>', {strings});
+      const expectAll = async found => {
+        const sheet = (await load(found)).getWorksheet('S');
+        expect(sheet.getCell('A1').value).to.equal('a\r\nb\x01');
+        expect(sheet.getCell('B1').value.richText.map(({text}) => text)).to.deep.equal(['c\x0b', 'd']);
+        expect(sheet.getCell('C1').value).to.equal('_x0001_');
+      };
+      await expectAll(buffer);
+      await expectAll(await (await load(buffer)).xlsx.writeBuffer());
+    });
+
+    it('writes such characters for who asks for them', async () => {
+      const text = 'a\0\r\nb\x01\x1f\x7f\uffff_x0041_';
+      const less = 'a\nb_x0041_';
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('S');
+      ws.addRow([text, {richText: [{text}, {font: {bold: true}, text: 'c'}]}]);
+      ws.getCell('A1').note = text;
+      const expectAll = async (options, expected) => {
+        const sheet = (await load(await wb.xlsx.writeBuffer(options))).getWorksheet('S');
+        expect(sheet.getCell('A1').value).to.equal(expected);
+        expect(sheet.getCell('B1').value.richText[0].text).to.equal(expected);
+        const {note} = sheet.getCell('A1');
+        expect(typeof note === 'string' ? note : note.texts[0].text).to.equal(expected);
+      };
+      // as in ExcelJS
+      await expectAll(undefined, less);
+      await expectAll({controlCharacters: true}, text);
+      expect((await write(wb, {controlCharacters: true})).text('xl/sharedStrings.xml')).to.include('a_x0000__x000D_\nb_x0001__x001F__x007F__xFFFF__x005F_x0041_');
+
+      const fill = book => book.addWorksheet('S').addRow([text]).commit();
+      expect(await streamed(await written(fill))).to.deep.equal({A1: less});
+      expect(await streamed(await written(fill, {controlCharacters: true}))).to.deep.equal({A1: text});
+    });
+
+    it('gives a stream the fonts of a text of the cell itself, for who asks for them', async () => {
+      const buffer = await file('<c r="A1" t="inlineStr"><is><r><t xml:space="preserve">a </t></r><r><rPr><b/><sz val="9"/></rPr><t>b</t></r></is></c><c r="B1" t="inlineStr"><is><t>plain</t></is></c>');
+      expect(await streamed(buffer)).to.deep.equal({A1: 'a b', B1: 'plain'});
+      const second = {font: {bold: true, size: 9}, text: 'b'};
+      expect(await streamed(buffer, {inlineRichText: true})).to.deep.equal({A1: {richText: [{font: null, text: 'a '}, second]}, B1: 'plain'});
+      expect(await valueOf(buffer)).to.deep.equal({richText: [{text: 'a '}, second]});
+    });
+  });
+
+  describe('values', () => {
+    it('keeps the kind of a value with a link', async () => {
+      const cells = ['<c r="A1"><v>5</v></c>', '<c r="B1" t="b"><v>0</v></c>', '<c r="C1" s="1"><v>45000.25</v></c>', '<c r="D1" t="e"><v>#N/A</v></c>'];
+      const links = ['A', 'B', 'C', 'D'].map(column => `<hyperlink ref="${column}1" r:id="rId1"/>`).join('');
+      const buffer = await file(`<sheetData><row r="1">${cells.join('')}</row></sheetData><hyperlinks>${links}</hyperlinks>`, {
+        styles: stylesWith(DATE),
+        sheetRels: {rId1: ['hyperlink', 'http://a.b/', 'External']},
+      });
+      const xml = await again(buffer);
+      cells.forEach(cell => expect(xml).to.include(cell));
+      expect(xml.match(/<hyperlink /g)).to.have.length(4);
+    });
+
+    it('reads the result of a formula from the shared strings, and from the cell', async () => {
+      const buffer = await file('<c r="A1" t="s"><f>B1</f><v>0</v></c><c r="B1" t="inlineStr"><f>C1</f><is><t>in</t></is></c>', {
+        strings: '<si><t>shared</t></si>',
+      });
+      const sheet = (await load(buffer)).getWorksheet('S');
+      expect(sheet.getCell('A1').value).to.deep.equal({formula: 'B1', result: 'shared'});
+      expect(sheet.getCell('B1').value).to.deep.equal({formula: 'C1', result: 'in'});
+    });
+
+    it('writes a time as Excel does', async () => {
+      // 07:00, and dates with parts of a millisecond
+      const numbers = ['0.2916666666666667', '45306.123456789', '0.64604166', '45000.99999'];
+      const cells = numbers.map((number, i) => `<c r="${'ABCD'[i]}1" s="1"><v>${number}</v></c>`);
+      const formula = '<c r="E1" s="1"><f>A1</f><v>0.2916666666666667</v></c>';
+      const buffer = await file(cells.join('') + formula, {styles: stylesWith(DATE)});
+      const wb = await load(buffer);
+      const xml = sheetText(await write(wb), 'S');
+      cells.concat(formula).forEach(cell => expect(xml).to.include(cell));
+
+      // a new time, and one that changes
+      const sheet = wb.getWorksheet('S');
+      expect(sheet.getCell('A1').value.toISOString()).to.equal('1899-12-30T07:00:00.000Z');
+      sheet.getCell('A1').value = new Date(Date.UTC(1899, 11, 30, 7));
+      sheet.getCell('B1').value.setUTCHours(12, 0, 0, 0);
+      const changed = sheetText(await write(wb), 'S');
+      expect(cellOf(changed, 'A1')).to.equal(cells[0]);
+      expect(cellOf(changed, 'B1')).to.include('<v>45306.5</v>');
+    });
+
+    it('writes a time as Excel does if the dates start in 1904', async () => {
+      const buffer = await file('<c r="A1" s="1"><v>0.2916666666666667</v></c>', {styles: stylesWith(DATE)});
+      const zip = await JSZip.loadAsync(buffer);
+      zip.file('xl/workbook.xml', (await zip.file('xl/workbook.xml').async('string')).replace('<sheets>', '<workbookPr date1904="1"/><sheets>'));
+      expect(await again(await zip.generateAsync({type: 'nodebuffer'}))).to.include('<v>0.2916666666666667</v>');
+    });
+
+    it('keeps the errors of new functions, also with a new picture in a cell', async () => {
+      const rich = (tag, namespace, inner) => `${HEAD}<${tag} xmlns="http://schemas.microsoft.com/office/spreadsheetml/2017/${namespace}" count="1">${inner}</${tag}>`;
+      const parts = {
+        'xl/metadata.xml': [
+          `${HEAD}<metadata xmlns="${MAIN}" xmlns:xlrd="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata"><metadataTypes count="1"><metadataType name="XLRICHVALUE" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1"/></metadataTypes><futureMetadata name="XLRICHVALUE" count="1"><bk><extLst><ext uri="{3e2802c4-a4d2-4d8b-9148-e3be6c30e623}"><xlrd:rvb i="0"/></ext></extLst></bk></futureMetadata><valueMetadata count="1"><bk><rc t="1" v="0"/></bk></valueMetadata></metadata>`,
+          `${OFFICE}sheetMetadata+xml`,
+        ],
+        'xl/richData/rdrichvalue.xml': [rich('rvData', 'richdata', '<rv s="0"><v>8</v><v>1</v></rv>'), 'application/vnd.ms-excel.rdrichvalue+xml'],
+        'xl/richData/rdrichvaluestructure.xml': [rich('rvStructures', 'richdata', '<s t="_error"><k n="errorType" t="i"/><k n="subType" t="i"/></s>'), 'application/vnd.ms-excel.rdrichvaluestructure+xml'],
+      };
+      const MS = 'http://schemas.microsoft.com/office/2017/06/relationships';
+      const buffer = await file('<c r="A1" t="e" vm="1"><v>#VALUE!</v></c>', {
+        parts,
+        bookRels: {
+          rId4: [`${REL}/sheetMetadata`, 'metadata.xml'],
+          rId5: [`${MS}/rdRichValue`, 'richData/rdrichvalue.xml'],
+          rId6: [`${MS}/rdRichValueStructure`, 'richData/rdrichvaluestructure.xml'],
+        },
+      });
+      const wb = await load(buffer);
+      const kept = await write(wb);
+      expect(kept.names).to.include('xl/richData/rdrichvalue.xml');
+      expect(sheetText(kept, 'S')).to.include('vm="1"');
+
+      const imageId = wb.addImage({buffer: PNG, extension: 'png'});
+      wb.getWorksheet('S').getCell('B1').value = {error: '#VALUE!', imageId};
+      const more = await write(wb);
+      expect(more.names).to.include('xl/richData/richValueRel.xml');
+      expect(more.text('xl/richData/rdrichvalue.xml').match(/<rv /g)).to.have.length(2);
+      expect(cellOf(sheetText(more, 'S'), 'A1')).to.include('vm="1"');
+      expect(cellOf(sheetText(more, 'S'), 'B1')).to.include('vm="2"');
+    });
+  });
+
+  describe('formats', () => {
+    it('reads the formats of money that have no code in the file', async () => {
+      const ids = [5, 6, 7, 8, 41, 42, 43, 44];
+      const xfs = ids.map(id => `<xf numFmtId="${id}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('');
+      const cells = ids.map((id, i) => `<c r="${'ABCDEFGH'[i]}1" s="${i + 1}"><v>1</v></c>`).join('');
+      const wb = await load(await file(cells, {styles: stylesWith(xfs)}));
+      const codes = wb.getWorksheet('S').getRow(1).values.length && ids.map((id, i) => wb.getWorksheet('S').getCell(1, i + 1).numFmt);
+      expect(codes[0]).to.equal('"$"#,##0_);("$"#,##0)');
+      expect(codes[3]).to.equal('"$"#,##0.00_);[Red]("$"#,##0.00)');
+      expect(codes[6]).to.equal('_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)');
+      const text = (await write(wb)).text('xl/styles.xml');
+      expect(new Set(codes).size).to.equal(8);
+      codes.forEach(code => expect(text).to.include(`formatCode="${code.replace(/"/g, '&quot;')}"`));
+    });
+
+    it('keeps the checkbox of a cell', async () => {
+      const BAG = 'http://schemas.microsoft.com/office/spreadsheetml/2022/featurepropertybag';
+      const styles = stylesWith(
+        `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><extLst><ext uri="{C7286773-470A-42A8-94C5-96B5CB345126}" xmlns:xfpb="${BAG}"><xfpb:xfComplement i="0"/></ext></extLst></xf>`
+      );
+      const buffer = await file('<c r="A1" s="1" t="b"><v>1</v></c>', {
+        styles,
+        bookRels: {rId4: ['http://schemas.microsoft.com/office/2022/11/relationships/FeaturePropertyBag', 'featurePropertyBag/featurePropertyBag.xml']},
+        parts: {
+          'xl/featurePropertyBag/featurePropertyBag.xml': [
+            `${HEAD}<FeaturePropertyBags xmlns="${BAG}"><bag type="Checkbox"/><bag type="XFControls"><bagId k="CellControl">0</bagId></bag></FeaturePropertyBags>`,
+            'application/vnd.ms-excel.featurepropertybag+xml',
+          ],
+        },
+      });
+      const wb = await load(buffer);
+      const result = await write(wb);
+      expect(result.text('xl/styles.xml')).to.include('<xfpb:xfComplement i="0"/>');
+      expect(result.names).to.include('xl/featurePropertyBag/featurePropertyBag.xml');
+
+      // in a workbook without the part, the number would mean nothing
+      const other = new ExcelJS.Workbook();
+      const cell = other.addWorksheet('S').getCell('A1');
+      cell.value = true;
+      cell.style = wb.getWorksheet('S').getCell('A1').style;
+      expect((await write(other)).text('xl/styles.xml')).not.to.include('xfComplement');
+    });
+
+    it('keeps the direction of a data bar', async () => {
+      const id = '{66666666-FFFF-4FFF-8FFF-000000000001}';
+      const buffer = await file(
+        `<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><conditionalFormatting sqref="A1:A9"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><x14:id>${id}</x14:id></ext></extLst></cfRule></conditionalFormatting><extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="${id}"><x14:dataBar minLength="0" maxLength="100" direction="leftToRight"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:negativeFillColor rgb="FFFF0000"/><x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>A1:A9</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>`
+      );
+      expect(await again(buffer)).to.include('direction="leftToRight"');
+    });
+  });
+
+  describe('sheets', () => {
+    it('keeps the columns and the panes', async () => {
+      const buffer = await file(
+        '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozenSplit"/><selection pane="bottomLeft"/></sheetView></sheetViews><sheetFormatPr defaultColWidth="0" defaultRowHeight="15"/><cols><col min="1" max="2" width="12" customWidth="1"/><col min="3" max="3" width="0" customWidth="1"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>'
+      );
+      const xml = await again(buffer);
+      expect(xml).to.include('state="frozenSplit"').and.to.include('defaultColWidth="0"');
+      expect(xml).to.match(/<col min="3" max="3" width="0"/);
+    });
+
+    it('says nothing of the height of the rows if the file does not', async () => {
+      expect(await again(await file('<c r="A1"><v>1</v></c>'))).not.to.include('customHeight');
+    });
+
+    it('keeps a tip without a link', async () => {
+      const buffer = await file('<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><hyperlinks><hyperlink ref="A1" tooltip="only a tip"/></hyperlinks>');
+      const wb = await load(buffer);
+      expect(wb.getWorksheet('S').getCell('A1').value).to.equal(1);
+      expect(sheetText(await write(wb), 'S')).to.include('<hyperlink ref="A1" tooltip="only a tip"/>');
+    });
+
+    it('reads the titles of a page without $', async () => {
+      const buffer = await file('<c r="A1"><v>1</v></c>', {
+        workbook: '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">S!A:B,S!1:4</definedName></definedNames>',
+      });
+      const wb = await load(buffer);
+      expect(wb.getWorksheet('S').pageSetup).to.include({printTitlesRow: '1:4', printTitlesColumn: 'A:B'});
+      expect((await write(wb)).text('xl/workbook.xml')).to.match(/Print_Titles"[^>]*>(?:&apos;)?S(?:&apos;)?!\$A:\$B,(?:&apos;)?S(?:&apos;)?!\$1:\$4</);
+    });
+
+    it('keeps the items of a list with a comma in one of them', async () => {
+      const validation = `<dataValidation type="list" allowBlank="1" sqref="A1"><mc:AlternateContent xmlns:x12ac="http://schemas.microsoft.com/office/spreadsheetml/2011/1/ac" xmlns:mc="${COMPATIBILITY}"><mc:Choice Requires="x12ac"><x12ac:list>1,"2,3"</x12ac:list></mc:Choice><mc:Fallback><formula1>"1,2,3"</formula1></mc:Fallback></mc:AlternateContent></dataValidation>`;
+      const wb = await load(await file(`<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><dataValidations count="1">${validation}</dataValidations>`));
+      const cell = wb.getWorksheet('S').getCell('A1');
+      const quoted = result => sheetText(result, 'S').replace(/&quot;/g, '"');
+      expect(cell.dataValidation).to.deep.include({formulae: ['"1,2,3"'], listItems: '1,"2,3"'});
+      expect(quoted(await write(wb))).to.include('<x12ac:list>1,"2,3"</x12ac:list></mc:Choice><mc:Fallback><formula1>"1,2,3"</formula1></mc:Fallback>');
+      // it is of other items
+      cell.dataValidation = {...cell.dataValidation, formulae: ['"4,5"']};
+      expect(quoted(await write(wb))).to.include('<formula1>"4,5"</formula1>').and.not.to.include('x12ac:list');
+    });
+
+    it('keeps the SVG of a picture, also in another workbook', async () => {
+      const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+      const picture = x.picture(2, 'rId1').replace('r:embed="rId1"/>', 'r:embed="rId1"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId2"/></a:ext></a:extLst></a:blip>');
+      const parts = {
+        'xl/drawings/drawing1.xml': [x.drawing(x.anchor([1, 1], picture)), types.drawing],
+        'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['image', '../media/image1.png'], rId2: ['image', '../media/image2.svg']}),
+        'xl/media/image1.png': PNG,
+        'xl/media/image2.svg': [SVG, 'image/svg+xml'],
+      };
+      const buffer = await file('<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><drawing r:id="rId1"/>', {
+        parts,
+        sheetRels: {rId1: ['drawing', '../drawings/drawing1.xml']},
+      });
+      const expectSvg = result => {
+        const name = result.drawingOf('S');
+        const [, id] = /svgBlip [^>]*r:embed="(\w+)"/.exec(result.text(name)) || [];
+        expect(id, 'the SVG in the drawing').to.be.a('string');
+        expect(result.text(result.rels[name][id].part)).to.equal(SVG);
+      };
+      const wb = await load(buffer);
+      expectSvg(await write(wb));
+
+      const other = new ExcelJS.Workbook();
+      other.addImage({buffer: Buffer.concat([PNG, PNG]), extension: 'png'});
+      other.addWorksheet('S').model = {...wb.getWorksheet('S').model, name: 'S', id: 1};
+      expectSvg(await write(other));
+    });
+
+    it('keeps the shape of a note without margins', async () => {
+      const buffer = await all(parts => {
+        const name = Object.keys(parts).find(part => /vmlDrawing\d*\.vml$/.test(part) && /ObjectType="Note"/.test([].concat(parts[part])[0]));
+        const text = [].concat(parts[name])[0];
+        const inset = / inset="[^"]*"/.exec(text);
+        if (inset) replace(parts, name, inset[0], '');
+        replace(parts, name, 'fillcolor="', 'fillcolor="#abcdef" was="');
+      });
+      const result = await write(await load(buffer));
+      const found = result.names.filter(name => name.endsWith('.vml')).map(name => result.text(name));
+      expect(found.join('')).to.include('#abcdef');
+    });
+  });
+});

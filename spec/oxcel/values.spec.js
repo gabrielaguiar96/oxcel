@@ -130,9 +130,8 @@ describe('values', () => {
   });
 
   describe('with characters that XML does not allow', () => {
-    // Excel writes _xFFFE_ too. A result has no place for it, and gets another one when Excel opens the file
-    it('have a number in a text, and are not in a result', async () => {
-      const text = 'a\uFFFEb\uFFFFc\u0001\u001f\u007f \uFFFD \uFEFF é \uF8FF < &';
+    it('lose U+FFFE and U+FFFF, and nothing else', async () => {
+      const text = 'a\uFFFEb\uFFFFc \uFFFD \uFEFF é \uF8FF < &';
       const good = 'abc \uFFFD \uFEFF é \uF8FF < &';
       const fill = ws => {
         ws.getCell('A1').value = text;
@@ -143,9 +142,9 @@ describe('values', () => {
       for (const buffer of [await fileOf(fill), await streamOut(fill)]) {
         Object.entries(await texts(buffer)).forEach(([name, xml]) => expect(xml, name).not.to.match(/[\uFFFE\uFFFF]/));
         const ws = (await load(buffer)).worksheets[0];
-        expect(ws.getCell('A1').value).to.equal(text);
+        expect(ws.getCell('A1').value).to.equal(good);
         expect(ws.getCell('B1').result).to.equal(good);
-        expect(ws.getCell('C1').value.richText[0].text).to.equal(text);
+        expect(ws.getCell('C1').value.richText[0].text).to.equal(good);
       }
     });
   });
