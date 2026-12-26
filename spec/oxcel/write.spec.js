@@ -73,25 +73,22 @@ const everything = (lib, {date1904, conditional = true} = {}) => {
   return wb;
 };
 
-// parts that ExcelJS writes wrong: its tables lose the header, the filters or the buttons
-const WRONG = {
-  'test-issue-988.xlsx': ['xl/tables/table1.xml'],
-  'test-issue-1669.xlsx': ['xl/tables/table1.xml', 'xl/tables/table2.xml'],
-};
-
-const compare = async (actual, expected, options, wrong = []) => {
+// the names that fit `except` may differ
+const compare = async (actual, expected, options, except) => {
   // a file without dates gets the time of the write
   const now = new Date();
   [actual, expected].forEach(wb => {
     wb.created = wb.created || now;
     wb.modified = wb.modified || now;
   });
-  const files = [await parts(await actual.xlsx.writeBuffer(options)), await parts(await expected.xlsx.writeBuffer(options))];
-  wrong.forEach(name => {
-    expect(files[0]).to.have.property(name);
-    files.forEach(file => delete file[name]);
-  });
-  expectSameParts(...files);
+  const both = [
+    await parts(await actual.xlsx.writeBuffer(options)),
+    await parts(await expected.xlsx.writeBuffer(options)),
+  ];
+  if (except) {
+    both.forEach(found => Object.keys(found).filter(name => except.test(name)).forEach(name => delete found[name]));
+  }
+  expectSameParts(...both);
 };
 
 describe('writing', function() {
@@ -279,6 +276,16 @@ describe('writing', function() {
     }
   });
 
+  // files with shapes or a chart sheet, that ExcelJS loses, and the parts that say so. And files
+  // with tables that lose the header, the filters or the buttons
+  const PRESERVED = {
+    '1519293514-KRISHNAPATNAM_LINE_UP.xlsx': /^xl\/drawings\//,
+    'test-issue-880.xlsx': /^xl\/drawings\/(_rels\/)?drawing/,
+    'chart-sheet.xlsx': /^xl\/(charts|chartsheets|drawings|workbook|_rels)|Content_Types/,
+    'test-issue-988.xlsx': /^xl\/tables\//,
+    'test-issue-1669.xlsx': /^xl\/tables\//,
+  };
+
   corpus().forEach(({name, buffer}) => {
     it(`gives the same parts for ${name}`, async () => {
       const expected = new Original.Workbook();
@@ -290,7 +297,7 @@ describe('writing', function() {
       }
       const actual = new ExcelJS.Workbook();
       await actual.xlsx.load(buffer);
-      await compare(actual, expected, undefined, WRONG[name]);
+      await compare(actual, expected, undefined, PRESERVED[name]);
     });
   });
 

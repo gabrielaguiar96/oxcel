@@ -79,6 +79,25 @@ hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure T
 
 oxcel is a fork, not a rewrite: the whole API is there, and what the engine does not know goes to the original code. The test suites of ExcelJS pass, and more tests compare both libraries: random sheets, broken files, and files that other programs made. The [known differences](#known-differences-from-exceljs) are below. If you find another one, please open an issue.
 
+## Charts and macros
+
+oxcel has no API for charts or macros, but it does not lose those of a file: read it, change cells, write it, and they are there. It keeps their parts as they are, and never runs or opens them. Excel may ask to update the links to other workbooks, as it does with the first file.
+
+```js
+await workbook.xlsx.readFile('report.xlsm');
+workbook.getWorksheet('Data').getCell('B2').value = 99;
+await workbook.xlsx.writeFile('new.xlsm'); // the charts and the macros are in it
+await workbook.xlsx.writeFile('new.xlsx'); // the charts only
+await workbook.xlsx.writeBuffer({macros: true}); // send it as .xlsm
+```
+
+- **Macros.** Excel does not open a `.xlsx` with a macro in it, so the name of the file decides. A buffer or a stream has no name: without `macros: true` it is a `.xlsx` without macros, as with ExcelJS. `writeFile('new.xlsx', {macros: true})` is an error.
+- **What is kept:** charts of all types with their styles, colors, pictures and data, text boxes, shapes, lines, groups, SmartArt, chart sheets, macros with their signature, and links to other workbooks. The pictures of `getImages()` and `addImage()` live in the same drawing. A picture inside a group is in `getImages()` too, and the group writes it.
+- **Sheets.** What is in a sheet goes where the sheet goes: away with `removeWorksheet`, and to a copy with `sheet.model = otherSheet.model`. If a sheet has a new name, the charts follow it. If it is gone, they say `#REF!`, as in Excel. A chart in a copy is about the cells of the copy if it was about its own sheet. A link of a shape to a place in the workbook does not follow a new name.
+- **Rows and columns.** The charts do not move. After `spliceRows`, `insertRow` or `spliceColumns` they are in the same place and are about the same addresses, and Excel shows the new values of those cells when it opens the file.
+- **What is still lost:** slicers, form controls and ActiveX (the buttons of the Developer tab; a shape or a picture with a macro stays), the pivot tables of a file (a pivot chart becomes a normal chart of the same cells), printer settings, custom XML, custom properties, the ribbon of a macro file and Excel 4 macro sheets. A shape that needs something that is missing in the file is lost too.
+- The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this.
+
 ## How it works
 
 - Rows keep plain values (numbers, strings, booleans, dates) in compact arrays. A `Cell` object is created only when you ask for one.
@@ -105,6 +124,10 @@ All are environment variables, and all are optional.
 - The parts of the file are the same, but they are compressed in another way, which is several times as fast. A file is usually between 15% smaller and 13% bigger than with ExcelJS, and up to 20% bigger for a very wide table. Bun 1.5 on Linux has a better zlib than Node, so there a file of the streaming writer with a lot of text can be 30% bigger than with ExcelJS. For the smallest file, ask for it: `writeBuffer({zip: {compression: 'DEFLATE', compressionOptions: {level: 9}}})`.
 - ExcelJS breaks an emoji now and then in a file with a lot of text. oxcel does not.
 - A sheet with a table and a note written by ExcelJS is a damaged file for Excel ([#1369](https://github.com/exceljs/exceljs/issues/1369), [#1429](https://github.com/exceljs/exceljs/issues/1429)), because two elements are in the wrong order. oxcel writes them in the order of the format, in the streaming writer too.
+- Charts, shapes, chart sheets, macros and links to other workbooks are still there after you read a file and write it. ExcelJS loses them. See [Charts and macros](#charts-and-macros).
+- `writeFile` with a name that ends with `.xlsm`, `.xltm` or `.xlam` writes a file of that type. The one of ExcelJS does not open in Excel.
+- A drawing with other prefixes than those of Excel (openpyxl writes such files) is an error in ExcelJS. oxcel reads the file and keeps the drawing. Its pictures are not in `getImages()`.
+- `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.
 - When it reads a stream (`WorkbookReader`), ExcelJS breaks some characters like `é` in a large file, can lose the shared strings, and waits for ever if the input closes too early. oxcel gives the right text and an error.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
