@@ -2258,6 +2258,11 @@ The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read t
 The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
  Please refer to the fast-csv README.md for details.
 
+With `parserOptions: {headers: true}` (or a list of names, or a function), the names are the first row of the
+ worksheet and the keys of its columns.
+
+A field with nothing but spaces stays a text.
+
 Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
  If a dateFormats array is not supplied, the following dateFormats are used:
 
