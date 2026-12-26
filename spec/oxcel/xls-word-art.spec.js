@@ -152,11 +152,12 @@ const USUAL = [
   });
 
   it('has a deflated form by the shorter side, as in an .xlsx', async () => {
-    // it is on its side, so it is lower than its place, and as wide as that is high
     const tall = [2, 1, 0, 1, 0, 2, 0, 21, 0];
     const list = await Promise.all(
       [161, 163, 165].map(async type => {
-        const {xml} = await save([art(type, [[327, 5400]], {anchor: tall})]);
+        const {xml, warnings} = await save([art(type, [[327, 5400]], {anchor: tall})]);
+        // an .xlsx cannot have the first two so deep
+        expect(warnings).to.deep.equal(type === 165 ? [] : [['shapeParts', 1]]);
         const [cx, cy] = ['cx', 'cy'].map(name => Number(attribute(xml, 'a:ext', name)));
         expect(cy).to.be.above(cx);
         return [warpOf(xml)[1][0], cy / cx];
@@ -218,7 +219,7 @@ const USUAL = [
     expect(await turnOf(90, 0)).to.deep.equal(['5400000', undefined, undefined, []]);
     expect(await turnOf(0, 0xc0)).to.deep.equal(['10800000', undefined, undefined, []]);
     expect(await turnOf(180, 0xc0)).to.deep.equal([undefined, undefined, undefined, []]);
-    // an .xlsx has no letters in a mirror
+    // Excel may not show the letters of an .xlsx in a mirror
     expect(await turnOf(0, 0x40)).to.deep.equal([undefined, '1', undefined, [['shapeParts', 1]]]);
     expect(await turnOf(0, 0x80)).to.deep.equal([undefined, undefined, '1', [['shapeParts', 1]]]);
   });
@@ -245,6 +246,10 @@ const USUAL = [
     // two texts
     expect(await lost(art(136, [], {text: X.boxText('Big')}))).to.deep.equal([]);
     expect(await lost(art(136, [], {text: X.boxText('Small')}))).to.deep.equal([['shapeParts', 1]]);
+    // a handle after the end that an .xlsx has for it, and one at the end that an .xls has
+    expect(await lost(art(136, [[327, 21000]]))).to.deep.equal([['shapeParts', 1]]);
+    expect(await lost(art(142, [[327, 21600]]))).to.deep.equal([]);
+    expect(await lost(art(170, [[327, 10800]]))).to.deep.equal([]);
     // nothing to show
     expect(await lost({...art(136), props: []})).to.deep.equal([['shapes', 1]]);
     expect(await lost({...art(136), props: [[192, 7]]})).to.deep.equal([['shapes', 1]]);
