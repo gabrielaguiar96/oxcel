@@ -53,10 +53,14 @@ const same = async work => {
   return expected;
 };
 
-const withShape = () =>
+const withChart = () =>
   x.build({
     sheets: [{name: 'Data', drawing: '../drawings/drawing1.xml'}],
-    parts: {'xl/drawings/drawing1.xml': [x.drawing(x.anchor([3, 1], x.shape(2, 'Box', 'text'))), x.types.drawing]},
+    parts: {
+      'xl/drawings/drawing1.xml': [x.drawing(x.anchor([3, 1], x.chartFrame(2, 'rId1'))), x.types.drawing],
+      'xl/drawings/_rels/drawing1.xml.rels': x.rels({rId1: ['chart', '../charts/chart1.xml']}),
+      'xl/charts/chart1.xml': [x.chart(), x.types.chart],
+    },
   });
 
 describe('the same as ExcelJS', function() {
@@ -290,7 +294,7 @@ describe('the same as ExcelJS', function() {
   });
 
   it('stops at the size that the zip says for a list that the parts need', async () => {
-    const zip = await JSZip.loadAsync(await withShape());
+    const zip = await JSZip.loadAsync(await withChart());
     const size = 200e6;
     zip.file('[Content_Types].xml', Buffer.alloc(size, ' '));
     const bomb = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});

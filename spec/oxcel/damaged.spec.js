@@ -239,6 +239,26 @@ describe('damaged files', function() {
       }
     });
 
+    it('says the same of a chart that addChart made', async () => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Sales');
+      ws.addRows([['Month', 'Total'], ['Jan', 10], ['Feb', 30]]);
+      ws.addChart({type: 'column', data: 'A1:B3'}, 'D2:J12');
+      ws.addChart({type: 'line', data: 'A1:B3'}, 'D14:J24');
+      const made = await partsOf(await wb.xlsx.writeBuffer());
+      const name = 'xl/charts/chart1.xml';
+      expect((await load(await zipOf(made))).warnings).to.deep.equal([]);
+      for (const damage of Object.keys(DAMAGES)) {
+        const read = await load(await change(made, {[name]: DAMAGES[damage](made[name])}));
+        expect(read.worksheets[0].getCell('B3').value, damage).to.equal(30);
+        const [warning] = read.warnings.filter(({feature}) => feature === 'parts');
+        expect(warning && warning.message, damage).to.contain(name);
+        const file = await check(await read.xlsx.writeBuffer());
+        // the other one is still there
+        expect(file.names.filter(part => part.startsWith('xl/charts/')).length, damage).to.equal(1);
+      }
+    });
+
     it('opens if a part cannot be unpacked', async () => {
       const {build, chart, chartFrame, anchor, drawing, rels, types} = require('./package'); // eslint-disable-line global-require
       const buffer = await build({
