@@ -4,6 +4,7 @@ const {parts, ORDER} = require('./oracle');
 const {random} = require('./random-sheet');
 
 const ExcelJS = verquire('exceljs');
+const {slideFormula} = verquire('utils/shared-formula');
 
 const SHEET = 'xl/worksheets/sheet1.xml';
 
@@ -216,8 +217,23 @@ describe('streaming writer, corrections', () => {
       expect(formulas(book)).to.deep.equal({B2: 'A1+$A2+A$1', A3: '#REF!+$A3+#REF!'});
     });
 
+    it('takes no time for a formula made to be slow', () => {
+      const start = Date.now();
+      ['-', 'A-', 'A1', '$', 'a!', '[', '[a', '"\'', '('].forEach(part => slideFormula(part.repeat(100000 / part.length), 'A1', 'B2'));
+      expect(Date.now() - start).to.be.below(1000);
+    });
+
+    it('changes only the cells', () => {
+      const slide = formula => slideFormula(formula, 'B2', 'C3');
+      expect(slide('ab1!A1+LOG10(A1)+B1-LOG10(2)')).to.equal('ab1!B2+LOG10(B2)+C2-LOG10(2)');
+      expect(slide('A1-Plan1!A1+C$3-Plan1!$A1')).to.equal('B2-Plan1!B2+D$3-Plan1!$A2');
+      expect(slide("'Q1 2024'!A1+'It''s A1'!A1")).to.equal("'Q1 2024'!B2+'It''s A1'!B2");
+      expect(slide('IF(A1="A1","see B2",Tab[Col1]+[1]Plan1!A1)')).to.equal('IF(B2="A1","see B2",Tab[Col1]+[1]Plan1!B2)');
+      expect(slide('ABCD1+total.A1+ação1+1E5+A1:B$2')).to.equal('ABCD1+total.A1+ação1+1E5+B2:C$2');
+      expect(slideFormula('Plan1!A1', 'B2', 'A1')).to.equal('Plan1!#REF!');
+    });
+
     it('random ones', async () => {
-      const {slideFormula} = verquire('utils/shared-formula');
       const letter = c => 'ABCDEFGH'[c - 1];
       for (let seed = 1; seed <= 20; seed++) {
         const r = random(seed);
