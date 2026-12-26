@@ -390,7 +390,7 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
         object: X.object(0, 1),
       };
       const {workbook, xml, shapes} = await save([X.drawing([group])]);
-      expect(warningsOf(workbook)).to.deep.equal([['formControls', 1]]);
+      expect(warningsOf(workbook)).to.deep.equal([['controlParts', 1]]);
       // two columns and twenty rows, on its side
       const [cx, cy] = [2 * 609600, 20 * 161925];
       const {xml: own} = shapes['Group 1'];
@@ -402,7 +402,8 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
       expect(numbersOf(shapes.S4.xml, 'a:ext')).to.deep.equal([cy / 4, cx / 2]);
       // its place is the one that it has on its side
       expect(numbersOf(shapes.S5.xml, 'a:ext')).to.deep.equal([cx / 2, cy / 4]);
-      expect(xml.match(/<xdr:sp /g)).to.have.length(3);
+      // Excel does not turn a group with a control, so that one is only out of it
+      expect(xml.match(/<xdr:sp /g)).to.have.length(4);
     });
 
     it('lines that are drawn with parts of circles and formulas', async () => {
