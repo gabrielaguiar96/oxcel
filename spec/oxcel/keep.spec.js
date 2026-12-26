@@ -622,6 +622,22 @@ describe('a sheet with macros of Excel 4.0', function() {
     ]);
   });
 
+  it('has its comments', async () => {
+    const note = '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Bia</author></authors><commentList><comment ref="A1" authorId="0"><text><t>of a macro</t></text></comment></commentList></comments>';
+    const shape = '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s9001"><x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>';
+    const wb = await loadAll(parts => {
+      replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', '<sheetData/><legacyDrawing r:id="rId1"/>');
+      parts['xl/macrosheets/_rels/sheet1.xml.rels'] = rels({rId1: [`${REL}/vmlDrawing`, '../drawings/vmlDrawing9.vml'], rId2: [`${REL}/comments`, '../comments9.xml']});
+      parts['xl/drawings/vmlDrawing9.vml'] = [shape, 'application/vnd.openxmlformats-officedocument.vmlDrawing'];
+      parts['xl/comments9.xml'] = [note, 'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml'];
+    });
+    const file = await write(await load(await wb.xlsx.writeBuffer(MACROS)));
+    const texts = byType(file, /comments\+xml/).map(name => file.text(name));
+    expect(texts.filter(text => text === note)).to.have.length(1);
+    expect(texts.length).to.be.above(1);
+    expect(wb.warnings.map(({feature}) => feature)).to.not.include('parts');
+  });
+
   it('finds its conditional formats', async () => {
     const wb = await load(await build({
       sheets: [{name: 'Data'}],
