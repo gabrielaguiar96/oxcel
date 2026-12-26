@@ -6,7 +6,7 @@
 
 //! The text of a formula. The file has it as tokens in postfix order. MS-XLS 2.5.198
 use crate::xls_cfb::{u16_at, u32_at};
-use crate::xls_functions::FUNCTIONS;
+use crate::xls_functions::{command, FUNCTIONS};
 use crate::xls_text::{latin1, utf16, CodePage};
 use std::fmt::Write;
 
@@ -18,6 +18,8 @@ const MAX_TEXT: usize = 3 * 8192;
 const MAX_WORK: usize = 8 << 20;
 /// a call of a function by its name, which is the first argument
 const BY_NAME: usize = 255;
+/// one of the commands of a macro, and not one of the functions
+const COMMAND: u16 = 0x8000;
 
 /// why there is no text
 #[derive(Debug, PartialEq)]
@@ -40,6 +42,8 @@ pub enum Source {
     Library,
     /// nobody uses it any more
     Unused,
+    /// the sheet that shows, or that has the formula: `!A1`
+    Same,
 }
 
 pub struct Book {
@@ -383,14 +387,21 @@ impl Decoder<'_> {
             0x21 => {
                 let id = usize::from(tokens.u16()?);
                 match FUNCTIONS.get(id) {
-                    Some((_, count)) if *count != 255 => self.call(id, usize::from(*count))?,
+                    Some((_, count)) if *count != 255 => self.call(function(id)?, usize::from(*count))?,
                     _ => return Err(Why::Unknown),
                 }
             }
             0x22 => {
-                let count = usize::from(tokens.u8()? & 0x7f);
-                // the first bit is for the commands of a macro, which `call` does not know
-                self.call(usize::from(tokens.u16()?), count)?;
+                let (count, id) = (tokens.u8()?, tokens.u16()?);
+                let command = (id & COMMAND != 0).then(|| command(id & !COMMAND).ok_or(Why::Unknown)).transpose()?;
+                let id = usize::from(id);
+                match (command, usize::from(count & 0x7f)) {
+                    // it asks the user first
+                    (Some(name), arguments) if count & 0x80 != 0 => self.call(&format!("{name}?"), arguments)?,
+                    (Some(name), arguments) => self.call(name, arguments)?,
+                    (None, arguments) if id == BY_NAME => self.call("", arguments)?,
+                    (None, arguments) => self.call(function(id)?, arguments)?,
+                }
             }
             0x23 => {
                 self.operand();
@@ -507,8 +518,8 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    fn call(&mut self, id: usize, count: usize) -> Result<()> {
-        let (name, _) = FUNCTIONS.get(id).ok_or(Why::Unknown)?;
+    /// `name` is empty if it is the first argument
+    fn call(&mut self, name: &str, count: usize) -> Result<()> {
         let first = self.stack.len().checked_sub(count).ok_or(Why::Unknown)?;
         let starts = self.stack.split_off(first);
         let start = starts.first().copied().unwrap_or(self.out.len());
@@ -523,10 +534,8 @@ impl Decoder<'_> {
             .iter()
             .zip(ends)
             .map(|(from, to)| arguments.get(from - start..to - start).unwrap_or(""));
-        if id == BY_NAME {
+        if name.is_empty() {
             self.out.push_str(plain_name(list.next().ok_or(Why::Unknown)?.trim_start()));
-        } else if name.is_empty() {
-            return Err(Why::Unknown);
         } else {
             self.out.push_str(name);
         }
@@ -629,12 +638,17 @@ impl Decoder<'_> {
             }
             let book = usize::from(book.unsigned_abs()).checked_sub(1).and_then(|at| self.context.books.get(at)).ok_or(Why::Unknown)?;
             // there is one for each sheet
-            return if book.source == Source::Own { Err(Why::External) } else { book.prefix(0, 0) };
+            return match book.source {
+                Source::Own => Err(Why::External),
+                Source::Same => Ok("!".to_string()),
+                _ => book.prefix(0, 0),
+            };
         }
         let (book, first, last) = self.context.sheet_ref(tokens.u16()?)?;
         match book.source {
             Source::Own => Ok(self.context.prefix(first, last)),
             Source::Unused => Ok("#REF!".to_string()),
+            Source::Same => Ok("!".to_string()),
             _ => book.prefix(first, last),
         }
     }
@@ -710,6 +724,11 @@ impl Decoder<'_> {
         self.out.push('}');
         Ok(())
     }
+}
+
+/// some numbers have no function
+fn function(id: usize) -> Result<&'static str> {
+    FUNCTIONS.get(id).map(|(name, _)| *name).filter(|name| !name.is_empty()).ok_or(Why::Unknown)
 }
 
 /// A function that is newer than the format is in the file as `_xlfn.IFERROR`. In an .xlsx those of

@@ -141,9 +141,8 @@ impl Links {
                 let Ok(path) = context.string(&mut reader, false) else {
                     return Ok(book);
                 };
-                // one that no formula uses any more, or the sheet of the formula
                 if matches!(&*path, "" | " " | "\0") {
-                    book.source = Source::Unused;
+                    book.source = if path == "\0" { Source::Same } else { Source::Unused };
                     return Ok(book);
                 }
                 let count = usize::from(r.u16(0).unwrap_or(0));
@@ -178,6 +177,7 @@ impl Links {
         match r.u8(1) {
             Some(0x3a) => book.source = Source::AddIn,
             Some(0x02 | 0x03) => book.source = Source::Own,
+            Some(0x00) => book.source = Source::Same,
             _ => {
                 let Ok(mut path) = context.string(&mut r.reader(0), true) else {
                     return Ok(book);

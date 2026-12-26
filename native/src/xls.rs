@@ -56,8 +56,8 @@ pub struct Workbook {
 }
 
 pub struct Sheet {
-    /// all of it is one chart
-    pub is_chart: bool,
+    /// as in `SheetName`
+    pub kind: u8,
     pub meta: String,
     /// what can be long: the shapes and the comments
     pub more: String,
@@ -167,10 +167,11 @@ struct Name<'a> {
     text: String,
     is_hidden: bool,
     is_built_in: bool,
-    /// a macro has this name
-    is_macro: bool,
-    /// one of VBA, that needs no name: all of it is in the project
-    is_vba: bool,
+    /// what it is for macros: 2 for a function, 4 for one of VBA, 8 for all of these and the
+    /// commands, and from the sixth bit on in which list Excel shows it
+    flags: u16,
+    /// the key that starts the macro, or zero
+    key: u8,
     comment: String,
     /// from 1. Zero is the whole workbook
     sheet: u16,
@@ -325,7 +326,7 @@ fn workbook(
     let bounds = std::mem::take(&mut globals.bounds);
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
-            0 | 2 => {}
+            0..=2 => {}
             _ => {
                 globals.not_read.add("macroSheets", 1);
                 continue;
@@ -345,8 +346,8 @@ fn workbook(
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
         sheets.push(sheet);
     }
-    if !sheets.iter().any(|sheet| !sheet.is_chart) {
-        return error("The .xls file has no worksheet");
+    if sheets.is_empty() {
+        return error("The .xls file has no sheet that oxcel can read");
     }
 
     let mut meta = std::mem::take(&mut globals.meta);
@@ -698,7 +699,7 @@ fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
 fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     let what = "a defined name is cut";
     let flags = need(r.u16(0), what)?;
-    let count = usize::from(need(r.u8(3), what)?);
+    let (key, count) = (need(r.u8(2), what)?, usize::from(need(r.u8(3), what)?));
     let size = usize::from(need(r.u16(4), what)?);
     let sheet = need(r.u16(8), what)?;
     let mut text = String::new();
@@ -715,8 +716,8 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
         text,
         is_hidden: flags & 1 != 0,
         is_built_in,
-        is_macro: flags & 14 != 0,
-        is_vba: flags & 4 != 0,
+        flags: flags & 0xfce,
+        key,
         comment: String::new(),
         sheet,
         tokens,
@@ -738,15 +739,16 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         quote(&name.text, meta);
         let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
         match text {
-            _ if name.is_vba => meta.push('0'),
-            _ if name.is_macro => meta.push_str("null"),
+            // one of VBA needs no name: all of it is in the project
+            _ if name.flags & 4 != 0 => meta.push('0'),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
         }
-        if !name.comment.is_empty() {
+        if !name.comment.is_empty() || name.flags & 14 != 0 {
             budget.spend(name.comment.len())?;
             meta.push(',');
             quote(&name.comment, meta);
+            let _ = write!(meta, ",{},{}", name.flags, name.key);
         }
         meta.push(']');
     }
@@ -1157,6 +1159,8 @@ fn sheet<'a>(
             }
             0x0055 => list(&mut meta, "defaultWidth", words(&r, 1)),
             0x0099 => list(&mut meta, "standardWidth", words(&r, 1)),
+            // the macros are in the language of a country, and not in that of Excel
+            0x0061 => meta.push_str(",\"isIntl\":1"),
             0x00e5 => {
                 let count = usize::from(r.u16(0).unwrap_or(0));
                 for b in r.data.get(2..).unwrap_or(b"").chunks_exact(8).take(count) {
@@ -1401,7 +1405,7 @@ fn sheet<'a>(
         charts
     );
     Ok(Sheet {
-        is_chart,
+        kind: bound.kind,
         meta,
         more,
         background,
