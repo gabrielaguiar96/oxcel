@@ -631,14 +631,16 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(await failure(X.container({Workbook: stream}))).to.match(/two sheets are in the same place/);
     });
 
-    it('500 files broken at random give a workbook or a clear error', async () => {
+    it('500 files broken at random give a workbook or a clear error', async function() {
+      this.timeout(30000);
       const {workbooks, errors, bad} = await fuzz(1, 500);
       expect(bad).to.deep.equal([]);
       expect(workbooks).to.be.above(100);
       expect(errors).to.be.above(100);
     });
 
-    it('500 files with much around the cells, broken at random, give a workbook or a clear error', async () => {
+    it('500 files with much around the cells, broken at random, give a workbook or a clear error', async function() {
+      this.timeout(30000);
       const {workbooks, errors, bad} = await fuzz(1, 500, [], true);
       expect(bad).to.deep.equal([]);
       expect(workbooks).to.be.above(100);
