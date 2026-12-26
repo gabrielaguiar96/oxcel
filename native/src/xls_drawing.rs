@@ -7,7 +7,7 @@ use crate::kinds::*;
 use crate::xls::{link_target, need, Budget};
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_records::Record;
-use crate::xls_text::{quote, utf16};
+use crate::xls_text::{hex, quote, utf16};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::fmt::Write;
 
@@ -239,10 +239,11 @@ pub struct Drawing {
     bytes: Vec<u8>,
     objects: Vec<(usize, Object)>,
     texts: Vec<(usize, Text)>,
+    /// the charts of Excel 5.0: their place in `objects`, their number and their anchor
+    old_charts: Vec<(usize, u16, [u16; 8])>,
 }
 
 impl Drawing {
-
     pub fn add(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
         self.bytes.extend_from_slice(record.data);
         budget.spend(record.data.len())?;
@@ -277,6 +278,25 @@ impl Drawing {
         }
         self.objects.push((self.bytes.len(), object));
         self.go_on(record.more(), budget)
+    }
+
+    /// Excel 5.0 has no drawing: the place of a chart is in its object
+    pub fn old_chart(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
+        budget.spend(SHAPE_SIZE)?;
+        let mut anchor = [0; 8];
+        for (i, number) in anchor.iter_mut().enumerate() {
+            *number = need(record.u16(10 + i * 2), "a shape is cut")?;
+        }
+        let id = need(record.u16(6), "a shape is cut")?;
+        self.old_charts.push((self.objects.len(), id, anchor));
+        let object = Object { kind: 5, id, flags: 0, has: Vec::new() };
+        self.objects.push((self.bytes.len(), object));
+        Ok(())
+    }
+
+    /// The place of the last one in the list of all
+    pub fn last_object(&self) -> i32 {
+        self.objects.len() as i32 - 1
     }
 
     pub fn text(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
@@ -320,6 +340,14 @@ impl Drawing {
                 }
             }
         }
+        for (at, id, anchor) in &self.old_charts {
+            if !out.ends_with('[') {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"props\":[],\"object\":{at},\"kind\":5,\"id\":{id},\"flags\":0");
+            add(&mut out, "anchor", std::iter::once(&0).chain(anchor));
+            out.push('}');
+        }
         out.push(']');
         Ok(out)
     }
@@ -356,10 +384,7 @@ impl Drawing {
     fn parts(&self, atom: &Atom, out: &mut String, budget: &mut Budget) -> Result<()> {
         let from = out.len();
         out.push_str("\"props\":[");
-        for (i, atom) in Atoms::inside(atom).filter(|atom| is_properties(atom.kind)).enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
+        for atom in Atoms::inside(atom).filter(|atom| is_properties(atom.kind)) {
             properties(&atom, out);
         }
         out.push(']');
@@ -386,7 +411,7 @@ impl Drawing {
     fn object_at(&self, end: usize, out: &mut String) {
         if let Ok(at) = self.objects.binary_search_by_key(&end, |object| object.0) {
             let object = &self.objects[at].1;
-            let _ = write!(out, ",\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
+            let _ = write!(out, ",\"object\":{at},\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
             add(out, "has", object.has.iter());
         }
     }
@@ -410,18 +435,68 @@ fn add<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl Iterato
     out.push(']');
 }
 
+/// The properties of the area of a chart, as those of a shape: `[properties, picture]`
+pub fn looks(bytes: &[u8], out: &mut String, budget: &mut Budget) -> Result<()> {
+    let mut picture = None;
+    out.push_str("[[");
+    for atom in Atoms::of(bytes).filter(|atom| is_properties(atom.kind)) {
+        properties(&atom, out);
+        if picture.is_none() {
+            picture = filled_with(&atom, budget)?;
+        }
+    }
+    match picture {
+        Some(Medium { extension, data }) => {
+            budget.spend(data.len() * 2)?;
+            let _ = write!(out, "],{{\"extension\":\"{extension}\",\"data\":\"");
+            hex(&data, out);
+            out.push_str("\"}]");
+        }
+        None => out.push_str("]]"),
+    }
+    Ok(())
+}
+
+/// The picture in the properties of an area
+fn filled_with(atom: &Atom, budget: &mut Budget) -> Result<Option<Medium>> {
+    let count = usize::from(atom.instance).min(atom.data.len() / 6);
+    let (table, mut more) = atom.data.split_at(count * 6);
+    for property in table.chunks_exact(6) {
+        let id = u16::from_le_bytes([property[0], property[1]]);
+        if id & 0x8000 == 0 {
+            continue;
+        }
+        let size = u32::from_le_bytes([property[2], property[3], property[4], property[5]]);
+        let data;
+        (data, more) = more.split_at((size as usize).min(more.len()));
+        if id & 0x3fff == 0x0186 {
+            // alone, or in the entry of a list
+            let Some(entry) = Atoms::of(data).next() else {
+                return Ok(None);
+            };
+            if entry.kind != 0xf007 {
+                return medium(&entry, budget);
+            }
+            let inside = entry.data.get(36..).unwrap_or(b"");
+            return Atoms::of(inside).next().map_or(Ok(None), |atom| medium(&atom, budget));
+        }
+    }
+    Ok(None)
+}
+
 fn is_properties(kind: u16) -> bool {
     matches!(kind, 0xf00b | 0xf121 | 0xf122)
 }
 
-/// How a shape looks: `[number, value]`, where some values are texts
+/// How a shape looks: `[number, value]`, where some values are texts. It goes on with a list
 fn properties(atom: &Atom, out: &mut String) {
     let count = usize::from(atom.instance).min(atom.data.len() / 6);
     let (table, mut more) = atom.data.split_at(count * 6);
-    for (i, property) in table.chunks_exact(6).enumerate() {
+    for property in table.chunks_exact(6) {
         let id = u16::from_le_bytes([property[0], property[1]]);
         let value = u32::from_le_bytes([property[2], property[3], property[4], property[5]]);
-        let _ = write!(out, "{}[{},", if i > 0 { "," } else { "" }, id & 0x3fff);
+        let comma = if out.ends_with('[') { "" } else { "," };
+        let _ = write!(out, "{comma}[{},", id & 0x3fff);
         if id & 0x8000 == 0 {
             let _ = write!(out, "{}]", value as i32);
             continue;
@@ -429,11 +504,17 @@ fn properties(atom: &Atom, out: &mut String) {
         let data;
         (data, more) = more.split_at((value as usize).min(more.len()));
         match id & 0x3fff {
-            // the words of WordArt and its font, and the name, the text for the blind and the tip
-            0x00c0 | 0x00c5 | 0x0105 | 0x0380 | 0x0381 | 0x038d => {
+            // the words of WordArt and its font, the pattern, and the name, the text for the blind and the tip
+            0x00c0 | 0x00c5 | 0x0105 | 0x0187 | 0x0380 | 0x0381 | 0x038d => {
                 let mut text = String::new();
                 utf16(data, &mut text);
                 quote(text.trim_end_matches('\0'), out);
+            }
+            // the colors of a gradient
+            0x0197 => {
+                out.push('"');
+                hex(data, out);
+                out.push('"');
             }
             // where a click on it goes
             0x0382 => match link_target(&mut Record::of(data).reader(20)) {
