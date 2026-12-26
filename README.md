@@ -195,6 +195,7 @@ All are environment variables, and all are optional.
 - All the rules of conditional formatting that Excel makes are still there after you read a file and write it: duplicate and unique values, texts at the start or the end, and the ones that look at another sheet. ExcelJS loses some, makes an error for others, or writes a file that needs a repair. A rule that begins with a text is `type: 'containsText'` with `operator: 'beginsWith'`, as the other texts.
 - A data bar that has no part for Excel 2010 in the file, as in Excel 2007, gets none, and keeps its `minLength` and `maxLength` (10 and 90 if the file does not say). ExcelJS adds one with 0 and 100, so the bars get another length.
 - A cell with a formula and a link keeps the formula in the file. `cell.value` is `{text, hyperlink}`, as in ExcelJS, which loses the formula. A new value takes the place of both.
+- A link of many cells is one link again in the file, and so are the links of formulas and of empty cells, which `cell.value` does not show. ExcelJS loses them.
 - A value in a cell that a merge covers is still in the file, and Excel shows it again when the merge goes away. ExcelJS loses it. `cell.value` is the one of the first cell, as in ExcelJS, and `null` after `unMergeCells`.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 

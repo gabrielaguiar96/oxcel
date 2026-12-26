@@ -101,6 +101,50 @@ describe('a cell with a formula and a link', () => {
   });
 });
 
+describe('a link that is not in a value', () => {
+  const linksOf = xml => (xml.match(/<hyperlink [^>]*>/g) || []).map(link => link.replace(/ r:id="[^"]*"| xr:uid="[^"]*"/g, ''));
+  const withLinks = async (cells, links) => {
+    const buffer = await file(cells, {links: ['A1']});
+    return patch(buffer, {[SHEET]: xml => xml.replace(/<hyperlinks>.*<\/hyperlinks>/, () => `<hyperlinks>${links}</hyperlinks>`)});
+  };
+  const cells = {A1: number('A1', 1), B1: formula('B1', 'A1*2', 2)};
+
+  it('of a formula to a place in the workbook goes with the cell', async () => {
+    const link = '<hyperlink ref="B1" location="S!A1" tooltip="tip"/>';
+    const workbook = await load(await withLinks(cells, link));
+    const worksheet = workbook.getWorksheet('S');
+    expect(worksheet.getCell('B1').value).to.deep.equal({formula: 'A1*2', result: 2});
+    expect(linksOf(await write(workbook))).to.deep.equal(['<hyperlink ref="B1" tooltip="tip" location="S!A1"/>']);
+    worksheet.spliceRows(1, 0, []);
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('S').model = worksheet.model;
+    for (const wb of [workbook, other, await reopen(workbook)]) {
+      expect(linksOf(await write(wb))).to.deep.equal(['<hyperlink ref="B2" tooltip="tip" location="S!A1"/>']);
+    }
+    worksheet.getCell('B2').value = 5;
+    expect(linksOf(await write(workbook))).to.deep.equal([]);
+  });
+
+  it('of a cell that is not in the file stays, and the one of an empty value does not', async () => {
+    const workbook = await load(await withLinks(cells, '<hyperlink ref="A1" r:id="rId1"/><hyperlink ref="C3" r:id="rId1"/><hyperlink ref="D9" location="S!A1"/>'));
+    const worksheet = workbook.getWorksheet('S');
+    expect(worksheet.rowCount).to.equal(6);
+    worksheet.getCell('A1').value = null;
+    expect(linksOf(await write(workbook))).to.deep.equal(['<hyperlink ref="C3"/>', '<hyperlink ref="D9" location="S!A1"/>']);
+    worksheet.getCell('C3').value = 'text';
+    expect(linksOf(await write(workbook))).to.deep.equal(['<hyperlink ref="D9" location="S!A1"/>']);
+  });
+
+  it('of many cells is one link again', async () => {
+    const workbook = await load(await withLinks(cells, '<hyperlink ref="A1:C3" r:id="rId1" display="all"/>'));
+    const worksheet = workbook.getWorksheet('S');
+    expect(worksheet.getCell('A1').hyperlink).to.equal(PAGE);
+    expect(linksOf(await write(workbook))).to.deep.equal(['<hyperlink ref="A1:C3" display="all"/>']);
+    worksheet.spliceRows(2, 0, []);
+    expect(linksOf(await write(workbook))).to.deep.equal(['<hyperlink ref="A1:C4" display="all"/>']);
+  });
+});
+
 describe('a value that a merge covers', () => {
   const cells = {
     A1: text('A1', 'title'),
@@ -154,6 +198,9 @@ describe('a value that a merge covers', () => {
     worksheet.mergeCells('A2:C4');
     cell = await inFile(workbook);
     expect(cell('B2') + cell('A4')).not.to.match(/<[vf]>/);
+    worksheet.spliceRows(3, 0, []); // and it does not come back
+    cell = await inFile(workbook);
+    expect(cell('B2') + cell('A5')).not.to.match(/<[vf]>/);
   });
 
   it('can have a part of a shared formula', async () => {
