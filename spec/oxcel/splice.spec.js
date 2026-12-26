@@ -226,6 +226,37 @@ describe('splice', () => {
     expect(again.getCell('A3').value).to.equal('total');
   });
 
+  it('knows where all the merges are after they move', () => {
+    const worksheet = sheet(Array.from({length: 60}, (_, i) => [i, i, i, i]));
+    for (let row = 3; row < 60; row += 3) worksheet.mergeCells(row, 1, row + 1, 2);
+    worksheet.insertRow(2, ['new']);
+    worksheet.spliceRows(1, 1);
+    worksheet.insertRows(1, [['a'], ['b']]);
+    for (let row = 5; row < 62; row += 3) {
+      const at = address => worksheet.getCell(address);
+      expect(at(`B${row + 1}`).master).to.equal(at(`A${row}`));
+      expect(at(`B${row + 1}`).model.master).to.equal(`A${row}`);
+      expect(at(`B${row + 1}`).value).to.equal(row - 3);
+      expect(() => worksheet.mergeCells(row + 1, 2, row + 2, 3)).to.throw('already merged');
+    }
+    worksheet.unMergeCells('B6');
+    expect(worksheet.getCell('A5').isMerged).to.equal(false);
+    expect(worksheet.getCell('A8').isMerged).to.equal(true);
+    worksheet.mergeCells('B6:C6');
+    expect(worksheet.model.merges).to.include('B6:C6').and.not.include('A5:B6');
+  });
+
+  it('leaves no height in the rows that come in', () => {
+    const worksheet = sheet([['a'], ['b'], ['c']]);
+    worksheet.getRow(1).height = 40;
+    worksheet.getRow(3).height = 0;
+    worksheet.insertRow(1, ['new']);
+    expect([1, 2, 3, 4].map(row => worksheet.getRow(row).height)).to.deep.equal([undefined, 40, undefined, 0]);
+    worksheet.spliceRows(2, 1);
+    expect([1, 2, 3, 4].map(row => worksheet.getRow(row).height)).to.deep.equal([undefined, undefined, 0, undefined]);
+    expect(worksheet.model.rows.map(({height}) => height)).to.deep.equal([undefined, undefined, 0]);
+  });
+
   it('gives the cells that come into a merge its style, and leaves that of the others', () => {
     const worksheet = sheet([['a'], ['b'], ['c']]);
     worksheet.mergeCells('A1:A3');
