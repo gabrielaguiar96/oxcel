@@ -255,3 +255,39 @@ describe('the lock of a sheet', () => {
     expect(await lockOf(wb)).to.equal('');
   });
 });
+
+describe('yes and no in a file', () => {
+  it('can be `true` and `false`, as in files of LibreOffice', async () => {
+    const {wb, ws} = create({
+      properties: {},
+      pageSetup: {fitToPage: true, showGridLines: true, horizontalCentered: true, blackAndWhite: true},
+      views: [{state: 'normal', rightToLeft: true, showGridLines: false, showRowColHeaders: false}],
+    });
+    wb.properties.date1904 = true;
+    ws.getCell('A2').value = new Date(Date.UTC(2020, 1, 1));
+    ws.getCell('A1').protection = {locked: false, hidden: true};
+    ws.sheetProtection = {sheet: true, sort: true, objects: false, scenarios: false, selectLockedCells: false};
+    const buffer = await wb.xlsx.writeBuffer();
+
+    const words = names => xml =>
+      xml.replace(new RegExp(` (${names})="([01])"`, 'g'), (all, name, value) => ` ${name}="${value === '1'}"`);
+    const changed = await patchFile(buffer, {
+      'xl/workbook.xml': words('date1904'),
+      'xl/styles.xml': words('locked|hidden'),
+      'xl/worksheets/sheet1.xml': words(
+        'sheet|sort|objects|scenarios|selectLockedCells|fitToPage|gridLines|horizontalCentered|blackAndWhite|rightToLeft|showGridLines|showRowColHeaders'
+      ),
+    });
+    expect((await check(changed)).text('xl/worksheets/sheet1.xml').match(/="(true|false)"/g)).to.have.length(12);
+    const again = await write(await load(changed));
+    const same = await write(await load(buffer));
+    ['xl/workbook.xml', 'xl/styles.xml', 'xl/worksheets/sheet1.xml'].forEach(name => {
+      expect(again.text(name).replace(/ (blackAndWhite)="true"/, ' $1="1"')).to.equal(same.text(name));
+    });
+    expect(again.text('xl/workbook.xml')).to.include(' date1904="1"');
+    expect(again.text('xl/styles.xml')).to.include('<protection locked="0" hidden="1"/>');
+    expect(again.text('xl/worksheets/sheet1.xml')).to.include(
+      '<sheetProtection sheet="1" selectLockedCells="1" sort="0" objects="1" scenarios="1"/>'
+    );
+  });
+});
