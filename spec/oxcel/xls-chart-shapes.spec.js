@@ -284,6 +284,18 @@ const save = async (shapes, {rules, globals = [], records = []} = {}) => {
     expect(nothing.warnings).to.deep.equal([['formControls', 1]]);
   });
 
+  it('give a warning if they were not locked or not printed', async () => {
+    const flags = {locked: 1, printed: 16};
+    const {xml, warnings} = await save([
+      box('Usual'),
+      box('Free', {object: X.object(2, 2, {flags: flags.printed})}),
+      box('Not on paper', {object: X.object(2, 3, {flags: flags.locked})}),
+      {...box('Group'), object: X.object(0, 4), box: [0, 0, 10, 10], children: [box('Free too', {anchor: undefined, child: [0, 0, 5, 5], object: X.object(2, 5, {flags: 0})})]},
+    ]);
+    expect(namesOf(xml)).to.deep.equal(['Usual', 'Free', 'Not on paper', 'Group', 'Free too']);
+    expect(warnings).to.deep.equal([['shapeLocks', 3]]);
+  });
+
   it('that are damaged do not stop the rest of the file', async () => {
     const text = X.boxText('A text');
     const cut = Buffer.concat([X.record(0x1b6, u16(0x212, 0, 0, 0, 0, 90, 16), u16(0, 0)), X.record(0x3c, X.characters('A'))]);

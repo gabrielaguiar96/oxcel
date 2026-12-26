@@ -8,6 +8,7 @@ use crate::xls::{link_target, need, Budget};
 use crate::xls_controls::{control, is_control};
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_formula::{decode, Context};
+use crate::xls_old_objects::{is_old, OldObjects};
 use crate::xls_parts;
 use crate::xls_records::Record;
 use crate::xls_text::{hex, quote, utf16};
@@ -15,14 +16,14 @@ use flate2::{Decompress, FlushDecompress, Status};
 use std::fmt::Write;
 
 /// About what a shape needs in JavaScript
-const SHAPE_SIZE: usize = 2000;
+pub const SHAPE_SIZE: usize = 2000;
 /// groups in groups. Nobody makes so many, and JSON.parse must not run out of stack
-const MAX_DEPTH: usize = 100;
+pub const MAX_DEPTH: usize = 100;
 /// what a number in a list of a shape takes in the end, with the strings on the way to it
-const NUMBER_SIZE: usize = 256;
+pub const NUMBER_SIZE: usize = 256;
 /// the same for a line of its text, and for a part of the text with a font of its own
-const LINE_SIZE: usize = 1400;
-const RUN_SIZE: usize = 2500;
+pub const LINE_SIZE: usize = 1400;
+pub const RUN_SIZE: usize = 2500;
 
 /// the property with what Excel 2007 says about the shape
 const PACKAGE: u16 = 0x03a9;
@@ -256,8 +257,10 @@ pub struct Drawing {
     bytes: Vec<u8>,
     objects: Vec<(usize, Object)>,
     texts: Vec<(usize, Text)>,
-    /// the charts of Excel 5.0: their place in `objects`, their number and their anchor
-    old_charts: Vec<(usize, u16, [u16; 8])>,
+    /// those of Excel 5.0, that has no drawing
+    pub old: OldObjects,
+    /// the number of the last object
+    last: Option<i32>,
 }
 
 impl Drawing {
@@ -277,6 +280,11 @@ impl Drawing {
     }
 
     pub fn object(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
+        if !context.is_biff8 || is_old(record) {
+            self.old.add(context, record, budget)?;
+            self.last = Some(self.old.number());
+            return Ok(());
+        }
         budget.spend(64)?;
         let mut object = Object {
             kind: need(record.u16(4), "a shape is cut")?,
@@ -304,34 +312,19 @@ impl Drawing {
             }
             at += 4 + usize::from(size);
         }
+        self.last = Some(self.objects.len() as i32);
         self.objects.push((self.bytes.len(), object));
         self.go_on(&record.more()[used..], budget)
     }
 
-    /// Excel 5.0 has no drawing: the place of a chart is in its object
-    pub fn old_chart(&mut self, record: &Record, budget: &mut Budget) -> Result<()> {
-        budget.spend(SHAPE_SIZE)?;
-        let mut anchor = [0; 8];
-        for (i, number) in anchor.iter_mut().enumerate() {
-            *number = need(record.u16(10 + i * 2), "a shape is cut")?;
-        }
-        let id = need(record.u16(6), "a shape is cut")?;
-        self.old_charts.push((self.objects.len(), id, anchor));
-        let object = Object {
-            kind: 5,
-            id,
-            flags: 0,
-            has: Vec::new(),
-            action: None,
-            control: None,
-        };
-        self.objects.push((self.bytes.len(), object));
-        Ok(())
+    /// The number of the last one, that a chart after it has too. No other has it
+    pub fn last_object(&self) -> i32 {
+        self.last.unwrap_or(-1)
     }
 
-    /// The place of the last one in the list of all
-    pub fn last_object(&self) -> i32 {
-        self.objects.len() as i32 - 1
+    /// how many there are of Excel 97, also if no shape has them
+    pub fn count(&self) -> usize {
+        self.objects.len()
     }
 
     pub fn text(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
@@ -370,7 +363,7 @@ impl Drawing {
     }
 
     /// The shapes as JSON. The pictures in what Excel 2007 says about them go to `media`
-    pub fn json(&self, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
+    pub fn json(&mut self, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
         let mut out = String::from("[");
         for sheet in Atoms::of(&self.bytes).filter(|atom| atom.kind == 0xf002) {
             for group in Atoms::inside(&sheet).filter(|atom| atom.kind == 0xf003) {
@@ -380,13 +373,12 @@ impl Drawing {
                 }
             }
         }
-        for (at, id, anchor) in &self.old_charts {
+        let old = self.old.finish();
+        if !old.is_empty() {
             if !out.ends_with('[') {
                 out.push(',');
             }
-            let _ = write!(out, "{{\"props\":[],\"object\":{at},\"kind\":5,\"id\":{id},\"flags\":0");
-            add(&mut out, "anchor", std::iter::once(&0).chain(anchor));
-            out.push('}');
+            out.push_str(old);
         }
         out.push(']');
         Ok(out)
