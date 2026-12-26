@@ -32,12 +32,9 @@ const main = async () => {
     fs.writeFileSync(file, Buffer.from(bytes));
     return;
   }
-  // with another engine the times say nothing
-  if (require(path.join(folder, 'lib/engine')).engine.name !== 'rust') throw new Error('no binary for this system');
-
   if (cases[name]) {
     const input = name === 'read' ? fs.readFileSync(file) : cases[name].prepare();
-    for (let i = 0; i < laps; i++) await measure('call', () => cases[name].run(ExcelJS, input));
+    for (let i = 0; i < laps; i++) await measure('warm', () => cases[name].run(ExcelJS, input));
   } else {
     const bytes = fs.readFileSync(file);
     for (let i = 0; i < laps; i++) {
@@ -49,6 +46,8 @@ const main = async () => {
   }
   const {user, system} = process.cpuUsage();
   times.cpu = [(user + system) / 1000];
+  // with another engine the times say nothing. Not before them, because this can load a part of the library
+  if (require(path.join(folder, 'lib/engine')).engine.name !== 'rust') throw new Error('no binary for this system');
   console.log(JSON.stringify(times));
 };
 

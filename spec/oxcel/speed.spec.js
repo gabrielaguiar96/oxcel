@@ -2,7 +2,7 @@ const {RULES, compare} = require('../../bench/speed');
 
 // one process: 3 calls that take this time each
 const run = time => ({load: [90], write: [time, time, time], read: [50, 50, 50], save: [20, 20, 20], cpu: [900]});
-const slower = (list, [rule] = RULES.node) => {
+const slower = (list, [rule] = RULES.pull) => {
   const links = list.map(([base, head]) => ({base: run(base), head: run(head)}));
   return compare({links}, rule).filter(row => row.slower);
 };
@@ -29,6 +29,13 @@ describe('The speed check of a pull request', () => {
   it('does not mind a faster one, or one inside the limit', () => {
     expect(slower(pairs([-50, -51, -49, -50, -50, -50, -50, -50]))).to.deep.equal([]);
     expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]))).to.deep.equal([]);
+  });
+
+  it('does not mind a library that loads a part of itself in the first call', () => {
+    const early = {...run(100), load: [90], write: [130, 100, 100]};
+    const late = {...run(100), load: [10], write: [210, 100, 100]};
+    const links = Array.from({length: 8}, () => ({base: early, head: late}));
+    expect(compare({links}, RULES.pull[0]).filter(row => row.slower)).to.deep.equal([]);
   });
 
   it('finds a smaller loss before a release', () => {

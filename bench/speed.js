@@ -57,22 +57,21 @@ const sum = list => list.reduce((a, b) => a + b, 0);
 
 const mean = list => sum(list) / list.length;
 
-// The steps of one process, in milliseconds. cpu is of the whole process
-const steps = ({load, call, write, read, save, cpu}) => {
-  // the first call has the time to load the library
-  if (call) return {first: load[0] + call[0], warm: mean(call.slice(1)), cpu: cpu[0]};
-  if (write.length === 1) return {first: sum([...load, ...write, ...read, ...save]), cpu: cpu[0]};
-  return {write: sum(write), read: sum(read), save: sum(save), cpu: cpu[0]};
+// The steps of one process, in milliseconds. cpu is of the whole process.
+// A part of the library can load before the first call or in it, so the first one is apart, with both
+const steps = ({load, cpu, ...calls}) => {
+  const first = load[0] + sum(Object.values(calls).map(([time]) => time));
+  const later = Object.entries(calls).filter(([, times]) => times.length > 1);
+  return {first, ...Object.fromEntries(later.map(([step, [, ...times]]) => [step, mean(times)])), cpu: cpu[0]};
 };
 
-// What is noise: measured with the same commit on both sides, on 4 machines of GitHub for each
-// runtime. They do not count instructions, so all is time. A step is slower if the middle pair
-// is over the limit, and head loses in this many of the pairs. What looks slower is measured again,
-// with more pairs: of so many steps, some look slower by chance, but not two times.
-// With these numbers, less than 2 in 100 runs without a change fail.
+// A step is slower if the middle pair is over the limit, and head loses in this many of the pairs. What
+// looks slower is measured again, with more pairs: of so many steps, some look slower by chance, but
+// not two times. The numbers come from the same commit on both sides, on 4 machines of GitHub with
+// Node and 4 with Bun: about 1 in 100 runs without a change fails. Bun goes up and down more, so it
+// finds less of the small losses. These machines do not count instructions: all is time.
 const RULES = {
-  node: [{limit: 0.03, pairs: 8, lost: 6}, {limit: 0.03, pairs: 20, lost: 16}],
-  bun: [{limit: 0.04, pairs: 8, lost: 6}, {limit: 0.04, pairs: 20, lost: 16}],
+  pull: [{limit: 0.03, pairs: 8, lost: 7}, {limit: 0.03, pairs: 30, lost: 22}],
   release: [{limit: 0.01, pairs: 10, lost: 7}, {limit: 0.01, pairs: 40, lost: 30}],
 };
 
@@ -91,7 +90,7 @@ const compare = (samples, {limit, lost}) =>
 
 const main = () => {
   const [base, head, runtime = 'node', output] = process.argv.slice(2).filter(arg => arg !== '--release');
-  const [quick, sure] = RULES[process.argv.includes('--release') ? 'release' : runtime];
+  const [quick, sure] = RULES[process.argv.includes('--release') ? 'release' : 'pull'];
   const {SPEED_CASES} = process.env;
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
   const names = SPEED_CASES ? SPEED_CASES.split(',') : [...cases, ...many, 'small'];

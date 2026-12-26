@@ -33,7 +33,7 @@ jobs:
         runtime: [node, bun]
     name: speed (${{ matrix.runtime }})
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.base && 60 || 20 }}
+    timeout-minutes: ${{ inputs.base && 60 || 30 }}
     steps:
       - uses: actions/checkout@v4
         with:
