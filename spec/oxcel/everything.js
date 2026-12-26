@@ -129,7 +129,7 @@ const slicer = (name, cache, caption) => `${HEAD}<slicers xmlns="${X14}"><slicer
 // ---------------------------------------------------------------------------------------------
 // the sheet with the pivot table
 
-const pivotSheet = `${HEAD}<worksheet ${ROOT}><sheetData><row r="1"><c r="A1" t="str"><v>Region</v></c><c r="B1" t="str"><v>Sum</v></c></row><row r="2"><c r="A2" t="str"><v>North</v></c><c r="B2"><v>30</v></c></row><row r="3"><c r="A3" t="str"><v>South</v></c><c r="B3"><v>30</v></c></row></sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><drawing r:id="rId2"/><extLst>${ext(
+const pivotSheet = `${HEAD}<worksheet ${ROOT}><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews><sheetData><row r="1"><c r="A1" t="str"><v>Region</v></c><c r="B1" t="str"><v>Sum</v></c></row><row r="2"><c r="A2" t="str"><v>North</v></c><c r="B2"><v>30</v></c></row><row r="3"><c r="A3" t="str"><v>South</v></c><c r="B3"><v>30</v></c></row></sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><drawing r:id="rId2"/><extLst>${ext(
   '{A8765BA9-456A-4dab-B4F3-ACF838C121DE}',
   '<x14:slicerList><x14:slicer r:id="rId3"/></x14:slicerList>'
 )}${ext('{7E03D99C-DC04-49d9-9315-930204A7B6E9}', '<x15:timelineRefs><x15:timelineRef r:id="rId4"/></x15:timelineRefs>', 'x15', X15)}</extLst></worksheet>`;

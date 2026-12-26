@@ -28,7 +28,6 @@ const ALLOWED = [
   [/^worksheet .*\/c\/(v|is)/, 'values are tested elsewhere: a text has another number in the list of strings'],
   [/^worksheet .*\/c\/f@(ca|si|ref|t)=/, 'the kinds of formulas are tested elsewhere'],
   [/^worksheet .*\/(c|row)@empty=/, 'a cell without a value, or a row without cells, with the format of all others'],
-  [/^worksheet .*\/sheetView@tabSelected=1$/, 'the workbook says which sheet is active'],
   [/^worksheet .*\/selection@(pane=topLeft|activeCell=A1|sqref=A1)$/, 'the default'],
   [/^worksheet worksheet\/(sheetProtection|sheetPr\/pageSetUpPr)$/, 'says nothing without attributes'],
   [/^worksheet .*\/sheetProtection@(selectLockedCells|selectUnlockedCells|objects|scenarios)=0$/, 'the default'],

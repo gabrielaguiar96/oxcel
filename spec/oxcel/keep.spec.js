@@ -508,3 +508,29 @@ describe('the zip of a file with everything', () => {
     expect(byType(await write(wb), new RegExp(SHEET.replace(/\./g, '\\.'))).length).to.be.above(10);
   });
 });
+
+describe('sheets that are selected together', () => {
+  const selected = file => file.sheets.filter(({part}) => / tabSelected="1"/.test(file.text(part))).map(({name}) => name);
+
+  it('stay so if the one that opens first is one of them', async () => {
+    const wb = await loadAll();
+    expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+    wb.views = [{...wb.views[0], activeTab: 0}];
+    expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+    wb.addWorksheet('New');
+    wb.views = [{...wb.views[0], activeTab: 2}];
+    expect(selected(await write(wb, {}))).to.deep.equal([]);
+  });
+
+  it('do not if the program says which one is', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('New', {views: [{tabSelected: true}]});
+    expect(selected(await write(wb))).to.deep.equal(['New']);
+  });
+
+  it('do not take a copy with them', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('Copy').model = {...wb.getWorksheet('Data').model, name: 'Copy'};
+    expect(selected(await write(wb))).to.deep.equal(['Data', 'Pivot']);
+  });
+});
