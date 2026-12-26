@@ -296,7 +296,10 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
   it('keep the reading of a text', async () => {
     const wb = await loadAll();
     wb.getWorksheet('Data').getCell('A9').value = '東京';
-    const text = (await write(wb)).text('xl/sharedStrings.xml');
+    const file = await write(wb);
+    const text = file.text('xl/sharedStrings.xml');
+    // the first font is that of the workbook
+    expect(/<font>.*?<\/font>/.exec(file.text('xl/styles.xml'))[0]).not.to.include('<b/>');
     expect(text.match(/<rPh /g)).to.have.length(1);
     expect(text).to.include('<si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr ');
     wb.getWorksheet('Data').getCell('A9').value = '大阪';
