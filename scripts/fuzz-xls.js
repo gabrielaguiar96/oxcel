@@ -8,10 +8,11 @@ const path = require('path');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const {isXls} = require('../lib/xls');
 const X = require('../spec/oxcel/xls-file');
+const C = require('../spec/oxcel/chart-records');
 
 const FILE = path.join(__dirname, '../spec/oxcel/data/formats.xls');
 const FOLDER = path.join(__dirname, '../spec/oxcel/data/xls');
-const MORE = ['macros.xls', 'objects.xls', 'page.xls', 'rules.xls'];
+const MORE = ['charts.xls', 'macros.xls', 'objects.xls', 'page.xls', 'rules.xls'];
 const SLOW_MS = 4000;
 const MAX_MB = 64;
 
@@ -119,6 +120,36 @@ const around = () => {
   return X.container({Workbook: X.stream({sheets: [{name: 'One', records}, {name: 'Two', records}], globals, after})});
 };
 
+// the charts that LibreOffice does not write
+const charts = () => {
+  const {u8, u16, u32, f64, record} = X;
+  const cells = [0, 1, 2, 3].map(row => X.number(row, 1, row * 10));
+  const view = record(0x103a, u16(20, 15, 30, 100, 100, 150, 5));
+  const shape = record(0x8a4, u16(0x8a4, 0), Buffer.alloc(8), u32(0, 0x8c0ddd89, 150), Buffer.from('<a:spPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:spPr>'.padEnd(150)));
+  const frame = C.box(0x1032, u16(0, 2), record(0x1007, Buffer.from('c0c0c0000000ffff00001600', 'hex')), record(0x100a, Buffer.from('ffffff00000000000100000009004d00', 'hex')), shape);
+  const trend = C.box(0x1003, u16(1, 1, 0, 0, 1, 0), C.link(0), C.link(1), C.link(2), C.link(3), C.format(0xffff, 1), record(0x104a, u16(1)), record(0x104b, u8(0, 3), f64(0), u8(1, 1), f64(1), f64(1)));
+  const error = C.box(0x1003, u16(1, 1, 0, 0, 1, 0), C.link(0), C.link(1), C.link(2), C.link(3), C.format(0xffff, 1), record(0x104a, u16(1)), record(0x105b, u8(3, 1, 1, 1), f64(5), u16(0)));
+  const labels = [C.text(1, 'Title', {more: [frame, C.added(25, [2, 0x2f, 1])]}), C.text(4, null, {one: 0, two: 1, flags: 4, place: [90, 50]}), C.text(4, 'own', {two: 0xffff, flags: 0x1004})];
+  const caches = [record(0x1065, u16(1)), X.number(0, 0, 5), X.number(1, 0, 6), record(0x1065, u16(2)), X.label(0, 0, 'a')];
+  const dates = record(0x1062, u16(1, 40000, 2, 1, 1, 0, 0, 30000, 0x10));
+  const added = [C.added(4, [2, 0x2e, 1], [4, 0x51, 3]), C.added(1, [3, 0x55, 1024], [3, 0x56, 4], [3, 0, 2])];
+  const list = [C.series(0, {looks: [record(0x100b, u16(20)), record(0x1009, u32(0, 0), u16(3, 1, 8, 9), u32(100))]}), trend, error, C.series(1, {bubbles: true})];
+  const kinds = [
+    {groups: [C.group(0x1017, u16(-20, 150, 6), view)], axes: [C.categories(dates, added[0]), C.values({flags: 0x23, max: 3}, added[1]), C.depth()]},
+    {groups: [C.group(0x1018, u16(1), record(0x101c, u16(1)), record(0x1007, u32(9), u16(0, 0, 0, 9)))]},
+    {groups: [C.group(0x1061, u8(2, 0), u16(3, 0, 0, 0, 75, 100), f64(0), u16(0)), C.group(0x1019, u16(90, 40, 2))], axes: []},
+    {groups: [C.group(0x101b, u16(80, 1, 1))], axes: [C.values(), C.values()]},
+    {groups: [C.group(0x103f, u16(1), view)], axes: [C.categories(), C.values(), C.depth()]},
+  ].map(kind => C.chart({list, more: [frame, ...labels], after: caches, ...kind}));
+  const old = record(0x5d, u32(1), u16(5, 7, 0x614, 1, 0, 2, 0, 5, 0, 12, 0, 0), Buffer.alloc(8));
+  const sheets = [{name: 'One', records: [...cells, X.drawing(kinds.map((kind, i) => C.shape(kind, {id: i + 1})))]}, {name: 'Two', kind: 2, bof: 0x20, records: kinds[0]}];
+  const older = [{name: 'Old', records: [old, X.BOF(0x20, 0x500), ...kinds[1], X.EOF]}];
+  return [
+    X.container({Workbook: X.stream({sheets, globals: [X.font('Arial'), X.xf(), ...C.LINKS]})}),
+    X.container({Book: X.stream({version: 0x500, sheets: older, globals: [record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 1, 65)), record(0xe0, u16(0, 0, 1, 0x20), Buffer.alloc(8))]})}),
+  ];
+};
+
 // where the records are, if the stream is in one piece as in these files
 const recordsOf = bytes => {
   const list = [];
@@ -175,7 +206,7 @@ const damage = (bytes, records, next) => {
 
 // `more` is for what is around the cells
 const fuzz = async (first, count, files = [], more = false) => {
-  const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name)), ...(more ? MORE.map(name => fs.readFileSync(path.join(FOLDER, name))).concat(around(), around(), around()) : [])].map(bytes => ({bytes, records: recordsOf(bytes)}));
+  const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name)), ...(more ? MORE.map(name => fs.readFileSync(path.join(FOLDER, name))).concat(around(), around(), around(), ...charts()) : [])].map(bytes => ({bytes, records: recordsOf(bytes)}));
   const result = {workbooks: 0, errors: 0, others: 0, bad: [], slowest: 0};
   for (let seed = first; seed < first + count; seed++) {
     const next = random(seed);

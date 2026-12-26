@@ -23,6 +23,7 @@ impl From<Medium> for XlsMedium {
 
 #[napi(object)]
 pub struct XlsSheet {
+    pub is_chart: bool,
     pub meta: String,
     pub more: String,
     pub background: Option<XlsMedium>,
@@ -66,6 +67,7 @@ impl Task for XlsTask {
                 .sheets
                 .into_iter()
                 .map(|sheet| XlsSheet {
+                    is_chart: sheet.is_chart,
                     meta: sheet.meta,
                     more: sheet.more,
                     background: sheet.background.map(XlsMedium::from),
