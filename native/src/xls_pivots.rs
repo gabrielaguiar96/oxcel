@@ -10,7 +10,7 @@ use crate::xls_formula::{self as formula, error_text, Context};
 use crate::xls_queries::Query;
 use crate::xls_records::{Bytes, Record, Records};
 use crate::xls_text::{hex, quote};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 /// About what a pivot table, its data, and each thing that they have need in JavaScript
@@ -397,6 +397,19 @@ impl Value {
         })
     }
 
+    /// How a formula says the item with this value, or None if that is not known: a date has the text that
+    /// the computer of the user gives it
+    fn name(&self) -> Option<String> {
+        Some(match self {
+            Value::Nothing => "(blank)".to_string(),
+            Value::Number(value) => number(*value),
+            Value::Bool(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
+            Value::Error(text) => text.to_string(),
+            Value::Text(text) => text.clone(),
+            Value::Date(_) => return None,
+        })
+    }
+
     fn put(&self, out: &mut String) {
         let _ = match self {
             Value::Nothing => write!(out, "<m/>"),
@@ -589,28 +602,43 @@ fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
     let more = reader.next_of(0x0122)?;
     let date = need(more.f64(0).filter(|date| date.is_finite()))?;
     // the formulas of items come before the fields
-    let formulas = need(more.u32(8))?;
-    check(formulas == 0)?;
+    let mut formulas = Vec::new();
+    let mut items = Items::default();
+    for _ in 0..need(more.u32(8))? {
+        formulas.push(ItemFormula::read(&mut reader, columns, total, &mut items)?);
+    }
+    check(items.made.iter().all(|(field, _)| *field < columns))?;
 
     let mut fields: Vec<Field> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut waits: Vec<(usize, Formula)> = Vec::new();
     for at in 0..total {
         reader.budget.spend(PART_SIZE)?;
-        let (field, name, formula) = field(&mut reader, at, columns, total)?;
+        let (field, name, formula) = field(&mut reader, at, columns, total, &mut items)?;
         waits.extend(formula.map(|formula| (at, formula)));
         fields.push(field);
         names.push(name);
     }
     // they use fields that may come after them
     for (at, formula) in waits {
-        let text = need(formula.text(context, &names))?;
+        let text = need(formula.text(context, &names, &items))?;
         reader.budget.spend(text.len() * 2)?;
         let field = &mut fields[at];
         field.head.push_str(" formula=\"");
         escape(&text, &mut field.head);
         field.head.push('"');
     }
+    let mut calculated = String::new();
+    for formula in formulas {
+        // the one that says the item may come after one for a part of it
+        check(formula.places.iter().any(|place| items.made.contains(place)))?;
+        let text = need(formula.text(context, &names, &items))?;
+        reader.budget.spend(text.len() * 2)?;
+        let ItemFormula { field, rule, .. } = formula;
+        join(&mut calculated, &format!("[{field},{},{}]", quoted(&text), need(rule.json())?));
+    }
+    // an item that does not exist, or one that is of a group
+    check(items.made.iter().all(|(field, item)| *item < fields[*field].count && fields[*field].base.is_none()))?;
     for field in &fields {
         if let Some(map) = field.parent.and_then(|parent| fields[parent].map) {
             check(map == field.shown)?;
@@ -634,7 +662,7 @@ fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
     reader.budget.spend(out.fields.len() * 2)?;
     let _ = write!(
         out.meta,
-        "{{\"flags\":{flags},\"kind\":{kind},\"names\":[{}],\"who\":{},\"date\":{date},\"shown\":[{shown}],\"records\":{count}",
+        "{{\"flags\":{flags},\"kind\":{kind},\"names\":[{}],\"who\":{},\"date\":{date},\"shown\":[{shown}],\"records\":{count},\"formulas\":[{calculated}]",
         names.iter().map(|name| quoted(name)).collect::<Vec<_>>().join(","),
         or_null(&who)
     );
@@ -699,7 +727,7 @@ impl Field {
     }
 }
 
-fn field(reader: &mut Reader, at: usize, columns: usize, total: usize) -> Read<(Field, String, Option<Formula>)> {
+fn field(reader: &mut Reader, at: usize, columns: usize, total: usize, items: &mut Items) -> Read<(Field, String, Option<Formula>)> {
     let r = reader.next_of(0x00c7)?;
     let words = [0, 2, 4, 8, 10, 12].map(|at| r.u16(at));
     let [Some(flags), Some(parent), Some(base), Some(groups), Some(mapped), Some(count)] = words else {
@@ -741,29 +769,46 @@ fn field(reader: &mut Reader, at: usize, columns: usize, total: usize) -> Read<(
         // one that has the groups of its own items does not say its base
         let base = if field.is_column { at } else { usize::from(base) };
         check(base < columns)?;
-        field.group(reader, flags, groups, usize::from(mapped), base)?;
+        field.group(reader, flags, groups, usize::from(mapped), base, &mut |item, value| items.see((at, item), value))?;
     }
     if flags & 1 != 0 && field.is_column {
         field.index = Some(if flags & IS_WIDE != 0 { 2 } else { 1 });
     }
-    for _ in 0..count {
+    for item in 0..count {
         let value = reader.value()?;
         let before = field.items.len();
         field.kinds.add(&value);
         value.put(&mut field.items);
+        if groups == 0 {
+            items.see((at, item), &value);
+        }
+        if items.made.contains(&(at, item)) {
+            field.items.truncate(field.items.len() - "/>".len());
+            field.items.push_str(" f=\"1\"/>");
+        }
         reader.budget.spend((field.items.len() - before) * 2)?;
     }
     Ok((field, name, formula))
 }
 
 impl Field {
-    fn group(&mut self, reader: &mut Reader, flags: u16, count: usize, mapped: usize, base: usize) -> Read<()> {
+    fn group(
+        &mut self,
+        reader: &mut Reader,
+        flags: u16,
+        count: usize,
+        mapped: usize,
+        base: usize,
+        see: &mut dyn FnMut(usize, &Value),
+    ) -> Read<()> {
         if count == 0 {
             return Ok(());
         }
         let mut items = String::new();
-        for _ in 0..count {
-            reader.value()?.put(&mut items);
+        for item in 0..count {
+            let value = reader.value()?;
+            see(item, &value);
+            value.put(&mut items);
         }
         self.shown = count;
         self.base = Some(base);
@@ -852,12 +897,44 @@ fn records(reader: &mut Reader, fields: &mut [Field], out: &mut String) -> Read<
 }
 
 const EOF: u16 = 0x000a;
+const NONE: u16 = 0xffff;
+const NO_FIELD: i32 = -1;
 
-/// A formula, and the field for each of its names
+/// The items of the data that formulas are about: a field, and its item
+#[derive(Default)]
+struct Items {
+    /// those that a formula makes
+    made: HashSet<(usize, usize)>,
+    /// those that a formula uses, with their names when they are known
+    used: HashMap<(usize, usize), Option<String>>,
+}
+
+impl Items {
+    fn see(&mut self, place: (usize, usize), value: &Value) {
+        if let Some(name) = self.used.get_mut(&place) {
+            *name = value.name();
+        }
+    }
+}
+
+/// What a formula is about
+#[derive(Clone, Copy)]
+enum Name {
+    /// it is gone
+    Nothing,
+    Field(usize),
+    Item(usize, usize),
+    /// by where the item is among those that the table shows: from the first one, or from the one with the formula
+    Place(usize, i32, bool),
+}
+
 struct Formula {
     tokens: Vec<u8>,
-    names: Vec<usize>,
+    names: Vec<Name>,
 }
+
+const IS_PLACE: u16 = 1 << 3;
+const IS_RELATIVE: u16 = 1 << 4;
 
 impl Formula {
     fn read(reader: &mut Reader) -> Read<Formula> {
@@ -868,19 +945,114 @@ impl Formula {
         let mut names = Vec::new();
         for _ in 0..count {
             let r = reader.next_of(0x00f6)?;
-            // a name of an item has more records
-            check(r.u16(6) == Some(0))?;
-            names.push(need(r.u16(2))?.into());
+            let (is_gone, field, pairs) = (need(r.u16(0))? >> 1 & 1 != 0, need(r.u16(2))?, need(r.u16(6))?);
+            check(pairs <= 1)?;
+            names.push(if pairs == 1 {
+                let r = reader.next_of(0x00f8)?;
+                let (field, item, flags) = (need(r.u16(0))?.into(), need(r.u16(2))?, need(r.u16(6))?);
+                match flags & (IS_PLACE | IS_RELATIVE) {
+                    _ if is_gone => Name::Nothing,
+                    IS_PLACE => Name::Place(field, i32::from(item as i16), false),
+                    0 | IS_RELATIVE => Name::Item(field, item.into()),
+                    _ => Name::Place(field, i32::from(item as i16), true),
+                }
+            } else if field == NONE {
+                Name::Nothing
+            } else {
+                Name::Field(field.into())
+            });
         }
         Ok(Formula { tokens, names })
     }
 
-    fn text(&self, context: &Context, fields: &[String]) -> Option<String> {
-        // a field that is gone has the number -1
-        let names: Vec<Option<&str>> =
-            self.names.iter().map(|at| fields.get(*at).map(String::as_str)).collect();
-        formula::decode_pivot(context, &self.tokens, &names).ok()
+    fn text(&self, context: &Context, fields: &[String], items: &Items) -> Option<String> {
+        let quoted = formula::pivot_name;
+        let names: Option<Vec<String>> = self
+            .names
+            .iter()
+            .map(|name| {
+                Some(match *name {
+                    Name::Nothing => "#NAME?".to_string(),
+                    Name::Field(field) => fields.get(field).map_or("#NAME?".to_string(), |name| quoted(name)),
+                    // with the field, because two of them may have items with the same name
+                    Name::Item(field, item) => {
+                        format!("{}[{}]", quoted(fields.get(field)?), quoted(items.used.get(&(field, item))?.as_ref()?))
+                    }
+                    Name::Place(field, place, true) => format!("{}[{place:+}]", quoted(fields.get(field)?)),
+                    Name::Place(field, place, false) if place >= 0 => format!("{}[{}]", quoted(fields.get(field)?), place + 1),
+                    Name::Place(..) => return None,
+                })
+            })
+            .collect();
+        formula::decode_pivot(context, &self.tokens, &names?).ok()
     }
+}
+
+/// A formula that makes an item, or a part of what an item has
+struct ItemFormula {
+    formula: Formula,
+    /// -1 if it does not say one
+    field: i32,
+    rule: Rule,
+    /// the items that it may be about
+    places: Vec<(usize, usize)>,
+}
+
+impl ItemFormula {
+    fn read(reader: &mut Reader, columns: usize, total: usize, items: &mut Items) -> Read<ItemFormula> {
+        reader.budget.spend(PART_SIZE)?;
+        let formula = Formula::read(reader)?;
+        reader.budget.spend(formula.names.len() * PART_SIZE)?;
+        for name in &formula.names {
+            match *name {
+                Name::Field(_) => return Err(Why::Damaged),
+                Name::Item(field, item) => {
+                    items.used.insert((field, item), None);
+                }
+                _ => {}
+            }
+        }
+        // the same records as those of a look, about the items of the data
+        let mut part = Format::default();
+        let mut places: Vec<(i32, usize)> = Vec::new();
+        let mut last = NO_FIELD;
+        let field = loop {
+            let r = reader.next()?;
+            match r.kind {
+                0x0103 => break i32::from(need(r.u16(2))? as i16),
+                0x00f0 => check(need(r.u16(2))? as u32 & IS_OF_DATA != 0)?,
+                0x00f2 => last = field_of_filter(need(r.u32(0))?),
+                0x00f5 => {
+                    let data = r.whole(0);
+                    reader.budget.spend(data.len() * 16)?;
+                    places.extend(data.chunks_exact(2).map(|item| (last, u16::from_le_bytes([item[0], item[1]]).into())));
+                }
+                _ => return Err(Why::Damaged),
+            }
+            need(part.add(&r, &[], usize::MAX))?;
+        };
+        check(field >= NO_FIELD && field < total as i32)?;
+        let mut places: Vec<(usize, usize)> = places
+            .into_iter()
+            .filter(|(at, _)| field == NO_FIELD || *at == field)
+            .filter_map(|(at, item)| Some((usize::try_from(at).ok()?, item)))
+            .collect();
+        places.retain(|(at, _)| *at < columns);
+        // with more of them, another formula says which one it is
+        if places.len() == 1 {
+            items.made.insert(places[0]);
+        }
+        Ok(ItemFormula { formula, field, rule: part.rule, places })
+    }
+
+    fn text(&self, context: &Context, fields: &[String], items: &Items) -> Option<String> {
+        self.formula.text(context, fields, items)
+    }
+}
+
+/// ten bits with a sign, in a SxFilt
+fn field_of_filter(what: u32) -> i32 {
+    i32::from(((what >> 16 & 0x3ff) << 6) as u16 as i16 >> 6)
 }
 
 /// The pivot tables of a sheet
@@ -955,8 +1127,7 @@ impl Format {
             }
             0x00f2 => {
                 let (what, totals, count) = (bytes.u32()?, bytes.u16()?, usize::from(bytes.u16()?));
-                // ten bits with a sign
-                let field = i32::from(((what >> 16 & 0x3ff) << 6) as u16 as i16 >> 6);
+                let field = field_of_filter(what);
                 self.rule.filter(field, what >> 26 & 1 != 0, totals, count, fields, values)
             }
             0x00f5 => self.rule.items(&r.whole(0)),

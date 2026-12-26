@@ -1142,6 +1142,89 @@ const one = async (book, change) => {
       });
     });
 
+    describe('formulas of a user as items', () => {
+      const CACHE = 0x4000 | DATA_ONLY;
+      const plus = u8(3);
+      const nameAt = at => cat(u8(0x18, 0x1d), u32(at));
+      // `names` are [field, item, flags], and `made` is the field of the item
+      const formulaOf = ({tokens = cat(nameAt(0), nameAt(1), plus), names = [[0, 0], [0, 1]], made = 0, options}) =>
+        cat(
+          record(0xf9, u16(tokens.length, names.length), tokens),
+          ...names.map(([at, item, bits = 0]) => cat(record(0xf6, u16(0, NONE, NONE, 1)), record(0xf8, u16(at, item, 0, bits)))),
+          rule({flags: CACHE, field: made === NONE ? 0xff : made, ...options}),
+          record(0x103, u16(0, made))
+        );
+      const items = ['North', 'It\'s "S"', 'Both'];
+      const region = shown({axis: 1, items: [...some(3, [0, 0, 8]), TOTAL]});
+      const load_ = (formulas, change = {}) => {
+        const list = [field('My region', {items}), field('Year', {items: [2004, 1.5, true, NIL, day(2004, 1, 5)]}), FIELDS[2]];
+        const rows = [[u8(0, 0), 1], [u8(1, 1), 2]];
+        const views = [view({...VIEW, fields: [region, shown({}), shown({axis: 8})], values: [[2, 0, 0, 0, 0, 0, 'Sum']]})];
+        return open(bookOf({
+          caches: {'0001': cat(cacheOf({fields: [...formulas, ...list], rows, formulas: formulas.length, columns: 3, total: 3, ...change}))},
+          views,
+        }));
+      };
+      const itemsIn = parts => /<calculatedItems.*<.calculatedItems>/.exec(parts['xl/pivotCache/pivotCacheDefinition1.xml'])[0];
+
+      it('stay formulas', async () => {
+        const {parts, warnings} = await load_([formulaOf({options: {filters: [[0, [2], true]]}})]);
+        expect(warnings).to.deep.equal([]);
+        const xml = parts['xl/pivotCache/pivotCacheDefinition1.xml'];
+        expect(xml).to.contain('<s v="It\'s &quot;S&quot;"/><s v="Both" f="1"/></sharedItems>');
+        expect(xml).to.contain(
+          '</cacheFields><calculatedItems count="1"><calculatedItem field="0" formula="&apos;My region&apos;[North]+&apos;My region&apos;[&apos;It&apos;&apos;s &quot;S&quot;&apos;]">' +
+            '<pivotArea field="0" cacheIndex="1" outline="0" fieldPosition="0"><references count="1"><reference field="0" count="1" selected="0"><x v="2"/></reference></references>' +
+            '</pivotArea></calculatedItem></calculatedItems></pivotCacheDefinition>'
+        );
+        expect(parts['xl/pivotTables/pivotTable1.xml']).to.contain('<item f="1" x="2"/>');
+      });
+
+      it('with the items of other fields, and with the places of items', async () => {
+        const names = [[1, 0], [1, 1], [1, 2], [1, 3], [0, 0, 8], [0, 0xffff, 0x18], [0, 1, 0x18]];
+        const tokens = cat(...names.map((_, i) => cat(nameAt(i), i ? plus : Buffer.alloc(0))));
+        const {parts, warnings} = await load_([formulaOf({names, tokens, options: {filters: [[0, [2]]]}})]);
+        expect(warnings).to.deep.equal([]);
+        const {formula} = treeOf(itemsIn(parts)).children[0].attributes;
+        expect(formula).to.equal(
+          'Year[\'2004\']+Year[\'1.5\']+Year[\'TRUE\']+Year[\'(blank)\']+\'My region\'[1]+\'My region\'[-1]+\'My region\'[+1]'
+        );
+      });
+
+      it('one for a part of an item, that does not say its field', async () => {
+        const part = formulaOf({made: NONE, options: {filters: [[0, [2]], [1, [0]]]}});
+        const whole = formulaOf({options: {filters: [[0, [2]]]}});
+        const {parts, warnings} = await load_([part, whole]);
+        expect(warnings).to.deep.equal([]);
+        const found = treeOf(itemsIn(parts)).children;
+        expect(found.map(({attributes}) => attributes.field)).to.deep.equal([undefined, '0']);
+        expect(childrenOf(found[0].children[0], 'references').map(({attributes}) => attributes.field)).to.deep.equal(['0', '1']);
+      });
+
+      it('what is damaged has a warning', async () => {
+        const good = {options: {filters: [[0, [2]]]}};
+        const cases = {
+          'no such item': [formulaOf({...good, names: [[0, 0], [0, 3]]})],
+          'no such field': [formulaOf({...good, names: [[0, 0], [3, 0]]})],
+          'the text of a date': [formulaOf({...good, names: [[0, 0], [1, 4]]})],
+          'a place before the first': [formulaOf({...good, names: [[0, 0], [0, 0xffff, 8]]})],
+          'the item is not there': [formulaOf({options: {filters: [[0, [3]]]}})],
+          'nobody knows the item': [formulaOf({made: NONE, options: {filters: [[0, [2]], [1, [0]]]}})],
+          'no item': [formulaOf({})],
+          'items of a table': [formulaOf({options: {flags: DATA_ONLY, filters: [[0, [2]]]}})],
+          'a scope that is not there': [formulaOf({options: {filters: [[0, [2]], [1, [9]]]}})],
+          'the field is not there': [formulaOf({made: 3, options: {filters: [[3, [2]]]}})],
+        };
+        for (const [name, formulas] of Object.entries(cases)) {
+          const {parts, warnings} = await load_(formulas); // eslint-disable-line no-await-in-loop
+          expect(warnings, name).to.deep.equal([['pivotTables', 1]]);
+          expect(Object.keys(parts).filter(isPivot), name).to.deep.equal([]);
+        }
+        const {warnings} = await load_([formulaOf(good)], {formulas: 0xffffffff});
+        expect(warnings).to.deep.equal([['pivotTables', 1]]);
+      });
+    });
+
     it('in a sheet with another name, and in one that has more rows', async () => {
       const {table, cache} = await one(bookOf(), workbook => {
         const sheet = workbook.getWorksheet('Sheet1');

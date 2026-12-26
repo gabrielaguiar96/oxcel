@@ -227,8 +227,8 @@ struct Spaces {
 
 pub struct Decoder<'c> {
     context: &'c Context,
-    /// what the names in a formula of a pivot table are. None for one that is gone
-    fields: &'c [Option<&'c str>],
+    /// what the names in a formula of a pivot table are, with their quotes
+    fields: &'c [String],
     /// the cell of the formula: the references of a shared formula start from it
     anchor: (u16, u16),
     out: String,
@@ -250,8 +250,13 @@ pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor
     decode_all(context, None, tokens, extra, anchor, &[])
 }
 
-/// A formula of a field in a pivot table
-pub fn decode_pivot(context: &Context, tokens: &[u8], fields: &[Option<&str>]) -> Result<String> {
+/// The name of a field or of an item in a formula of a pivot table
+pub fn pivot_name(name: &str) -> String {
+    if needs_quotes(name) { format!("'{}'", name.replace('\'', "''")) } else { name.to_string() }
+}
+
+/// A formula of a field or of an item in a pivot table
+pub fn decode_pivot(context: &Context, tokens: &[u8], fields: &[String]) -> Result<String> {
     decode_all(context, None, tokens, &[], (0, 0), fields).map(|(text, _)| text)
 }
 
@@ -266,7 +271,7 @@ fn decode_all<'e>(
     tokens: &[u8],
     extra: &'e [u8],
     anchor: (u16, u16),
-    fields: &[Option<&str>],
+    fields: &[String],
 ) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
         outside,
@@ -381,12 +386,7 @@ impl Decoder<'_> {
             0x18 if tokens.u8()? == 0x1d => {
                 let name = self.fields.get(tokens.u32()? as usize).ok_or(Why::Unknown)?;
                 self.operand();
-                match name {
-                    Some(name) if needs_quotes(name) => {
-                        let _ = write!(self.out, "'{}'", name.replace('\'', "''"));
-                    }
-                    name => self.out.push_str(name.unwrap_or("#NAME?")),
-                }
+                self.out.push_str(name);
             }
             0x19 => self.attribute(tokens)?,
             0x1c => {
