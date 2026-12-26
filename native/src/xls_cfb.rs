@@ -185,12 +185,20 @@ impl Table {
     /// writes it. That is not a sector of the table, and a list that starts there is something else
     fn guess(&self, bytes: &[u8]) -> Vec<u32> {
         let own: HashSet<u32> = self.own.iter().copied().collect();
+        let is_table = |n: u32| {
+            let at = (n as usize + 1) << self.shift;
+            // Excel leaves an old one where it was: almost all the numbers are one more than the one before
+            let bytes = bytes.get(at..at + (1 << self.shift)).unwrap_or(b"");
+            let list: Vec<u32> = numbers(bytes).collect();
+            let usual = list.windows(2).filter(|pair| pair[1] >= SPECIAL || pair[1] == pair[0].wrapping_add(1)).count();
+            !list.is_empty() && usual * 4 >= list.len() * 3
+        };
         let lists = [u32_at(bytes, 48), u32_at(bytes, 60)];
         let mut fat = self.fat.clone();
         for part in &self.missing {
             let mut next = part.end as u32;
             for i in part.clone().rev() {
-                while own.contains(&next) {
+                while own.contains(&next) || is_table(next) {
                     next += 1;
                 }
                 fat[i] = if lists.contains(&Some(next)) { SPECIAL } else { next };

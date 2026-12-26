@@ -4,6 +4,7 @@
 // From calamine 0.41.0 (src/xls.rs), https://github.com/tafia/calamine. Changed for oxcel.
 
 //! The records of an .xls: a number that says the kind, a length, and the bytes. MS-XLS 2.1.4
+use crate::xls::LAST_KIND;
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_text::{latin1, utf16, CodePage};
 
@@ -85,6 +86,16 @@ impl<'a> Records<'a> {
             is_broken: false,
             is_over: false,
         }
+    }
+
+    /// If the bytes end before the next record does, and nothing else is wrong with it
+    pub fn is_at_end(&self) -> bool {
+        let (Some(kind), Some(size)) = (u16_at(self.stream, self.at), u16_at(self.stream, self.at + 2)) else {
+            return true;
+        };
+        let size = usize::from(size);
+        let is_good = size <= LONGEST && kind <= LAST_KIND && size_of(kind, self.is_biff8).is_none_or(|right| right == size);
+        is_good && self.at + 4 + size > self.stream.len()
     }
 
     fn take(&mut self) -> Option<(u16, &'a [u8])> {

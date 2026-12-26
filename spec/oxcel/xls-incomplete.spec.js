@@ -103,6 +103,24 @@ const open = (records, more) => X.container({Workbook: streamOf(records, more)})
     }
   });
 
+  it('takes no cell from a sector of something else between those of the sheet', async () => {
+    const whole = X.container({Workbook: streamOf(Array.from({length: 4000}, (_, i) => N(i)))});
+    const middle = 512 * 60;
+    // a table of the sectors that is not in use any more, as Excel leaves them, and other bytes
+    const table = u32(...Array.from({length: 128}, (_, i) => (i % 40 ? 200 + i : 0xfffffffe)));
+    const others = {table, zeros: Buffer.alloc(512), text: Buffer.alloc(512, 'some other text ')};
+    for (const what of Object.keys(others)) {
+      const bytes = cat(whole.subarray(0, middle), others[what], whole.subarray(middle, 512 * 90));
+      const workbook = await load(bytes, LEFT);
+      const cells = cellsOf(workbook.getWorksheet('Sales'));
+      const count = Object.keys(cells).length;
+      // what comes after the old table is there too
+      expect(count, what).to.be.within(what === 'table' ? 2200 : 700, 4000);
+      Object.keys(cells).forEach(address => expect(cells[address], what).to.equal(+address.slice(1) - 1));
+      expect(incompleteOf(workbook), what).to.have.lengthOf(1);
+    }
+  });
+
   it('says that something else is not there, if the file has all the cells', async () => {
     const whole = open([N(0)]);
     const stream = streamOf([N(0)]);

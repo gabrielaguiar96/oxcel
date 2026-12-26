@@ -22,7 +22,7 @@ use crate::xls_props;
 use crate::xls_records::{is_impossible, is_of_cells, is_strange, least, size_of, Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_text::{hex, quote, CodePage};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 const BOF: u16 = 0x0809;
@@ -30,7 +30,7 @@ const EOF: u16 = 0x000a;
 /// the points of a shape of Excel 5.0
 const COORDINATES: u16 = 0x00a9;
 /// No record has a higher number. An old program may have one below it that nobody knows
-const LAST_KIND: u16 = 0x10ff;
+pub const LAST_KIND: u16 = 0x10ff;
 /// as many as an .xlsx has
 const MAX_COLS: u16 = 16384;
 
@@ -496,7 +496,8 @@ fn workbook(
         }
         let at = starts[index];
         let mut records = Records::new(stream, at, globals.context.is_biff8);
-        let mut lost = may_lack.then(Lost::default);
+        let is_guess = container.is_none_or(|container| !container.is_whole);
+        let mut lost = may_lack.then(|| Lost { is_guess, ..Lost::default() });
         let result = sheet(&mut globals, &mut records, index, bound, limits, lost.as_mut(), budget);
         let sheet = match result {
             // nobody knows what the rest of it is
@@ -1069,6 +1070,8 @@ struct Lost {
     others: usize,
     /// the last one that was read
     last: Option<(u16, u16)>,
+    /// where the sheet goes on in the file is not known for sure
+    is_guess: bool,
 }
 
 impl Lost {
@@ -1511,6 +1514,15 @@ impl Cells<'_> {
         Ok(())
     }
 
+    fn truncate(&mut self, count: usize) {
+        self.rows.truncate(count);
+        self.cols.truncate(count);
+        self.types.truncate(count);
+        self.values.truncate(count);
+        self.styles.truncate(count);
+        self.formulas.retain(|(at, _)| (*at as usize) < count);
+    }
+
     fn last(&self) -> Option<(u16, u16)> {
         self.rows.last().copied().zip(self.cols.last().copied())
     }
@@ -1576,6 +1588,8 @@ pub fn compact(bits: u32) -> f64 {
     }
 }
 
+/// how much before the place where a sheet breaks may be of something else
+const UNSURE: usize = 2 * 8224;
 const CUT_CELL: &str = "a cell is cut";
 const NOT_CELL: &str = "a record that is not a cell is where one should be";
 const WRONG_END: &str = "the end is not where it should be";
@@ -1654,16 +1668,31 @@ fn sheet<'a>(
     let mut inner = Drawing::default();
     let mut media = Vec::new();
     let is_chart = bound.kind == 2;
+    // where each of the last records ends, and how many cells there were before it
+    let mut trail: VecDeque<(usize, usize)> = VecDeque::new();
     loop {
         let r = match (next(records, "the end of a sheet is not there"), &mut lost) {
             (Err(Fail::Damaged(_)), Some(lost)) => {
                 lost.others += 1;
+                // Bytes of something else may look like a cell, but not for long
+                if lost.is_guess && !records.is_at_end() {
+                    let from = records.at.saturating_sub(UNSURE);
+                    let first = trail.iter().find(|(at, _)| *at >= from);
+                    cells.truncate(first.map_or(cells.rows.len(), |(_, count)| *count));
+                    waits = waits.filter(|at| *at < cells.rows.len());
+                }
                 // a chart that lacks its end
                 not_read.add("charts", usize::from(depth > 0 && !is_chart));
                 break;
             }
             (r, _) => r?,
         };
+        if lost.as_ref().is_some_and(|lost| lost.is_guess) {
+            trail.push_back((records.at, cells.rows.len()));
+            while trail.front().is_some_and(|(at, _)| at + UNSURE < records.at) {
+                trail.pop_front();
+            }
+        }
         if is_chart && depth == 0 && chart.add(&g.context, &r, budget)? {
             continue;
         }
