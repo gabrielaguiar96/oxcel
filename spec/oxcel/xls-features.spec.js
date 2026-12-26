@@ -258,10 +258,10 @@ describe('what an .xls has around its cells', () => {
       expect(sheet.getImages()).to.have.length(1);
     });
 
-    it('controls and objects of other programs are in the warnings', async () => {
-      const button = {type: 201, anchor, object: X.object(7, 1)};
+    it('the frame of a dialog and objects of other programs are in the warnings', async () => {
+      const frame = {type: 201, anchor, object: X.object(15, 1)};
       const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
-      const {workbook, sheet} = await save([X.drawing([button, embedded])], withPictures([png]));
+      const {workbook, sheet} = await save([X.drawing([frame, embedded])], withPictures([png]));
       expect(warningsOf(workbook)).to.deep.equal([['formControls', 1], ['embeddedObjects', 1]]);
       expect(sheet.getImages()).to.have.length(1);
     });
@@ -551,16 +551,33 @@ describe('what an .xls has around its cells', () => {
       });
 
       it('the theme comes with them', async () => {
-        const zip = new JSZip();
-        zip.file('theme/theme/theme1.xml', '<a:theme name="Mine"><a:clrScheme name="x"></a:clrScheme></a:theme>');
-        const bytes = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+        const pack = async (inside, more = '') => {
+          const zip = new JSZip();
+          const start = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Mine">';
+          zip.file('theme/theme/theme1.xml', `${start}<a:clrScheme name="x">${inside}</a:clrScheme></a:theme>${more}`);
+          return zip.generateAsync({type: 'nodebuffer', compression: 'STORE'});
+        };
+        const bytes = await pack('');
         const theme = data => [record(0x896, u16(0x896, 0), Buffer.alloc(8), u32(0), data)];
         const one = await save([X.number(0, 0, 1)], {after: theme(bytes)});
         expect(one.workbook.warnings).to.deep.equal([]);
         expect(one.parts['xl/theme/theme1.xml']).to.include('name="Mine"');
-        const two = await save([X.number(0, 0, 1)], {after: theme(bytes.subarray(0, 60))});
-        expect(warningsOf(two.workbook)).to.deep.equal([['theme', 1]]);
-        expect(two.parts['xl/theme/theme1.xml']).to.include('<a:theme');
+        // the default one, that is a whole file
+        const isDefault = async data => {
+          const {workbook, parts} = await save([X.number(0, 0, 1)], {after: theme(data)});
+          expect(warningsOf(workbook)).to.deep.equal([['theme', 1]]);
+          expect(parts['xl/theme/theme1.xml']).to.include('name="Office Theme"').and.to.match(/<\/a:theme>\s*$/);
+        };
+        await isDefault(bytes.subarray(0, 60));
+        // one byte is another one, and it is still XML or not
+        const at = bytes.indexOf('Mine');
+        await isDefault(Buffer.concat([bytes.subarray(0, at), Buffer.from('m'), bytes.subarray(at + 1)]));
+        await isDefault(Buffer.concat([bytes.subarray(0, at), Buffer.from('<'), bytes.subarray(at + 1)]));
+        // a whole package, with something else in it
+        await isDefault(await pack('<a:dk1>'));
+        await isDefault(await pack('', '<a:theme/>'));
+        const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        await isDefault(await pack(`<a:blip xmlns:r="${relationships}" r:embed="rId1"/>`));
       });
     });
 
