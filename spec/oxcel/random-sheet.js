@@ -1,4 +1,5 @@
 // Random edits of a sheet, the same for the original ExcelJS and for this library.
+const {known} = require('./known-changes');
 
 // everything a user can see in a sheet
 const snapshot = ws => {
@@ -10,7 +11,7 @@ const snapshot = ws => {
       counts: [ws.rowCount, ws.actualRowCount, ws.columnCount, ws.actualColumnCount],
       dimensions: ws.dimensions.model,
       columns: (ws.columns || []).map(c => c.values),
-    })
+    }, known)
   );
 };
 

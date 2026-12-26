@@ -3,7 +3,7 @@ const fs = require('fs');
 const Module = require('module');
 const path = require('path');
 const JSZip = require('jszip');
-const withoutKnownChanges = require('./known-changes');
+const {withoutKnownChanges} = require('./known-changes');
 
 const DATA = path.join(__dirname, '../integration/data');
 

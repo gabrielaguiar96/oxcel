@@ -101,3 +101,45 @@ describe('the properties of a sheet', () => {
     }
   });
 });
+
+const SHEET = 'xl/worksheets/sheet1.xml';
+
+describe('headers and footers', () => {
+  it('can be set on a sheet of a file that has none', async () => {
+    const {wb} = create();
+    const again = await load(await wb.xlsx.writeBuffer());
+    const [ws] = again.worksheets;
+    ws.headerFooter.oddFooter = 'Page &P of &N';
+    expect((await write(again)).text(SHEET)).to.include('<headerFooter><oddFooter>Page &amp;P of &amp;N</oddFooter></headerFooter>');
+  });
+
+  it('for the first page and the even pages are there when addWorksheet gets them', async () => {
+    const attributes = async headerFooter => {
+      const {wb} = create({headerFooter});
+      const fromStream = await streamed(stream => stream.addWorksheet('S', {headerFooter}).addRow([1]).commit());
+      const found = [await write(wb), await check(fromStream)].map(({text}) => /<headerFooter([^>]*)>/.exec(text(SHEET))[1].trim());
+      expect(found[0]).to.equal(found[1]);
+      return found[0];
+    };
+    expect(await attributes({firstHeader: 'x', firstFooter: 'y'})).to.equal('differentFirst="1"');
+    expect(await attributes({firstFooter: 'y', evenFooter: 'z'})).to.equal('differentFirst="1" differentOddEven="1"');
+    expect(await attributes({evenHeader: 'z', oddHeader: 'w'})).to.equal('differentOddEven="1"');
+    expect(await attributes({oddHeader: 'w'})).to.equal('');
+    // the user knows better
+    expect(await attributes({firstHeader: 'x', differentFirst: false})).to.equal('');
+  });
+
+  it('are the same after load and write', async () => {
+    const {wb} = create({headerFooter: {oddHeader: 'x'}});
+    const text = `A &amp;&amp; B &lt; ${'c'.repeat(3000)}&#233;`;
+    const buffer = await patchFile(await wb.xlsx.writeBuffer(), {
+      [SHEET]: xml =>
+        xml.replace(/<headerFooter>.*<\/headerFooter>/, `<headerFooter differentFirst="true" scaleWithDoc="0" alignWithMargins="0"><oddHeader>${text}</oddHeader><firstHeader>f</firstHeader></headerFooter>`),
+    });
+    const again = await load(buffer);
+    expect(again.worksheets[0].headerFooter.differentFirst).to.equal(true);
+    const xml = (await write(again)).text(SHEET);
+    expect(xml).to.include('<headerFooter differentFirst="1" scaleWithDoc="0" alignWithMargins="0"><oddHeader>');
+    expect(xml).to.include(`${text.replace('&#233;', 'é')}</oddHeader><firstHeader>f</firstHeader>`);
+  });
+});

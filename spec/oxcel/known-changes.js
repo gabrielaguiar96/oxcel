@@ -13,6 +13,8 @@ const areas = xml => xml.replace(/<definedName name="_xlnm.Print_Area"[^>]*>[^<]
 
 const CHANGES = [
   [/^xl\/workbook\.xml$/, areas],
+  // Row.addPageBreak gives another max
+  [/^xl\/worksheets\/sheet\d+\.xml$/, xml => xml.replace(/<(row|col)Breaks [^>]*><brk [^>]*max="(16383|1048575)".*?<\/\1Breaks>/g, '').replace(/ alignWithMargins="0"/, '')],
   [/^\[Content_Types\]/, xml => xml.replace(/image\/x-(emf|wmf)/g, 'image/$1')],
   [/^xl\/drawings\/drawing\d+\.xml$/, drawing],
   [/^xl\/drawings\/_rels\//, () => ''],
@@ -21,5 +23,19 @@ const CHANGES = [
   [/^xl\/drawings\/vmlDrawing\d+\.vml$/, xml => xml.replace(/width:[\d.]+pt;height:[\d.]+pt/g, '').replace(/<x:Anchor>[^<]*/g, '')],
 ];
 
-module.exports = (name, parts) =>
+// The same for the models, as the second argument of JSON.stringify: what ExcelJS loses when it reads a file
+const LOST = ['preserved', 'rowBreaks', 'colBreaks', 'alignWithMargins', 'scaleWithDoc', 'author'];
+const known = (key, value) => {
+  if (LOST.includes(key)) return undefined;
+  const isObject = value && typeof value === 'object' && !Array.isArray(value);
+  // of a picture and of a note. A font has a size too
+  if ((key === 'look' || key === 'size') && isObject) return undefined;
+  // a sheet of a file without one has an empty one
+  if (key === 'headerFooter' && isObject && !Object.values(value).some(Boolean)) return null;
+  return value;
+};
+
+const withoutKnownChanges = (name, parts) =>
   CHANGES.filter(([names]) => names.test(name)).reduce((xml, [, change]) => change(xml), parts[name].toString());
+
+module.exports = {withoutKnownChanges, known};

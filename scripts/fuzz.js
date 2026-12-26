@@ -7,6 +7,7 @@ const JSZip = require('jszip');
 const Original = require('exceljs-original');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const engines = require('../lib/engine');
+const {known} = require('../spec/oxcel/known-changes');
 
 const DATA = path.join(__dirname, '../spec/integration/data');
 // small files with many rows
@@ -99,11 +100,9 @@ const breakPart = async (bytes, next) => {
   return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
-// the order of the keys does not matter. ExcelJS has no `preserved` and no `look`, and no `size` and no `author` of a note: it loses what is there
-const LOST = ['preserved', 'look', 'size'];
-const sorted = (key, value) => {
-  if (key === 'author') return undefined;
-  if (LOST.includes(key) && value && typeof value === 'object' && !Array.isArray(value)) return undefined;
+// the order of the keys does not matter
+const sorted = (key, all) => {
+  const value = known(key, all);
   return value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
     : value;
