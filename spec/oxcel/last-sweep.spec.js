@@ -1,6 +1,8 @@
 // What still changed when a file of Excel, LibreOffice, Google Sheets, WPS, Hancom Office, openpyxl,
 // XlsxWriter or Apache POI was opened and saved: one test for each kind.
+const assert = require('assert');
 const {PassThrough, Readable} = require('stream');
+const {inspect} = require('util');
 const JSZip = require('jszip');
 const x = require('./package');
 const {pack, MAIN, REL, SHEET, ROOT} = require('./everything');
@@ -306,6 +308,64 @@ describe('the last things that a file lost', () => {
       expect(numberOf('B1')).to.equal(numberOf('A1'));
       expect(numberOf('C1')).to.equal(45306.52426839);
       expect(numberOf('D1')).to.equal(45306.5242683999);
+    });
+
+    it('keeps parts of a millisecond in a cell that is read, moved, copied or styled, and hides them', async () => {
+      const numbers = [45306.123456789, 45306.5242683999, 45307.5242683999];
+      const cells = numbers.map((number, i) => `<c r="${'ABC'[i]}1" s="1"><v>${number}</v></c>`).join('');
+      const buffer = await file(cells, {styles: stylesWith(DATE)});
+      const numbersOf = async wb => {
+        const xml = sheetText(await write(wb), 'S');
+        return (xml.match(/<v>[^<]*/g) || []).map(text => +text.slice(3));
+      };
+      const sheetOf = async () => (await load(buffer)).getWorksheet('S');
+
+      let sheet = await sheetOf();
+      sheet.getRow(1).font = {bold: true};
+      expect(await numbersOf(sheet.workbook)).to.deep.equal(numbers);
+
+      sheet = await sheetOf();
+      const {values} = sheet.getRow(1);
+      sheet.getRow(1).eachCell((cell, i) => {
+        expect(cell.value).to.equal(values[i]);
+        expect(cell.type).to.equal(ExcelJS.ValueType.Date);
+        assert.deepStrictEqual(cell.value, new Date(cell.value.getTime()));
+        expect(inspect(cell.value)).to.equal(inspect(new Date(cell.value.getTime())));
+      });
+      expect(await numbersOf(sheet.workbook)).to.deep.equal(numbers);
+
+      sheet = await sheetOf();
+      sheet.spliceColumns(1, 1);
+      sheet.getCell('D1').value = sheet.getCell('A1').value;
+      sheet.getCell('E1').value = new Date(sheet.getCell('A1').value.getTime());
+      const [first, second, copy, whole] = await numbersOf(sheet.workbook);
+      expect([first, second, copy]).to.deep.equal([numbers[1], numbers[2], numbers[1]]);
+      expect(whole).to.equal((25569 * 864e5 + sheet.getCell('A1').value.getTime()) / 864e5);
+      expect(whole).to.not.equal(copy);
+
+      // a workbook with another first day has the date, not the number
+      sheet = await sheetOf();
+      const date = sheet.getRow(1).values[1];
+      const other = await sheetOf();
+      sheet.workbook.properties.date1904 = true;
+      other.workbook.properties.date1904 = true;
+      const exact = (24107 * 864e5 + date.getTime()) / 864e5;
+      expect((await numbersOf(sheet.workbook))[0]).to.equal(exact);
+      expect((await numbersOf(other.workbook))[0]).to.equal(exact);
+    });
+
+    it('keeps parts of a millisecond from a stream to another one', async () => {
+      const buffer = await file('<c r="A1" s="1"><v>45306.123456789</v></c><c r="B1" s="1"><v>45306.5</v></c>', {styles: stylesWith(DATE)});
+      const values = await streamed(buffer);
+      expect(values.A1).to.deep.equal(new Date(Math.round((45306.123456789 - 25569) * 864e5)));
+      const copy = await written(wb => {
+        const sheet = wb.addWorksheet('S');
+        sheet.addRow([values.A1, values.B1]).commit();
+        sheet.commit();
+      });
+      const xml = await (await JSZip.loadAsync(copy)).file('xl/worksheets/sheet1.xml').async('string');
+      expect(xml).to.include('<v>45306.123456789</v>');
+      expect(xml).to.include('<v>45306.5</v>');
     });
 
     it('writes a time as Excel does if the dates start in 1904', async () => {
