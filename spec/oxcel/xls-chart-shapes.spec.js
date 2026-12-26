@@ -211,6 +211,19 @@ const save = async (shapes, {rules, globals = [], records = []} = {}) => {
     expect(nothing.warnings).to.deep.equal([['formControls', 1]]);
   });
 
+  it('that are damaged do not stop the rest of the file', async () => {
+    const text = X.boxText('A text');
+    const cut = Buffer.concat([X.record(0x1b6, u16(0x212, 0, 0, 0, 0, 90, 16), u16(0, 0)), X.record(0x3c, X.characters('A'))]);
+    const {xml, warnings, workbook} = await save([box('One', {text: cut}), box('Two', {text, object: X.object(2, 2)})]);
+    expect(warnings).to.deep.equal([['shapeParts', 1]]);
+    expect(workbook.worksheets).to.have.length(1);
+    expect(namesOf(xml)).to.deep.equal(['One', 'Two']);
+    expect(xml.match(/<a:t>[^<]*/g)).to.deep.equal(['<a:t>A text']);
+    const object = await save([box('One', {object: X.record(0x5d, u16(0x15, 18, 2))}), box('Two', {object: X.object(2, 2)})]);
+    expect(object.warnings).to.deep.equal([['shapeParts', 1]]);
+    expect(namesOf(object.xml)).to.deep.equal(['One', 'Two']);
+  });
+
   it('are an .xlsx if the chart has no size or one that is damaged', async () => {
     for (const size of [[0, 0], [1, 300], [NaN, 5]]) {
       const child = {...box('In', {anchor: undefined, child: [0, 0, 50, 100], flags: 0xa02, object: X.object(2, 3)})};

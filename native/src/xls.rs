@@ -908,12 +908,19 @@ fn sheet<'a>(
         }
         if depth > 0 {
             if depth == 1 && !chart.add(&g.context, &r, budget)? {
-                match r.kind {
-                    0x00ec => inner.add(&r, budget)?,
-                    0x005d if g.context.is_biff8 => inner.object(&g.context, &r, budget)?,
-                    0x005d => not_read.add("shapes", 1),
-                    0x01b6 => inner.text(&g.context, &r, budget)?,
-                    _ => {}
+                let result = match r.kind {
+                    0x00ec => inner.add(&r, budget),
+                    0x005d if g.context.is_biff8 => inner.object(&g.context, &r, budget),
+                    0x01b6 => inner.text(&g.context, &r, budget),
+                    _ => Ok(()),
+                };
+                match result {
+                    // the rest of the file is good
+                    Err(Fail::Error(_)) => not_read.add("shapeParts", 1),
+                    other => other?,
+                }
+                if r.kind == 0x005d && !g.context.is_biff8 {
+                    not_read.add("shapes", 1);
                 }
             }
             match r.kind {
