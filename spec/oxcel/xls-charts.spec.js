@@ -498,6 +498,23 @@ const summaryOf = ({sheet, place, xml}) => {
   describe('that are not all known', () => {
     const LABEL = {one: 0, two: 1, flags: 4};
 
+    it('have their places as parts of all the chart, though the file does not count its border', async () => {
+      const legend = C.box(0x1015, cat(C.nothing(16), u8(3, 1), u16(0)), record(0x104f, u16(5, 1), u32(2000, 1000, 100, 60)));
+      const options = {groups: [C.group(0x1017, u16(0, 150, 0), legend)], flags: 0x12};
+      const placesOf = root =>
+        ['plotArea', 'legend'].map(name => {
+          const [layout] = all(all(root, name)[0], 'manualLayout');
+          return ['x', 'y', 'w', 'h'].map(side => Number(attribute(layout, side)[0]).toFixed(4));
+        });
+      // 4 points of 400 and of 300, at each side
+      const {root} = await readChart(options);
+      expect(placesOf(root)).to.deep.equal([['0.1080', '0.1107', '0.7840', '0.7787'], ['0.5000', '0.2567', '0.2500', '0.2000']]);
+      // a sheet that is a chart has no border
+      const book = X.stream({globals, sheets: [{name: 'Cells', records: cells}, {name: 'Chart', kind: 2, bof: 0x20, records: C.chart(options)}]});
+      const [sheet] = chartsOf(await save(await load(X.container({Workbook: book}))));
+      expect(placesOf(parse(sheet.xml))).to.deep.equal([['0.1000', '0.1000', '0.8000', '0.8000'], ['0.5000', '0.2500', '0.2500', '0.2000']]);
+    });
+
     it('have the place of a label that the user moved', async () => {
       const layoutOf = root => ['x', 'y'].map(name => Number(attribute(all(root, 'dLbl')[0], name)[0]).toFixed(2));
       const columns = await readChart({groups: [BAR], more: [C.text(4, null, {...LABEL, place: [100, -200]})]});
@@ -506,7 +523,7 @@ const summaryOf = ({sheet, place, xml}) => {
       // three equal slices: the second one is at the bottom, and goes to the left
       const caches = [record(0x1065, u16(1)), ...[1, 1, 1].map((value_, i) => X.number(i, 0, value_))];
       const pie = await readChart({groups: [C.group(0x1019, u16(0, 0, 0))], axes: [], more: [C.text(4, null, {...LABEL, place: [90, 0]})], after: caches, size: [300, 300]});
-      expect(layoutOf(pie.root)).to.deep.equal(['-0.44', '-0.44']);
+      expect(layoutOf(pie.root)).to.deep.equal(['-0.43', '-0.43']);
       // it depends on where Excel puts the others
       expect(warningsOf(pie.workbook)).to.deep.equal([['chartLooks', 'Sheet1', 1]]);
     });
