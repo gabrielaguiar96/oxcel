@@ -232,3 +232,42 @@ describe('how a picture looks', () => {
     expect(Object.keys(again.model.worksheets[0])).not.to.include('sizes');
   });
 });
+
+describe('what happens to a picture when the cells change', () => {
+  const anchors = ({text}) => [...text(DRAWING1).matchAll(/<xdr:(two|one)CellAnchor(?: editAs="(\w+)")?>/g)].map(([, kind, editAs]) => `${kind} ${editAs}`);
+
+  it('is what editAs says, also for a picture with a size', async () => {
+    const {wb, ws, add} = create();
+    const id = add(PNG);
+    ws.getColumn(3).width = 20.7109375;
+    const tl = {col: 1.5, row: 1.5};
+    const ext = {width: 100, height: 50};
+    [undefined, 'oneCell', 'absolute', 'twoCell'].forEach(editAs => ws.addImage(id, {tl, ext, editAs}));
+    const file = await write(wb);
+    // only an anchor of two cells can have it
+    expect(anchors(file)).to.deep.equal(['one oneCell', 'one oneCell', 'two absolute', 'two twoCell']);
+    // 32 pixels in B and 68 in C, 10 in 2, 20 in 3, and 20 in 4
+    const to = '<xdr:to><xdr:col>2</xdr:col><xdr:colOff>647700</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>';
+    expect(file.text(DRAWING1).split(to)).to.have.length(3);
+    // the image of the user is as before
+    expect(ws.getImages().map(({range}) => [range.br, range.ext])).to.deep.equal(Array(4).fill([undefined, ext]));
+
+    const again = await load(await wb.xlsx.writeBuffer());
+    const images = again.worksheets[0].getImages();
+    expect(images.map(({range}) => range.editAs)).to.deep.equal(['oneCell', 'oneCell', 'absolute', 'twoCell']);
+    expect(images.slice(0, 3).map(({range}) => range.ext)).to.deep.equal([ext, ext, ext]);
+    // a size that changes counts more than the cell where the picture ended
+    images[2].range.ext.width = 200;
+    const cells = (await write(again)).text(DRAWING1).match(/<xdr:col(?:Off)?>\d+/g).slice(6, 8);
+    expect(cells).to.deep.equal(['<xdr:col>3', `<xdr:colOff>${23 * 9525}`]);
+  });
+
+  it('is to move and to change with them when a file does not say it', async () => {
+    const {wb, ws, add} = create();
+    ws.addImage(add(PNG), 'A1:B2');
+    const buffer = await patchFile(await wb.xlsx.writeBuffer(), {[DRAWING1]: xml => xml.replace(' editAs="oneCell"', '')});
+    const again = await load(buffer);
+    expect(again.worksheets[0].getImages()[0].range.editAs).to.equal('twoCell');
+    expect(anchors(await write(again))).to.deep.equal(['two twoCell']);
+  });
+});
