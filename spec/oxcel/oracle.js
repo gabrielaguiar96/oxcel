@@ -1,5 +1,6 @@
 // Tools to compare with the original ExcelJS.
 const fs = require('fs');
+const Module = require('module');
 const path = require('path');
 const JSZip = require('jszip');
 
@@ -89,6 +90,21 @@ exports.originalReader = () => {
     require(file); // eslint-disable-line import/no-dynamic-require
     require.cache[file].exports = change(require.cache[file].exports);
   };
+  // Faults of ExcelJS with their own tests in stream-read-fixes.spec.js, put right here
+  const correct = (name, changes) => {
+    const file = path.join(root, 'lib/stream/xlsx', name);
+    const module = new Module(file);
+    module.filename = file;
+    module.paths = Module._nodeModulePaths(path.dirname(file));
+    let text = fs.readFileSync(file, 'utf8');
+    changes.forEach(([from, to]) => {
+      if (!text.includes(from)) throw new Error(`${name} has no ${from}`);
+      text = text.replace(from, to);
+    });
+    require.cache[file] = module;
+    module._compile(text, file);
+    module.loaded = true;
+  };
   const all = async stream => {
     const chunks = [];
     for await (const chunk of stream) chunks.push(chunk);
@@ -127,6 +143,16 @@ exports.originalReader = () => {
       else await wait();
     }
   });
+  correct('worksheet-reader.js', [
+    ['cellValue.result = parseFloat(c.v.text);', "cellValue.result = c.t === 'e' ? {error: c.v.text} : c.t === 'b' ? parseInt(c.v.text, 10) !== 0 : parseFloat(c.v.text);"],
+    ['Column.fromModel(cols)', 'Column.fromModel(this, cols)'],
+  ]);
+  correct('workbook-reader.js', [
+    ['if (this.sharedStrings && this.workbookRels) {', "if (this.sharedStrings && this.workbookRels && this.model && (this.options.styles !== 'cache' || this.hasStyles)) {"],
+    ['this.model.sheets', '(this.model || {}).sheets'],
+    ['this.styles = new StyleManager();\n      await', 'this.styles = new StyleManager();\n      this.hasStyles = true;\n      await'],
+    ['rel.Target === `worksheets/sheet${sheetNo}.xml`', 'rel.Target.replace(/^.xl./, "") === `worksheets/sheet${sheetNo}.xml`'], // eslint-disable-line no-template-curly-in-string
+  ]);
   // eslint-disable-next-line import/no-dynamic-require, node/no-extraneous-require
   const tmp = require(require.resolve('tmp', {paths: [root]}));
   const {file} = tmp;

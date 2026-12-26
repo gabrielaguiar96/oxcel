@@ -74,6 +74,15 @@ describe('defined names', () => {
     expect(await roundTrip(names)).to.equal(names);
   });
 
+  it('reads a long name in no time', async () => {
+    const bits = ["'", "''", 'a', '$A$1,', "'S'!$A$1:$B$2,", '[1]', '[1]a', '(', ':', '#'];
+    const names = bits.map((bit, i) => `<definedName name="n${i}">${bit.repeat(100000 / bit.length)}</definedName>`);
+    const file = await withNames(names.join(''));
+    const start = Date.now();
+    await namesOf(await load(file));
+    expect(Date.now() - start).to.be.below(2000);
+  });
+
   it('drops names that need what is not in the file any more', async () => {
     const names = [
       '<definedName name="book">[1]Other!$A$1</definedName>',
