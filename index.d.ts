@@ -1549,6 +1549,8 @@ export type RowValues = CellValue[] | { [key: string]: CellValue } | undefined |
 export interface ConditionalFormattingOptions {
 	ref: string;
 	rules: ConditionalFormattingRule[];
+	/** The rules are those of a pivot table, and Excel moves them with it */
+	pivot?: boolean;
 }
 
 /**

@@ -4,7 +4,7 @@ const {PassThrough, Readable} = require('stream');
 const JSZip = require('jszip');
 const x = require('./package');
 const {pack, MAIN, REL, SHEET, ROOT} = require('./everything');
-const {load, write, all, replace, sheetText} = require('./kept');
+const {load, write, sheetText} = require('./kept');
 
 const ExcelJS = verquire('exceljs');
 const {HEAD, PNG, rels, types} = x;
@@ -349,6 +349,36 @@ describe('the last things that a file lost', () => {
       expect(xml).to.match(/<col min="3" max="3" width="0"/);
     });
 
+    it('keeps the cells that are selected in each part of a window', async () => {
+      const paneOf = inner => `<sheetViews><sheetView workbookViewId="0">${inner}</sheetView></sheetViews><sheetData/>`;
+      const one = '<pane ySplit="600" topLeftCell="A2"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>';
+      const many = '<pane xSplit="1350" ySplit="600" topLeftCell="B2"/><selection pane="topRight" activeCell="B1" sqref="B1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>';
+      expect(await again(await file(paneOf(one)))).to.include(one);
+      expect(await again(await file(paneOf(many)))).to.include(many);
+    });
+
+    it('knows the rules of a pivot table', async () => {
+      const buffer = await file('<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><conditionalFormatting pivot="1" sqref="A1:A9"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>10</formula></cfRule></conditionalFormatting>');
+      const wb = await load(buffer);
+      expect(wb.getWorksheet('S').conditionalFormattings[0]).to.include({ref: 'A1:A9', pivot: true});
+      expect(sheetText(await write(wb), 'S')).to.include('<conditionalFormatting pivot="1" sqref="A1:A9">');
+    });
+
+    it('keeps the pictures of the theme', async () => {
+      const text = `${HEAD}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Mine"><a:themeElements><a:fmtScheme name="Mine"><a:bgFillStyleLst><a:blipFill><a:blip xmlns:r="${REL}" r:embed="rId1"/></a:blipFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
+      const buffer = await file('<c r="A1"><v>1</v></c>', {
+        bookRels: {rId4: [`${REL}/theme`, 'theme/theme1.xml']},
+        parts: {
+          'xl/theme/theme1.xml': [text, 'application/vnd.openxmlformats-officedocument.theme+xml'],
+          'xl/theme/_rels/theme1.xml.rels': rels({rId1: ['image', '../media/image1.png']}),
+          'xl/media/image1.png': PNG,
+        },
+      });
+      const result = await write(await load(buffer));
+      expect(result.text('xl/theme/theme1.xml')).to.equal(text);
+      expect(result.rels['xl/theme/theme1.xml'].rId1.part).to.equal('xl/media/image1.png');
+    });
+
     it('says nothing of the height of the rows if the file does not', async () => {
       expect(await again(await file('<c r="A1"><v>1</v></c>'))).not.to.include('customHeight');
     });
@@ -409,17 +439,35 @@ describe('the last things that a file lost', () => {
       expectSvg(await write(other));
     });
 
-    it('keeps the shape of a note without margins', async () => {
-      const buffer = await all(parts => {
-        const name = Object.keys(parts).find(part => /vmlDrawing\d*\.vml$/.test(part) && /ObjectType="Note"/.test([].concat(parts[part])[0]));
-        const text = [].concat(parts[name])[0];
-        const inset = / inset="[^"]*"/.exec(text);
-        if (inset) replace(parts, name, inset[0], '');
-        replace(parts, name, 'fillcolor="', 'fillcolor="#abcdef" was="');
+    it('reads a note whose elements declare their own prefix', async () => {
+      const buffer = await file('<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>', {
+        sheetRels: {rId1: [`${REL}/comments`, '../comments1.xml']},
+        parts: {
+          'xl/comments1.xml': [
+            `${HEAD}<comments xmlns="${MAIN}"><authors><d:author xmlns:d="${MAIN}">Somebody</d:author></authors><commentList><comment ref="A1" authorId="0"><text><d:r xmlns:d="${MAIN}"><rPr><b/><sz val="11"/></rPr><t>the note</t></d:r></text></comment></commentList></comments>`,
+            `${OFFICE}comments+xml`,
+          ],
+        },
+      });
+      const {note} = (await load(buffer)).getWorksheet('S').getCell('A1');
+      expect(note.author).to.equal('Somebody');
+      expect(note.texts).to.deep.equal([{font: {bold: true, size: 11}, text: 'the note'}]);
+    });
+
+    it('keeps the shape of a note of LibreOffice, which says nothing of the text in it', async () => {
+      const buffer = await file('<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><legacyDrawing r:id="rId2"/>', {
+        sheetRels: {rId1: [`${REL}/comments`, '../comments1.xml'], rId2: [`${REL}/vmlDrawing`, '../drawings/vmlDrawing1.vml']},
+        parts: {
+          'xl/comments1.xml': [
+            `${HEAD}<comments xmlns="${MAIN}"><authors><author> </author></authors><commentList><comment ref="A1" authorId="0"><text><r><t>the note</t></r></text></comment></commentList></comments>`,
+            `${OFFICE}comments+xml`,
+          ],
+          'xl/drawings/vmlDrawing1.vml': '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600l21600,21600l21600,xe"/><v:shape id="shape_0" fillcolor="#abcdef" type="#_x0000_t202" style="position:absolute;margin-left:81pt;margin-top:0pt;width:82pt;height:50pt;visibility:hidden"><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>1, 23, 0, 0, 2, 47, 3, 17</x:Anchor><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>',
+        },
       });
       const result = await write(await load(buffer));
-      const found = result.names.filter(name => name.endsWith('.vml')).map(name => result.text(name));
-      expect(found.join('')).to.include('#abcdef');
+      const [name] = result.names.filter(part => part.endsWith('.vml'));
+      expect(result.text(name)).to.include('#abcdef');
     });
   });
 });
