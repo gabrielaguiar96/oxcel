@@ -122,7 +122,7 @@ workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, messa
   - all of this in a "Strict Open XML" file, where it has other names;
   - a conversation whose note you change or remove, and a slicer whose table is gone.
 - **`workbook.warnings`** says which of these were in your file, after you read it and after you write it: `{feature, worksheet, count, message}`. Nothing is there for `calcChain` and the folder.
-- The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this.
+- The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this. The reader gives the rows of every part with the usual name of a sheet, as ExcelJS does. If the workbook does not have that sheet, `reader.warnings` says so at the end.
 
 ## How it works
 
