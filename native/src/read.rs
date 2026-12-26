@@ -93,6 +93,8 @@ pub struct Limits {
     pub max_cols: usize,
     pub max_total: usize,
     pub max_file: usize,
+    /// lib/isolated has it. Then an empty text is a result too: ExcelJS takes it for no result
+    pub filled: Option<MaxFilled>,
     /// for WorksheetReader. It has rules of its own for formulas, and for texts without characters
     /// or with white space around them. The cells where it matters it gets as text
     pub is_stream: bool,
@@ -428,6 +430,7 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
     let mut row = 0;
     let mut digits: &[u8] = b"";
     let mut cells_in_row = 0;
+    let mut filled = limits.filled.map(Filled::new);
     let mut i = 0;
 
     while i < bytes.len() {
@@ -483,7 +486,10 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
                 s.styles.push(cell.style);
                 i = cell.end;
             } else {
-                i = parse_cell(bytes, i, row, cells_in_row > 0, limits.is_stream, &mut s)?;
+                i = parse_cell(bytes, i, row, cells_in_row > 0, limits, &mut s)?;
+            }
+            if let (Some(filled), Some(col), Some(kind)) = (&mut filled, s.cols.last(), s.types.last()) {
+                filled.add(row, *col, *kind)?;
             }
             cells_in_row += 1;
             if limits.max_cols > 0 && cells_in_row > limits.max_cols {
@@ -519,9 +525,10 @@ fn parse_cell(
     start: usize,
     row: u32,
     has_left: bool,
-    is_stream: bool,
+    limits: Limits,
     s: &mut Sheet,
 ) -> Result<usize> {
+    let is_stream = limits.is_stream;
     let close = tag_end(bytes, start)?;
     let tag = &bytes[start + 2..close];
     // a cell without an address comes after the last one
@@ -602,7 +609,11 @@ fn parse_cell(
                 let close = if next == b'>' { i + 2 } else { tag_end(bytes, i)? };
                 attributes(&bytes[i + 2..close], |_, _| Ok(()))?;
                 if bytes[close - 1] == b'/' {
-                    known = false;
+                    known = limits.filled.is_some();
+                    text = Some(b"");
+                    if known {
+                        i = close + 1;
+                    }
                 } else {
                     let (to, only_text) = text_end(bytes, close, b'v')?;
                     known = only_text;
@@ -675,6 +686,7 @@ fn parse_cell(
                 .as_ref()
                 .and_then(|share| share.kind.as_ref())
                 .is_some_and(|kind| !kind.is_empty());
+        let is_empty_result = limits.filled.is_some() && has_formula && t == T::Str && text == Some(b"");
         let text = text.filter(|text| !text.is_empty());
         let inline = inline.filter(|text| !text.is_empty());
         if let (true, Some(text)) = (known, text) {
@@ -710,6 +722,9 @@ fn parse_cell(
             } else {
                 value = s.strings.push(&text) as f64;
             }
+        } else if known && is_empty_result {
+            kind = RESULT;
+            value = s.strings.push("") as f64;
         }
 
         // attributes that a cell without a formula keeps

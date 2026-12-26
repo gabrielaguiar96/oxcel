@@ -89,6 +89,7 @@ pub struct Budget {
     used: usize,
     max: usize,
     max_text: usize,
+    filled: Option<Filled>,
 }
 
 impl Budget {
@@ -226,6 +227,8 @@ pub fn read(input: &[u8], limits: Limits) -> Result<Workbook> {
         used: 0,
         max: limits.max_total.saturating_add(input.len()),
         max_text: limits.max_file,
+        // the rows of an .xls may come in any order
+        filled: limits.filled.map(|max| Filled::new(MaxFilled { rows: 0, ..max })),
     };
     if !input.starts_with(&MAGIC) {
         // some old programs write the records without a container, and only one sheet
@@ -762,6 +765,9 @@ impl Cells<'_> {
         budget.spend(CELL_SIZE)?;
         if at.1 >= MAX_COLS {
             return damaged("a cell is out of the sheet");
+        }
+        if let Some(filled) = &mut budget.filled {
+            filled.add(u32::from(at.0) + 1, u32::from(at.1) + 1, kind)?;
         }
         if let (Some(row), Some(col)) = (self.rows.last(), self.cols.last()) {
             self.is_sorted &= (*row, *col) < at;
