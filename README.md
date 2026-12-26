@@ -311,6 +311,7 @@ All are environment variables, and all are optional.
 - In CSV, `parserOptions.headers` works (there it is an error), a field with nothing but spaces stays a text (there it is 0), and `encoding` can be `latin1` or `utf16le` in all three ways to write (there it is always UTF-8).
 - In the clones of a shared formula, ExcelJS also changes what only looks like a cell: `'Q1 2024'!A1` becomes `'Q2 2024'!A2`, and so do texts and names of table columns. oxcel changes only the cells, and a cell out of the sheet is `#REF!`. It also moves whole columns and rows (`B:C` becomes `C:D`), which ExcelJS leaves as they are.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
+- The installation gives no warning about an old package, and has 11 packages less for CSV than the one of ExcelJS. The code that reads and writes CSV is the one of fast-csv 4.3.6, now in oxcel.
 - An image with invalid base64 text may give other bytes.
 - Text like `__proto__` in a file or in a note cannot change the objects of your program. In ExcelJS, a file with it as the id of a conditional format breaks other libraries in the same process.
 - A merge of more than 131,072 cells, like one of a whole sheet, does not make all these cells, so a small file with one cannot fill the memory. The same goes for merges that have more than a million cells together. The cells of such a merge are made when you ask for them. `rowCount` and `eachCell` know only the ones that are there.

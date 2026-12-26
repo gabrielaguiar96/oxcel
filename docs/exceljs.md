@@ -2729,8 +2729,8 @@ const worksheet = await workbook.csv.readFile(filename, options);
 // ... use workbook or worksheet
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read the CSV file.
-The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
+The CSV parser is the one of [fast-csv](https://www.npmjs.com/package/fast-csv) 4.3.6, and is used to read the CSV file.
+The formatterOptions in the options passed to the above write function will be passed to it to write csv data.
  Please refer to the fast-csv README.md for details.
 
 With `parserOptions: {headers: true}` (or a list of names, or a function), the names are the first row of the
@@ -2838,8 +2838,8 @@ await workbook.csv.writeFile(filename, options);
 const buffer = await workbook.csv.writeBuffer();
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to write the CSV file.
- The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
+The CSV formatter is the one of [fast-csv](https://www.npmjs.com/package/fast-csv) 4.3.6, and is used to write the CSV file.
+ The formatterOptions in the options passed to the above write function will be passed to it to write csv data.
  Please refer to the fast-csv README.md for details.
 
 Dates are formatted using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
