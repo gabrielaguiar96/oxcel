@@ -302,6 +302,13 @@ describe('the shapes of a sheet that are not notes', () => {
     }
   });
 
+  it('are not looked for when the sheet has only one drawing, whatever the prefix of its id is', async () => {
+    const buffer = await patchFile(await file(), {
+      'xl/worksheets/sheet1.xml': xml => xml.replace(/<legacyDrawing r:id/, '<legacyDrawing xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships" rel:id'),
+    });
+    expect((await load(buffer)).worksheets[0].getCell('A1').note.margins).to.deep.equal(margins(0.1));
+  });
+
   it('do not change the notes, as a control', async () => {
     const before = await partsOf(await file());
     for (const change of [xml => xml, withoutCells]) {
