@@ -306,7 +306,7 @@ export type DataValidationOperator =
 	| 'greaterThanOrEqual' | 'lessThanOrEqual';
 
 export interface DataValidation {
-	type: 'list' | 'whole' | 'decimal' | 'date' | 'textLength' | 'custom';
+	type: 'list' | 'whole' | 'decimal' | 'date' | 'time' | 'textLength' | 'custom';
 	formulae: any[];
 	allowBlank?: boolean;
 	operator?: DataValidationOperator;

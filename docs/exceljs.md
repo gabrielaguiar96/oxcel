@@ -1042,6 +1042,8 @@ Validation types can be one of the following:
 | list       | Define a discrete set of valid values. Excel will offer these in a dropdown for easy entry |
 | whole      | The value must be a whole number |
 | decimal    | The value must be a decimal number |
+| date       | The value must be a date. The formulae can be dates or formulas |
+| time       | The value must be a time. The formulae can be texts like `'08:30'`, the time of a date (UTC), parts of a day like `0.5`, or formulas |
 | textLength | The value may be text but the length is controlled |
 | custom     | A custom formula controls the valid values |
 
@@ -1115,6 +1117,15 @@ worksheet.getCell('A1').dataValidation = {
   showErrorMessage: true,
   allowBlank: true,
   formulae: [new Date(2016,0,1)]
+};
+
+// Specify Cell must have a time between 08:30 and 18:00
+worksheet.getCell('A1').dataValidation = {
+  type: 'time',
+  operator: 'between',
+  showErrorMessage: true,
+  allowBlank: true,
+  formulae: ['08:30', '18:00']
 };
 ```
 

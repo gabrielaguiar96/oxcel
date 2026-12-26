@@ -28,7 +28,7 @@ const rulesOf = async source => {
   const xml = await xmlOf(source);
   return (xml.match(/<dataValidation .*?(<\/dataValidation>|\/>)/g) || []).map(element => [
     /sqref="([^"]*)"/.exec(element)[1],
-    ...(element.match(/<formula\d>.*?<\/formula\d>/g) || []).map(text => text.replace(/<.*?>/g, '').replace(/&quot;/g, '"')),
+    ...(element.match(/<formula\d>.*?<\/formula\d>/g) || []).map(text => text.replace(/<.*?>/g, '').replace(/&quot;/g, '"').replace(/&apos;/g, "'")),
   ]);
 };
 const list = (...formulae) => ({type: 'list', allowBlank: true, formulae});
@@ -143,5 +143,90 @@ describe('data validations', () => {
     sheet.getCell('A2').dataValidation = undefined;
     sheet.getCell('A1').dataValidation = null;
     expect(await xmlOf(workbook)).not.to.contain('dataValidation');
+  });
+
+  describe('with a formula', () => {
+    const formulaOf = async (type, formula) => {
+      const workbook = await load(await file(rule('A1', `<formula1>${formula}</formula1>`, type)));
+      const [value] = workbook.worksheets[0].getCell('A1').dataValidation.formulae;
+      const [[, written]] = await rulesOf(workbook);
+      return [value, written];
+    };
+
+    it('of a file keep it', async () => {
+      for (const type of ['whole', 'decimal', 'textLength', 'date', 'time']) {
+        for (const formula of ['L26', '$B$1', 'TODAY()', '2*3', 'Other!A1+1', 'first_day', '45000+30']) {
+          expect(await formulaOf(type, formula), type).to.deep.equal([formula, formula]);
+        }
+      }
+    });
+
+    it('of a file still have numbers and dates', async () => {
+      expect(await formulaOf('whole', '15')).to.deep.equal([15, '15']);
+      expect(await formulaOf('whole', '1E3')).to.deep.equal([1000, '1000']);
+      expect(await formulaOf('decimal', '-1.5')).to.deep.equal([-1.5, '-1.5']);
+      expect(await formulaOf('date', '42370.5')).to.deep.equal([new Date('2016-01-01T12:00:00Z'), '42370.5']);
+    });
+
+    const written = async (type, formula) => {
+      const {workbook, sheet} = book();
+      sheet.getCell('A1').dataValidation = {type, operator: 'lessThan', formulae: [formula]};
+      return (await rulesOf(workbook))[0][1];
+    };
+
+    it('take a date or a formula for a date', async () => {
+      expect(await written('date', new Date('2016-01-01'))).to.equal('42370');
+      expect(await written('date', '2016-01-01')).to.equal('42370');
+      expect(await written('date', '2016-01-01T12:00:00Z')).to.equal('42370.5');
+      expect(await written('date', Date.UTC(2016, 0, 1))).to.equal('42370');
+      expect(await written('date', 'Fri, 01 Jan 2016 00:00:00 GMT')).to.equal('42370');
+      for (const text of [`${new Date(2016, 0, 1)}`, '01/02/2016', 'Jan 1, 2016', 'January-01-2016']) {
+        const days = 25569 + new Date(text).getTime() / 86400000;
+        expect(+(await written('date', text)), text).to.be.closeTo(days, 1e-6);
+      }
+      for (const formula of ['NOW()', '$B$1', 'B1', 'B1+30', 'TODAY()-7', "'My sheet'!B2", 'first_day', 'day1+1', 'DATE(2016,1,1)']) {
+        expect(await written('date', formula)).to.equal(formula);
+      }
+      expect(await written('date', '=TODAY()')).to.equal('TODAY()');
+    });
+
+    it('take a time', async () => {
+      expect(await written('time', '06:00')).to.equal('0.25');
+      expect(await written('time', '18:00:00')).to.equal('0.75');
+      expect(+(await written('time', '23:59'))).to.be.closeTo(1439 / 1440, 1e-12);
+      expect(await written('time', new Date('2020-05-05T12:00:00Z'))).to.equal('0.5');
+      expect(await written('time', 0.25)).to.equal('0.25');
+      expect(await written('time', 'B1')).to.equal('B1');
+    });
+
+    it('do not become one rule when only the date is different', async () => {
+      const {workbook, sheet} = book();
+      sheet.getCell('A1').dataValidation = {type: 'date', formulae: [new Date('2016-01-01')]};
+      sheet.getCell('A2').dataValidation = {type: 'date', formulae: [new Date('2016-01-02')]};
+      expect(await rulesOf(workbook)).to.deep.equal([['A1', '42370'], ['A2', '42371']]);
+    });
+  });
+
+  // in a file, a relative formula belongs to the first cell of the range
+  describe('with a relative formula', () => {
+    const custom = (sqref, formula) => rule(sqref, `<formula1>${formula}</formula1>`, 'custom');
+
+    it('of a file stay the same', async () => {
+      const rules = [['A2:A30', 'B2>0'], ['C2:C5', 'D2>0'], ['C6:C9', 'D2>0'], ['F5 H2:H3', 'A1>0']];
+      const workbook = await load(await file(...rules.map(([sqref, formula]) => custom(sqref, formula.replace('>', '&gt;')))));
+      expect((await rulesOf(workbook)).map(([sqref, formula]) => [sqref, formula.replace('&gt;', '>')])).to.deep.equal(rules);
+    });
+
+    it('go with the rest of a range that loses its first cells', async () => {
+      const formula = 'AND(B2=$B$2,COUNTIF(A:A,A2)=1,"B2"&lt;&gt;C$2,\'B2 x\'!$B2,LOG10(B2),T[B2])';
+      const moved = 'AND(B4=$B$2,COUNTIF(A:A,A4)=1,"B2"&lt;&gt;C$2,\'B2 x\'!$B4,LOG10(B4),T[B2])';
+      for (const last of [30, 1048576]) {
+        const workbook = await load(await file(custom(`A2:A${last}`, formula)));
+        const [sheet] = workbook.worksheets;
+        sheet.getCell('A2').dataValidation = undefined;
+        sheet.getCell('A3').dataValidation = list('"a"');
+        expect((await rulesOf(workbook)).sort()).to.deep.equal([['A3', '"a"'], [`A4:A${last}`, moved]]);
+      }
+    });
   });
 });
