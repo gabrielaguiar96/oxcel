@@ -160,6 +160,17 @@ describe('tables', () => {
     expect(await xmlOf(workbook, SHEET)).to.contain('tableParts');
   });
 
+  it('a header that looks like the code of a character is the text of its cell', async () => {
+    const name = 'a_x000a_b';
+    const {workbook} = book({totalsRow: true, columns: [{name, totalsRowLabel: 'c_x0041_d'}, {name: 'b'}]});
+    const xml = await tableOf(workbook);
+    expect(xml).to.contain('name="a_x005F_x000a_b" totalsRowLabel="c_x005F_x0041_d"');
+    const [column] = (await load(await workbook.xlsx.writeBuffer())).worksheets[0].getTable('Sales').table.columns;
+    expect(column).to.include({name, totalsRowLabel: 'c_x0041_d'});
+    const other = await load(await file(FILTER + COLUMNS.replace('name="a"', 'name="a" totalsRowLabel="one_x000a_two"') + STYLE));
+    expect(other.worksheets[0].getTable('Sales').getColumn(0).totalsRowLabel).to.equal('one\ntwo');
+  });
+
   describe('have names that Excel takes', () => {
     const namesOf = async (workbook, count) => {
       const buffer = await workbook.xlsx.writeBuffer();
