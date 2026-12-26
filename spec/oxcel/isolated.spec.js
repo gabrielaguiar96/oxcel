@@ -528,6 +528,9 @@ describe('Reading in another process', () => {
       expect(await codeOf(file)).to.equal('OXCEL_INVALID_FILE');
       expect((await all(file, {sheets: ['two']})).sheets).to.deep.equal({two: {1: [, 'text', 5]}});
       expect(await codeOf(file, {sheets: [1]})).to.equal('OXCEL_INVALID_FILE');
+      // there is no room for another content
+      const empty = await change({[SHEET]: ''});
+      expect((await all(empty, {sheets: ['two']})).sheets).to.deep.equal({two: {1: [, 'text', 5]}});
       const other = await change({[THEME]: '<a:theme'});
       expect((await warningsOf(other, {sheets: [3]})).length).to.equal(1);
     });
