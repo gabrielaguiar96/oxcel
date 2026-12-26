@@ -543,6 +543,14 @@ describe('sheets that are selected together', () => {
     expect(selected(await write(wb, {}))).to.deep.equal([]);
   });
 
+  it('stay so in a file that is written, read and written again', async () => {
+    const wb = await loadAll();
+    wb.addWorksheet('New');
+    const again = await load(await wb.xlsx.writeBuffer(MACROS));
+    expect(again.getWorksheet('New').views).to.equal(null);
+    expect(selected(await write(again))).to.deep.equal(['Data', 'Pivot']);
+  });
+
   it('do not if the program says which one is', async () => {
     const wb = await loadAll();
     wb.addWorksheet('New', {views: [{tabSelected: true}]});

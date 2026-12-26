@@ -99,7 +99,8 @@ const edit = (workbook, ws, list, look) => {
     spliceRows: (...args) => ws.spliceRows(...args),
     spliceColumns: (...args) => ws.spliceColumns(...args),
     splice: (n, ...args) => ws.getRow(n).splice(...args),
-    duplicateRow: (n, count, insert) => ws.duplicateRow(n, count, insert),
+    // of a row that is not there it is an error in ExcelJS, see splice.spec.js
+    duplicateRow: (n, count, insert) => ws.findRow(n) && ws.duplicateRow(n, count, insert),
     cell: (n, c, v) => {
       ws.getCell(n, c).value = v;
     },
