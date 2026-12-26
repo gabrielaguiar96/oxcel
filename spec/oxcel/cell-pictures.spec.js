@@ -153,6 +153,34 @@ describe('pictures in cells', () => {
     expect(again.getCell('E5').value).to.deep.equal({error: '#VALUE!'});
   });
 
+  it('can be next to a dynamic array', async () => {
+    const wb = await load(
+      await withPictures({
+        'xl/worksheets/sheet1.xml': xml =>
+          xml.replace(
+            /<sheetData>.*<\/sheetData>/,
+            `<sheetData><row r="1"><c r="A1" cm="1"><f t="array" ref="A1:A2">_xlfn._xlws.SORT(D1:D2)</f><v>1</v></c>${cell('B1', 2)}</row><row r="2"><c r="A2"><v>2</v></c></row></sheetData>`
+          ),
+      })
+    );
+    for (let time = 0; time < 2; time++) {
+      const buffer = await wb.xlsx.writeBuffer();
+      const file = await check(buffer);
+      const sheet = file.text('xl/worksheets/sheet1.xml');
+      expect(sheet).to.match(/<c r="A1"[^>]* cm="1"/);
+      expect(sheet).to.match(/<c r="B1"[^>]* vm="1"/);
+      const metadata = file.text('xl/metadata.xml');
+      expect(metadata.match(/metadataType name="\w+"/g)).to.deep.equal(['metadataType name="XLDAPR"', 'metadataType name="XLRICHVALUE"']);
+      expect(metadata).to.include('<cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata>');
+      expect(metadata).to.include('<valueMetadata count="1"><bk><rc t="2" v="0"/></bk></valueMetadata>');
+      expect(file.text('xl/_rels/workbook.xml.rels').match(/sheetMetadata"/g)).to.have.length(1);
+      expect(file.text('[Content_Types].xml').match(/"\/xl\/metadata\.xml"/g)).to.have.length(1);
+      const ws = (await load(buffer)).worksheets[0];
+      expect(ws.getCell('B1').value).to.deep.equal(VALUES.B1);
+      expect(ws.getCell('A1').model.isDynamic).to.equal(true);
+    }
+  });
+
   it('do not become others in another workbook', async () => {
     const wb = await load(await withPictures());
     const other = new ExcelJS.Workbook();

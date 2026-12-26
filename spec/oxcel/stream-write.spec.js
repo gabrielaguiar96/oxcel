@@ -186,13 +186,14 @@ const randomCalls = (seed, n) => {
       return () => (shared[i].font = {size});
     },
     at => {
-      const height = int(3) * 10;
+      const height = 10 + int(3) * 10;
       return ws => (ws.getRow(at).height = height);
     },
-    at => ws => (ws.getRow(at).hidden = true),
+    // with a height: ExcelJS forgets a row that has no more than this
+    at => ws => Object.assign(ws.getRow(at), {hidden: true, height: 12}).number,
     at => {
       const level = int(3);
-      return ws => (ws.getRow(at).outlineLevel = level);
+      return ws => Object.assign(ws.getRow(at), {outlineLevel: level, height: 13}).number;
     },
     at => {
       const font = {bold: true, name: ['Arial', 'Calibri'][int(2)]};
@@ -212,7 +213,7 @@ const randomCalls = (seed, n) => {
       return ws => ws.getRow(row).commit();
     },
     at => ws => ws.getRow(at).commit(),
-    at => ws => ws.getRow(at).eachCell({includeEmpty: true}, cell => [cell.text, cell.style]),
+    at => ws => ws.getRow(at).eachCell({includeEmpty: true}, cell => [cell.master === cell && cell.text, cell.style]),
   ];
   let at = 1;
   return Array.from({length: n}, () => {
@@ -256,7 +257,7 @@ describe('WorkbookWriter, the same as ExcelJS', function() {
     it(`a long table, ${name(options)}`, async () => {
       const {files} = await same(options, async wb => {
         const ws = wb.addWorksheet('data', {views: [{state: 'frozen', ySplit: 1}]});
-        ws.columns = [{header: 'n', key: 'n', width: 9}, {header: 'date', key: 'd', style: {numFmt: 'dd/mm/yyyy'}}, {header: 's', key: 's'}];
+        ws.columns = [{header: 'n', key: 'n', width: 8}, {header: 'date', key: 'd', style: {numFmt: 'dd/mm/yyyy'}}, {header: 's', key: 's'}];
         for (let i = 0; i < 12000; i++) {
           const row = ws.addRow({n: i / 4, d: new Date(1.6e12 + i * 1e7), s: i % 3 ? `text ${i % 700}` : `João & ${i}`});
           row.getCell(4).value = i % 2 === 0;

@@ -309,7 +309,7 @@ describe('writing', function() {
       ws.getCell('B2').value = 'editada';
       ws.getColumn(1).numFmt = '0.0';
       ws.addRow([9, 'nova']);
-      ws.spliceRows(5, 2);
+      ws.spliceRows(20, 1, [1, 'x']);
     });
     await compare(actual, expected);
   });

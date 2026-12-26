@@ -24,6 +24,16 @@ const FONTS = [{bold: true}, {italic: true, size: 9}, {name: 'Arial'}];
 const FILL = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFF0000'}};
 const BORDER = {top: {style: 'thin'}};
 
+const MOVES = ['insertRow', 'spliceRows', 'spliceColumns', 'splice', 'duplicateRow'];
+// what it does right: at least as many new rows or cells as old ones
+const isRight = ([name, ...args]) => {
+  if (name === 'spliceColumns') return false;
+  if (name === 'spliceRows') return args[1] <= args.length - 2;
+  if (name === 'splice') return args[2] <= args.length - 3;
+  return true;
+};
+const STAYS = ['merge', 'mergeWithoutStyle', 'unmerge', 'note'];
+
 // one list of random operations, to run on both libraries
 const operations = (seed, n) => {
   const r = random(seed);
@@ -38,7 +48,7 @@ const operations = (seed, n) => {
       () => '',
       () => 0,
       () => new Date(1.6e12 + int(1e9)),
-      () => ({formula: `A${1 + int(9)}+1`, result: int(9)}),
+      () => ({formula: `A${1 + int(9)}+1`, result: int(9) || 1}),
       () => ({text: 'link', hyperlink: 'http://example.com'}),
       () => ({richText: [{text: 'a'}, {font: {bold: true}, text: 'b'}]}),
       () => ({error: '#N/A'}),
@@ -74,7 +84,11 @@ const operations = (seed, n) => {
     () => ['touch', row()],
     () => ['copyModel'],
   ];
-  return Array.from({length: n}, () => kinds[int(kinds.length)]());
+  const list = Array.from({length: n}, () => kinds[int(kinds.length)]());
+  // ExcelJS leaves merged cells and notes behind when rows move, see splice.spec.js. So a list has
+  // the ones or the others, and what goes away for good is only there
+  const left = seed % 2 ? MOVES : STAYS;
+  return list.filter(step => !left.includes(step[0]) && isRight(step));
 };
 
 // does the operations and gives the errors, or everything if `look`
@@ -116,7 +130,7 @@ const edit = (workbook, ws, list, look) => {
     note: (n, c) => {
       ws.getCell(n, c).note = `note ${n}`;
     },
-    touch: n => ws.getRow(n).eachCell({includeEmpty: true}, cell => [cell.text, cell.style]),
+    touch: n => ws.getRow(n).eachCell({includeEmpty: true}, cell => [cell.master === cell && cell.text, cell.style]),
     copyModel: () => {
       const copy = workbook.addWorksheet(`copy ${workbook.worksheets.length}`);
       const {name} = copy;

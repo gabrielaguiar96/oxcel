@@ -25,10 +25,11 @@ const CHANGES = [
 
 // The same for the models, as the second argument of JSON.stringify: what ExcelJS loses when it reads a file
 const LOST = ['preserved', 'rowBreaks', 'colBreaks', 'alignWithMargins', 'scaleWithDoc', 'author', 'workbookProtection'];
-// what it reads in another way: the header and the filters of a table. See tables.spec.js
-const OTHERS = ['headerRow', 'filterButton', 'filter', 'customFilters'];
+// what it reads in another way: the header and the filters of a table. See tables.spec.js. It also has no
+// tooltip of a link, and forgets the results that are 0, false or ''
+const OTHERS = ['headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
 const known = (key, value) => {
-  if (LOST.includes(key) || OTHERS.includes(key)) return undefined;
+  if (LOST.includes(key) || OTHERS.includes(key) || (key === 'result' && !value)) return undefined;
   const isObject = value && typeof value === 'object' && !Array.isArray(value);
   // of a picture and of a note. A font has a size too
   if ((key === 'look' || key === 'size') && isObject) return undefined;

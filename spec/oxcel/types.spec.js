@@ -5,6 +5,8 @@ const {expect} = require('chai');
 const ts = require('typescript');
 
 const root = path.join(__dirname, '../..');
+// the compiler looks for them from the current directory
+const typeRoots = [path.join(require.resolve('@types/node/package.json'), '../..')];
 
 const errorsOf = (file, options) => {
   const program = ts.createProgram([path.join(root, 'spec/typescript', file)], {
@@ -12,6 +14,7 @@ const errorsOf = (file, options) => {
     strict: true,
     module: ts.ModuleKind.CommonJS,
     moduleResolution: ts.ModuleResolutionKind.NodeJs,
+    typeRoots,
     ...options,
   });
   return ts.getPreEmitDiagnostics(program).map(({file: at, start, messageText}) => {

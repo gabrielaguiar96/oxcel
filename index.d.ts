@@ -369,6 +369,10 @@ export interface CellRichTextValue {
 }
 
 export interface CellHyperlinkValue {
+	/**
+	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
+	 * has more than one font. `cell.text` is a string always
+	 */
 	text: string;
 	hyperlink: string;
 	tooltip?: string;
@@ -378,6 +382,32 @@ export interface CellFormulaValue {
 	formula: string;
 	result?: number | string | boolean | Date | CellErrorValue;
 	date1904?: boolean;
+	/**
+	 * `array` if the formula is for all the cells of `ref`
+	 */
+	shareType?: 'array' | 'shared';
+	ref?: string;
+	/**
+	 * With `shareType: 'array'`: the formula fills as many cells as it needs, like `FILTER` and `SORT`,
+	 * and Excel shows it without {}. `ref` is where it was the last time. `WorkbookWriter` does not write it
+	 */
+	isDynamic?: boolean;
+}
+
+/**
+ * The first cell of a what-if data table. The other cells of `ref` have only their last results
+ */
+export interface CellDataTableValue {
+	shareType: 'dataTable';
+	ref: string;
+	result?: number | string | boolean | Date | CellErrorValue;
+	/**
+	 * As in the file: `r1` and `r2` are the input cells, `dt2D` is '1' if there are two, and `dtr` is
+	 * '1' if the only one is for a row
+	 */
+	dataTable: {
+		r1?: string; r2?: string; dt2D?: string; dtr?: string; del1?: string; del2?: string; ca?: string;
+	};
 }
 
 export interface CellSharedFormulaValue {
@@ -411,7 +441,7 @@ export type CellValue =
 	| null | number | string | boolean | Date | undefined
 	| CellErrorValue
 	| CellRichTextValue | CellHyperlinkValue
-	| CellFormulaValue | CellSharedFormulaValue;
+	| CellFormulaValue | CellSharedFormulaValue | CellDataTableValue;
 
 
 	export interface CommentMargins {
@@ -458,6 +488,14 @@ export interface Cell extends Style, Address {
 
 	readonly effectiveType: ValueType;
 	readonly isMerged: boolean;
+	/**
+	 * The cell of a merge that has the value: the first one
+	 */
+	readonly isMergeMaster: boolean;
+	/**
+	 * Any other cell of a merge
+	 */
+	readonly isMergeChild: boolean;
 	readonly master: Cell;
 	readonly isHyperlink: boolean;
 	readonly hyperlink: string;	// todo
@@ -965,7 +1003,7 @@ export type ImageAnchor =
 	| { nativeCol: number; nativeRow: number; nativeColOff?: number; nativeRowOff?: number };
 
 export interface ImagePosition {
-	tl: ImageAnchor;
+	tl: { col: number; row: number };
 	ext: { width: number; height: number };
 }
 
@@ -1436,7 +1474,7 @@ export interface Worksheet {
 	 * Using the image id from `Workbook.addImage`,
 	 * embed an image within the worksheet to cover a range
 	 */
-	addImage(imageId: number, range: string | { editAs?: string; } & { tl: ImageAnchor; br: ImageAnchor } & { hyperlinks?: ImageHyperlinkValue } | { editAs?: string; } & ImagePosition & { hyperlinks?: ImageHyperlinkValue }): void;
+	addImage(imageId: number, range: string | { editAs?: string; } & { tl: ImageAnchor; br: ImageAnchor } & { hyperlinks?: ImageHyperlinkValue } | { editAs?: string; } & { tl: ImageAnchor; ext: ImagePosition['ext'] } & { hyperlinks?: ImageHyperlinkValue }): void;
 
 	getImages(): Array<{
 		type: 'image',
@@ -1457,7 +1495,7 @@ export interface Worksheet {
 	/**
 	 * Add a new table and return a reference to it
 	 */
-	addTable(tableProperties: TableProperties): Table;
+	addTable(tableProperties: Omit<TableProperties, 'style'> & { style?: Omit<TableStyleProperties, 'theme'> & { theme?: TableStyleProperties['theme'] | null } }): Table;
 	/**
 	 * fetch table by name or id
 	 */
@@ -1762,6 +1800,15 @@ export interface CellMatrix {
 export interface DefinedNamesRanges {
 	name: string;
 	ranges: string[];
+	/**
+	 * What the name means if it is not a list of ranges, like `0.21` or `OFFSET(...)`. `ranges` is empty then
+	 */
+	formula?: string;
+	/**
+	 * The place in the workbook of the only sheet that knows the name
+	 */
+	localSheetId?: number;
+	attributes?: { [name: string]: string };
 }
 
 export type DefinedNamesModel = DefinedNamesRanges[];
@@ -1922,10 +1969,10 @@ export class Workbook {
 
 export interface TableStyleProperties {
 	/**
-	 * The colour theme of the table, or null for none
+	 * The colour theme of the table. `addTable` takes null too, for none
 	 * @default 'TableStyleMedium2'
 	 */
-	theme?: null | 'TableStyleDark1' | 'TableStyleDark10' | 'TableStyleDark11' | 'TableStyleDark2' | 'TableStyleDark3' | 'TableStyleDark4' | 'TableStyleDark5' | 'TableStyleDark6' | 'TableStyleDark7' | 'TableStyleDark8' | 'TableStyleDark9' | 'TableStyleLight1' | 'TableStyleLight10' | 'TableStyleLight11' | 'TableStyleLight12' | 'TableStyleLight13' | 'TableStyleLight14' | 'TableStyleLight15' | 'TableStyleLight16' | 'TableStyleLight17' | 'TableStyleLight18' | 'TableStyleLight19' | 'TableStyleLight2' | 'TableStyleLight20' | 'TableStyleLight21' | 'TableStyleLight3' | 'TableStyleLight4' | 'TableStyleLight5' | 'TableStyleLight6' | 'TableStyleLight7' | 'TableStyleLight8' | 'TableStyleLight9' | 'TableStyleMedium1' | 'TableStyleMedium10' | 'TableStyleMedium11' | 'TableStyleMedium12' | 'TableStyleMedium13' | 'TableStyleMedium14' | 'TableStyleMedium15' | 'TableStyleMedium16' | 'TableStyleMedium17' | 'TableStyleMedium18' | 'TableStyleMedium19' | 'TableStyleMedium2' | 'TableStyleMedium20' | 'TableStyleMedium21' | 'TableStyleMedium22' | 'TableStyleMedium23' | 'TableStyleMedium24' | 'TableStyleMedium25' | 'TableStyleMedium26' | 'TableStyleMedium27' | 'TableStyleMedium28' | 'TableStyleMedium3' | 'TableStyleMedium4' | 'TableStyleMedium5' | 'TableStyleMedium6' | 'TableStyleMedium7' | 'TableStyleMedium8' | 'TableStyleMedium9';
+	theme?: 'TableStyleDark1' | 'TableStyleDark10' | 'TableStyleDark11' | 'TableStyleDark2' | 'TableStyleDark3' | 'TableStyleDark4' | 'TableStyleDark5' | 'TableStyleDark6' | 'TableStyleDark7' | 'TableStyleDark8' | 'TableStyleDark9' | 'TableStyleLight1' | 'TableStyleLight10' | 'TableStyleLight11' | 'TableStyleLight12' | 'TableStyleLight13' | 'TableStyleLight14' | 'TableStyleLight15' | 'TableStyleLight16' | 'TableStyleLight17' | 'TableStyleLight18' | 'TableStyleLight19' | 'TableStyleLight2' | 'TableStyleLight20' | 'TableStyleLight21' | 'TableStyleLight3' | 'TableStyleLight4' | 'TableStyleLight5' | 'TableStyleLight6' | 'TableStyleLight7' | 'TableStyleLight8' | 'TableStyleLight9' | 'TableStyleMedium1' | 'TableStyleMedium10' | 'TableStyleMedium11' | 'TableStyleMedium12' | 'TableStyleMedium13' | 'TableStyleMedium14' | 'TableStyleMedium15' | 'TableStyleMedium16' | 'TableStyleMedium17' | 'TableStyleMedium18' | 'TableStyleMedium19' | 'TableStyleMedium2' | 'TableStyleMedium20' | 'TableStyleMedium21' | 'TableStyleMedium22' | 'TableStyleMedium23' | 'TableStyleMedium24' | 'TableStyleMedium25' | 'TableStyleMedium26' | 'TableStyleMedium27' | 'TableStyleMedium28' | 'TableStyleMedium3' | 'TableStyleMedium4' | 'TableStyleMedium5' | 'TableStyleMedium6' | 'TableStyleMedium7' | 'TableStyleMedium8' | 'TableStyleMedium9';
 	/**
 	  * Highlight the first column (bold)
 	  * @default false

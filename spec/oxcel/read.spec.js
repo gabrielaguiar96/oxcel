@@ -28,7 +28,8 @@ const attempt = async promise => {
 
 // what a user sees
 const look = ws => [
-  ws.model,
+  // ExcelJS forgets the rows that have only `hidden` or `outlineLevel`
+  {...ws.model, rows: ws.model.rows.filter(row => row.cells.length || row.height)},
   ws.getSheetValues(),
   [ws.rowCount, ws.actualRowCount, ws.columnCount, ws.actualColumnCount, (ws.columns || []).length],
   ws.dimensions.model,
@@ -69,7 +70,10 @@ const same = async (buffer, options) => {
   });
   const rest = ({value}) => {
     Object.defineProperty(value, 'worksheets', {value: []});
-    return plain(value.model);
+    const model = plain(value.model);
+    // ExcelJS drops the names that are not a list of ranges
+    model.definedNames = model.definedNames.filter(({formula}) => !formula);
+    return model;
   };
   expect(rest(actual)).to.deep.equal(rest(expected));
 };
@@ -203,8 +207,13 @@ describe('reading', function() {
   });
 
   it('keeps the same rows after random edits of a file', async () => {
-    const source = apply(Original, operations(7, 60)).workbook;
+    // without merges and notes, see random-sheet.js
+    const source = apply(Original, operations(8, 60)).workbook;
     source.worksheets.forEach(ws => {
+      Object.keys(ws._merges).forEach(address => ws.unMergeCells(address));
+      ws.eachRow(row => row.eachCell(cell => {
+        cell._comment = undefined;
+      }));
       ws.getCell('A1').font = {size: 20};
       ws.getColumn(2).numFmt = 'dd/mm/yyyy';
     });
@@ -215,7 +224,12 @@ describe('reading', function() {
       const {name} = expected.worksheets[0];
       const errors = [expected, actual].map((wb, i) => edit(wb, wb.getWorksheet(name), i ? operations(seed, 12) : list));
       expect(errors[1], `seed ${seed}`).to.deep.equal(errors[0]);
-      expect(actual.worksheets.map(snapshot), `seed ${seed}`).to.deep.equal(expected.worksheets.map(snapshot));
+      // a rich text that moves has another type in the model of ExcelJS, but not in the file.
+      // And a width of 9 is not custom there
+      const [a, b] = [actual, expected].map(wb =>
+        JSON.parse(JSON.stringify(wb.worksheets.map(snapshot)).replace(/"type":8/g, '"type":3').replace(/"isCustomWidth":true/g, '"isCustomWidth":false'))
+      );
+      expect(a, `seed ${seed}`).to.deep.equal(b);
       const written = await Promise.all([expected, actual].map(wb => attempt(wb.xlsx.writeBuffer())));
       expect(written[1].error).to.equal(written[0].error);
       if (!written[0].error) expectSameParts(await parts(written[1].value), await parts(written[0].value));

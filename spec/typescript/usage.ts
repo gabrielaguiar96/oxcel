@@ -5,9 +5,13 @@ import {
   Buffer as ExcelBuffer,
   Color,
   Column,
+  Image,
+  ImagePosition,
   PaperSize,
   Range,
   Row,
+  TableProperties,
+  TableStyleProperties,
   Workbook,
   Worksheet,
   stream,
@@ -120,3 +124,14 @@ export async function streams() {
 }
 
 export const same: Index.Workbook = workbook;
+
+// what people read must not get wider
+export function read(position: ImagePosition, image: Image, style: TableStyleProperties, table: TableProperties) {
+  const col: number = position.tl.col;
+  const buffer: ExcelBuffer | undefined = image.buffer;
+  const theme: string | undefined = style.theme;
+  worksheet.addImage(1, position);
+  const added: string | undefined = worksheet.addTable(table).style.theme;
+  const stored: ExcelBuffer | undefined = workbook.getImage(1).buffer;
+  return [col, buffer, theme, added, stored];
+}
