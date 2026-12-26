@@ -632,6 +632,41 @@ describe('a sheet with macros of Excel 4.0', function() {
     expect(await formulaIn(wb => wb.removeWorksheet('Pivot'))).to.equal(formula.replace('Pivot!A1', '#REF!'));
   });
 
+  it('has its names: those of its macros, and those that only it has', async () => {
+    const macros = '<definedName name="Start" function="1" xlm="1" functionGroupId="14">Macro1!$A$1</definedName><definedName name="Run" xlm="1" shortcutKey="r">Macro1!$B$2</definedName>';
+    const own = '<definedName name="_xlnm.Print_Area" localSheetId="2">Macro1!$A$1:$B$9</definedName><definedName name="Loop" localSheetId="2">Macro1!$A$5</definedName><definedName name="Loop" localSheetId="2" hidden="1">Data!$A$2</definedName><definedName name="Box" localSheetId="3">Data!$A$2+1</definedName>';
+    const wb = await loadAll(parts => replace(parts, 'xl/workbook.xml', '</definedNames>', `<definedName name="Loop">Data!$A$2</definedName>${macros}${own.replace('name="Loop" localSheetId="2" hidden', 'name="Other" localSheetId="2" hidden')}</definedNames>`));
+    const namesOf = async options => {
+      const text = (await write(wb, options)).text('xl/workbook.xml');
+      return Array.from(text.matchAll(/<definedName name="([^"]*)"([^>]*)>([^<]*)</g), ([, name, attributes, formula]) =>
+        [name, (/localSheetId="(\d+)"/.exec(attributes) || [])[1], formula, attributes.replace(/ localSheetId="\d+"/, '')]
+      ).filter(([name]) => !/^(ExternalData|Slicer|_xlnm._Filter)/.test(name));
+    };
+    const expectedNames = [
+      ['Loop', undefined, 'Data!$A$2', ''],
+      ['Start', undefined, 'Macro1!$A$1', ' function="1" functionGroupId="14" xlm="1"'],
+      ['Run', undefined, 'Macro1!$B$2', ' shortcutKey="r" xlm="1"'],
+      ['_xlnm.Print_Area', '2', 'Macro1!$A$1:$B$9', ''],
+      ['Loop', '2', 'Macro1!$A$5', ''],
+      ['Other', '2', 'Data!$A$2', ' hidden="1"'],
+      ['Box', '3', 'Data!$A$2+1', ''],
+    ];
+    expect(await namesOf()).to.deep.equal(expectedNames);
+    expect(await namesOf({})).to.deep.equal([expectedNames[0]]);
+    // the places of the sheets change, and so do the cells and the names of the others
+    wb.addWorksheet('Last');
+    wb.removeWorksheet('Pivot');
+    wb.getWorksheet('Data').spliceRows(1, 0, []);
+    wb.getWorksheet('Data').name = 'New';
+    const moved = (await namesOf()).filter(([, place]) => place !== undefined);
+    expect(moved).to.deep.equal([
+      ['_xlnm.Print_Area', '1', 'Macro1!$A$1:$B$9', ''],
+      ['Loop', '1', 'Macro1!$A$5', ''],
+      ['Other', '1', 'New!$A$3', ' hidden="1"'],
+      ['Box', '2', 'New!$A$3+1', ''],
+    ]);
+  });
+
   it('finds its conditional formats', async () => {
     const wb = await load(await build({
       sheets: [{name: 'Data'}],
