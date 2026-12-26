@@ -1,0 +1,98 @@
+// Notes of cells: where their parts are in a file, and what of them is read and written.
+const {check} = require('./package');
+const {load, patchFile} = require('./patch-file');
+
+const ExcelJS = verquire('exceljs');
+
+const SHEET_RELS = 'xl/worksheets/_rels/sheet1.xml.rels';
+const COMMENTS = 'xl/comments1.xml';
+const VML = 'xl/drawings/vmlDrawing1.vml';
+
+const write = async wb => check(await wb.xlsx.writeBuffer());
+
+const margins = inset => ({insetmode: 'custom', inset: [inset, inset, inset, inset]});
+
+// a file with a table, a link, and two notes of which each has margins of its own
+const file = async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('S');
+  ws.getCell('A1').value = 1;
+  ws.getCell('B9').value = 2;
+  ws.getCell('A1').note = {texts: [{text: 'one'}, {text: '!'}], margins: margins(0.1)};
+  ws.getCell('B9').note = {texts: [{text: 'two'}, {text: '!'}], margins: margins(0.2)};
+  ws.getCell('A3').value = {text: 'link', hyperlink: 'https://example.com'};
+  ws.addTable({name: 'T', ref: 'D1', columns: [{name: 'x'}], rows: [[1]]});
+  return wb.xlsx.writeBuffer();
+};
+
+const partsOf = async buffer => (await check(buffer)).text;
+
+describe('the parts of a note', () => {
+  it('can be anywhere in the file', async () => {
+    const buffer = await file();
+    const text = await partsOf(buffer);
+    const move = (comments, vml, table, order = xml => xml) =>
+      patchFile(buffer, {
+        [COMMENTS]: null,
+        [VML]: null,
+        'xl/tables/table1.xml': null,
+        [comments.replace(/^\//, '')]: text(COMMENTS),
+        [vml.replace(/^\//, '')]: text(VML),
+        [table.replace(/^\//, '')]: text('xl/tables/table1.xml'),
+        [SHEET_RELS]: xml =>
+          order(xml.replace('../comments1.xml', comments).replace('../drawings/vmlDrawing1.vml', vml).replace('../tables/table1.xml', table)),
+      });
+    const reverse = xml => {
+      const all = xml.match(/<Relationship [^>]*>/g);
+      return xml.replace(all.join(''), all.reverse().join(''));
+    };
+    const files = [
+      // openpyxl
+      await move('/xl/comments/comment1.xml', '/xl/drawings/commentsDrawing1.vml', '/xl/tables/table1.xml'),
+      await move('/xl/comments1.xml', '/xl/drawings/vmlDrawing1.vml', '/xl/tables/my-table.xml'),
+      await move('/xl/worksheets/notes.xml', '/a/b.vml', '/t.xml', reverse),
+    ];
+    for (const moved of files) {
+      const wb = await load(moved);
+      const ws = wb.worksheets[0];
+      expect(ws.getCell('A1').note.texts).to.deep.equal([{text: 'one'}, {text: '!'}]);
+      expect(ws.getCell('A1').note.margins).to.deep.equal(margins(0.1));
+      expect(ws.getCell('B9').note.margins).to.deep.equal(margins(0.2));
+      expect(Object.keys(ws.tables)).to.deep.equal(['T']);
+      expect((await write(wb)).text(COMMENTS)).to.equal(text(COMMENTS));
+    }
+  });
+
+  it('can be missing', async () => {
+    const buffer = await file();
+    const read = async changes => {
+      const wb = await load(await patchFile(buffer, changes));
+      await write(wb);
+      return wb.worksheets[0];
+    };
+    expect((await read({[COMMENTS]: null})).getCell('A1').note).to.equal(undefined);
+    expect((await read({[VML]: null})).getCell('A1').note.texts).to.have.length(2);
+    expect((await read({[COMMENTS]: '<comments/>'})).getCell('A1').note).to.equal(undefined);
+    expect((await read({[VML]: '<xml/>'})).getCell('A1').note.texts).to.have.length(2);
+    expect((await read({'xl/tables/table1.xml': null})).tables).to.deep.equal({});
+    const none = await read({[SHEET_RELS]: null});
+    expect(none.getCell('A1').note).to.equal(undefined);
+    expect(none.tables).to.deep.equal({});
+    const odd = await read({[SHEET_RELS]: xml => xml.replace('../comments1.xml', 'constructor').replace('../tables/table1.xml', '__proto__')});
+    expect(odd.getCell('A1').note).to.equal(undefined);
+    expect(odd.tables).to.deep.equal({});
+  });
+
+  it('can have the shapes in another order, or shapes of something else', async () => {
+    const buffer = await patchFile(await file(), {
+      [VML]: xml => {
+        const [one, two] = xml.match(/<v:shape .*?<\/v:shape>/g);
+        const logo = '<v:shape id="LH"><v:imagedata/></v:shape>';
+        return xml.replace(one + two, logo + two + one);
+      },
+    });
+    const ws = (await load(buffer)).worksheets[0];
+    expect(ws.getCell('A1').note.margins).to.deep.equal(margins(0.1));
+    expect(ws.getCell('B9').note.margins).to.deep.equal(margins(0.2));
+  });
+});
