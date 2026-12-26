@@ -16,7 +16,7 @@ use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
-use crate::xls_embedded::Stores;
+use crate::xls_embedded::{count_copies, Stores};
 use crate::xls_formula::{self as formula, error_text, Context, Why};
 use crate::xls_links::Links;
 use crate::xls_macros;
@@ -318,6 +318,7 @@ fn workbook(
         } else if MACROS.iter().any(|name| is_folder(container, name)) {
             globals.not_read.add("macros", 1);
         }
+        globals.not_read.add("externalDocuments", count_copies(container));
     }
     let stores = Stores::new(container);
     let mut sheets = Vec::new();
@@ -546,7 +547,10 @@ fn globals<'a>(
                 let book = links.book(&g.context, &r, budget)?;
                 g.context.books.push(book);
             }
-            0x0023 => links.name(&mut g.context, &r, budget)?,
+            0x0023 => {
+                let is_whole = links.name(&mut g.context, &r, budget)?;
+                g.not_read.add("externalValues", usize::from(!is_whole));
+            }
             0x0059 => links.sheet(&g.context, &r),
             0x005a => {
                 let is_whole = links.cells(&g.context, &r, budget)?;

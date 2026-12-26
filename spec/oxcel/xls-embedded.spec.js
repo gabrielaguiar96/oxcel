@@ -402,10 +402,11 @@ const expectSame = (bytes, expected) => {
     const refs = X.record(0x17, u16(2, 0, 0xfffe, 0xfffe, 1, 0xfffe, 0xfffe));
     const links = [
       book('Word.Document.8\x03C:\\my docs\\a.doc'),
+      item('!OLE_LINK1', 0x12),
       item('\'', 0x12),
-      item('!OLE_LINK1', 0x8010),
+      item('\'', 0x8010),
       book('Other.App\x03b.dat'),
-      item('all', 0x12),
+      item('\'', 0x12),
       refs,
     ];
     const nameOf = (ref, number, token = 0x39) => formula(cat(u8(token), u16(ref), u32(number)));
@@ -415,28 +416,28 @@ const expectSame = (bytes, expected) => {
 
     it('says which one it is and when to update it, with its picture and its place', async () => {
       const shapes = [
-        linkOf(1, nameOf(0, 1)),
-        linkOf(2, nameOf(0, 2, 0x59), 0x20b, {format: 9}),
+        linkOf(1, nameOf(0, 2)),
+        // the name has only two of its four bytes
+        linkOf(2, nameOf(0, 0x70003, 0x59), 0x20b, {format: 9}),
         linkOf(3, nameOf(1, 1, 0x79)),
       ];
       const {workbook, parts, sheet, again, partsAgain} = await save(fileOf(shapes, {}, {}, links));
-      // what the link had the last time is not in an .xlsx
-      expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 2]]);
+      expect(warningsOf(workbook)).to.deep.equal([]);
       expect(warningsOf(again)).to.deep.equal([]);
       expect(workbook.worksheets[0].getImages()).to.have.length(0);
       for (const [all, text] of [[parts, sheet], [partsAgain, partsAgain[SHEET]]]) {
         const tags = tagsOf(text);
         expect(tags.map(tag => attributesOf(find(tag, 'oleObject')))).to.deep.equal([
           {progId: 'Word.Document.8', link: '[1]!&apos;&apos;&apos;&apos;', oleUpdate: 'OLEUPDATE_ALWAYS', shapeId: '1025'},
-          {progId: 'Word.Document.8', dvAspect: 'DVASPECT_ICON', link: '[1]!&apos;!OLE_LINK1&apos;', oleUpdate: 'OLEUPDATE_ONCALL', autoLoad: '1', shapeId: '1026'},
-          {progId: 'Other.App', link: '[2]!all', oleUpdate: 'OLEUPDATE_ALWAYS', shapeId: '1027'},
+          {progId: 'Word.Document.8', dvAspect: 'DVASPECT_ICON', link: '[1]!&apos;&apos;&apos;&apos;', oleUpdate: 'OLEUPDATE_ONCALL', autoLoad: '1', shapeId: '1026'},
+          {progId: 'Other.App', link: '[2]!&apos;&apos;&apos;&apos;', oleUpdate: 'OLEUPDATE_ALWAYS', shapeId: '1027'},
         ]);
         tags.forEach(tag => {
           const {'r:id': picture, ...about} = attributesOf(find(tag, 'objectPr'));
           expect(about).to.deep.equal({defaultSize: '0', dde: '1'});
           expect(all[follow(all, SHEET, picture).name].equals(png())).to.equal(true);
         });
-        expect(text).to.contain('<mc:Fallback><oleObject progId="Other.App" link="[2]!all" oleUpdate="OLEUPDATE_ALWAYS" shapeId="1027"/></mc:Fallback>');
+        expect(text).to.contain('<mc:Fallback><oleObject progId="Other.App" link="[2]!&apos;&apos;&apos;&apos;" oleUpdate="OLEUPDATE_ALWAYS" shapeId="1027"/></mc:Fallback>');
         const vml = all[Object.keys(all).find(name => /\.vml$/.test(name))];
         expect(vml.match(/<x:DDE\/>/g)).to.have.length(3);
         expect(vml).to.contain('<x:CF>Pict</x:CF><x:AutoPict/><x:DDE/></x:ClientData>');
@@ -447,13 +448,13 @@ const expectSame = (bytes, expected) => {
         // the number is the place of the file in the workbook
         const ids = Array.from(all['xl/workbook.xml'].matchAll(/<externalReference r:id="([^"]*)"/g), ([, id]) => id);
         const [first, second] = ids.map(id => all[follow(all, 'xl/workbook.xml', id).name]);
-        expect(first).to.contain('progId="Word.Document.8"').and.to.contain('<oleItem name="&apos;" advise="1"/><oleItem name="!OLE_LINK1" icon="1"/>');
+        expect(first).to.contain('progId="Word.Document.8"').and.to.contain('<oleItem name="&apos;" advise="1"/><oleItem name="&apos;" icon="1"/>');
         expect(second).to.contain('progId="Other.App"');
       }
     });
 
     it('stays when the rows move and a sheet has a new name, and goes away with its sheet', async () => {
-      const bytes = fileOf([linkOf(1, nameOf(0, 1))], {}, {}, links);
+      const bytes = fileOf([linkOf(1, nameOf(0, 2))], {}, {}, links);
       const {sheet, partsAgain} = await save(bytes, ({worksheets: [first]}) => {
         first.spliceRows(1, 0, [], []);
         first.name = 'Other';
@@ -476,18 +477,19 @@ const expectSame = (bytes, expected) => {
         box: [0, 0, 1000, 1000],
         children: [
           {type: 1, child: [0, 0, 1000, 1000], object: X.object(2, 2)},
-          {props, child: [0, 0, 500, 500], object: object(3, 3, nameOf(0, 1))},
+          {props, child: [0, 0, 500, 500], object: object(3, 3, nameOf(0, 2))},
         ],
       };
       const {workbook, sheet, again} = await save(fileOf([group], {}, {}, links));
-      expect(warningsOf(workbook)).to.have.deep.members([['controlParts', 1], ['externalDocuments', 2]]);
+      expect(warningsOf(workbook)).to.deep.equal([['controlParts', 1]]);
       expect(warningsOf(again)).to.deep.equal([]);
       expect(tagsOf(sheet)).to.have.length(1);
     });
 
     it('is only a picture if the link is not known, with a warning', async () => {
-      const program = [X.record(0x1ae, u16(0), X.text16('App\x03Topic')), item('Item', 2), refs];
+      const program = [X.record(0x1ae, u16(0), X.text16('App\x03Topic')), item('\'', 2), refs];
       const wrong = {
+        'a part of a document': [nameOf(0, 1), links],
         'a name that is not there': [nameOf(0, 9), links],
         'the name zero': [nameOf(0, 0), links],
         'no files': [nameOf(0, 1), []],
@@ -505,12 +507,12 @@ const expectSame = (bytes, expected) => {
         expect(externalOf(parts), name).to.have.length({[links.length]: 2, [program.length]: 1, 0: 0}[globals.length]);
       }
       // a control has its data here
-      const {workbook} = await save(fileOf([linkOf(1, nameOf(0, 1), 0x13)], {}, {}, links));
+      const {workbook} = await save(fileOf([linkOf(1, nameOf(0, 2), 0x13)], {}, {}, links));
       expect(warningsOf(workbook)).to.deep.include(['embeddedObjects', 1]);
     });
 
     it('a record that is cut anywhere does not stop the file', async () => {
-      const place = nameOf(0, 1);
+      const place = nameOf(0, 2);
       for (let size = 0; size < place.length; size++) {
         const {again} = await save(fileOf([linkOf(1, place.subarray(0, size))], {}, {}, links));
         expect(warningsOf(again), `${size} bytes`).to.deep.equal([]);

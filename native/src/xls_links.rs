@@ -210,11 +210,12 @@ impl Links {
         Ok(book)
     }
 
-    /// A name of the last book, or an item of a program
-    pub fn name(&mut self, context: &mut Context, r: &Record, budget: &mut Budget) -> Result<()> {
+    /// A name of the last book, or an item of a program. False if its values are not whole
+    pub fn name(&mut self, context: &mut Context, r: &Record, budget: &mut Budget) -> Result<bool> {
         let Some(book) = context.books.last() else {
-            return Ok(());
+            return Ok(true);
         };
+        let mut is_whole = true;
         let mut reader = r.reader(6);
         let mut text = match context.string(&mut reader, true) {
             Ok(text) => text,
@@ -233,13 +234,15 @@ impl Links {
                 quote(&text, &mut link.names);
                 let _ = write!(link.names, ",{flags}");
                 link.is_ole |= flags & 0x10 != 0;
-                // the last values, if there are some. An .xlsx has no place for those of a document
-                if flags & 0x18 == 0 && !reader.is_end() {
+                // the last values, if there are some
+                if flags & 0x08 == 0 && !reader.is_end() {
+                    is_whole = false;
                     if let (Some(cols), Some(rows)) = (reader.u8(), reader.u16()) {
                         let (rows, cols) = (usize::from(rows) + 1, usize::from(cols) + 1);
                         let start = link.names.len();
                         let _ = write!(link.names, ",{rows},{cols},");
-                        if !values(context, &mut reader, rows * cols, budget, &mut link.names)? {
+                        is_whole = values(context, &mut reader, rows * cols, budget, &mut link.names)?;
+                        if !is_whole {
                             link.names.truncate(start);
                         }
                     }
@@ -266,7 +269,7 @@ impl Links {
             book.names.push(text);
             book.scopes.push(scope);
         }
-        Ok(())
+        Ok(is_whole)
     }
 
     /// the sheet whose values come next

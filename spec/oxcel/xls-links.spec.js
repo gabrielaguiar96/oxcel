@@ -312,7 +312,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(again.warnings).to.deep.equal([]);
     });
 
-    it('reads a link to a document of another program (OLE), and says what it leaves out', async () => {
+    it('reads a link to a document of another program (OLE), with its last values', async () => {
       const item = (text, flags, more = u8()) => record(0x23, u16(flags), u32(7), X.text8(text), more);
       const values = cat(u8(0), u16(0), u8(1), f64(5));
       const places = {
@@ -325,13 +325,40 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         const globals = [...styles, book(`Word.Document.8\x03${place}`), item('!OLE_LINK1', 0x8012, values), refs([0, 0xfffe, 0xfffe])];
         const {workbook, link, texts, again} = await save(X.file([X.formula(0, 0, nameOf(0, 1), {result: 5})], {globals}));
         expect(workbook.worksheets[0].getCell('A1').value).to.deep.equal({formula: '[1]!\'!OLE_LINK1\'', result: 5});
-        expect(link).to.match(/<oleLink xmlns:r="[^"]*" r:id="rId1" progId="Word.Document.8"><oleItems><oleItem name="!OLE_LINK1" icon="1" advise="1"\/><\/oleItems><\/oleLink>/);
+        expect(link).to.match(/<oleLink xmlns:r="[^"]*" r:id="rId1" progId="Word.Document.8"><oleItems><mc:AlternateContent /);
+        const about = 'name="!OLE_LINK1" icon="1" advise="1"';
+        expect(link).to.contain(`<mc:Choice Requires="x14"><x14:oleItem ${about}><x14:values rows="1" cols="1"><value t="n"><val>5</val></value></x14:values></x14:oleItem></mc:Choice>`);
+        // Excel 2007 does not know the values
+        expect(link).to.contain(`<mc:Fallback><oleItem ${about}/></mc:Fallback></mc:AlternateContent></oleItems></oleLink>`);
         const rels = texts['xl/externalLinks/_rels/externalLink1.xml.rels'];
         expect(rels).to.contain(`/relationships/oleObject" Target="${target}" TargetMode="External"`);
-        expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 1]]);
+        expect(warningsOf(workbook)).to.deep.equal([]);
         expect(formulasOf(again)).to.deep.equal(formulasOf(workbook));
         expect(again.warnings).to.deep.equal([]);
       }
+    });
+
+    it('says that the values of a document are cut, or that Excel had a copy of it', async () => {
+      const values = cat(u8(1), u16(1), ...[1, 2, 3, 4].map(value => cat(u8(1), f64(value))));
+      const linkOf = async (bytes, streams = {}) => {
+        const item = record(0x23, u16(0x10), u32(7), X.text8('all'), bytes);
+        const globals = [...styles, book('Word.Document.8\x03a.doc'), item, refs([0, 0xfffe, 0xfffe])];
+        const Workbook = X.stream({sheets: [{name: 'Sheet1', records: [X.formula(0, 0, nameOf(0, 1), {result: 5})]}], globals});
+        return save(X.container({Workbook, ...streams}));
+      };
+      const whole = await linkOf(values);
+      expect(warningsOf(whole.workbook)).to.deep.equal([]);
+      expect(whole.link).to.match(/<x14:values rows="2" cols="2">(<value t="n"><val>\d<\/val><\/value>){4}<\/x14:values>/);
+      for (const size of [1, 5, values.length - 1]) {
+        const {workbook, link, again} = await linkOf(values.subarray(0, size));
+        expect(warningsOf(workbook)).to.deep.equal([['externalValues', 1]]);
+        expect(link).to.contain('<oleItems><oleItem name="all"/></oleItems>');
+        expect(warningsOf(again)).to.deep.equal([]);
+      }
+      const copies = {LNK00000007: {Contents: u8(1)}, LNK0000000A: {Contents: u8(1)}, LNKS: {Contents: u8(1)}, LNK00000009: u8(1)};
+      const {workbook, again} = await linkOf(values, copies);
+      expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 2]]);
+      expect(warningsOf(again)).to.deep.equal([]);
     });
 
     it('a sheet does not have a name that is too long', async () => {

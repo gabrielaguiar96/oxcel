@@ -18,6 +18,17 @@ const IS_CONTROL: u16 = 0x10;
 const IN_STREAM: u16 = 0x20;
 const IS_CAMERA: u16 = 0x80;
 
+/// The number in the name of a folder, that has a kind and eight digits
+fn number_of(entry: &Entry, kind: &str) -> Option<u32> {
+    let digits = entry.name.get(3..).filter(|digits| digits.len() == 8 && entry.name[..3].eq_ignore_ascii_case(kind))?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// What Excel kept of the documents in other files: MS-XLS 2.1.7.7. An .xlsx has no place for it
+pub fn count_copies(container: &Container) -> usize {
+    container.root().filter(|entry| entry.is_folder() && number_of(entry, "LNK").is_some()).count()
+}
+
 /// Where the data of all the objects is
 #[derive(Default)]
 pub struct Stores<'a> {
@@ -42,8 +53,7 @@ impl<'a> Stores<'a> {
         let folders = self.folders.get_or_init(|| {
             let mut folders = HashMap::new();
             for entry in container.root().filter(|entry| entry.is_folder()) {
-                let digits = entry.name.get(3..).filter(|digits| digits.len() == 8 && entry.name[..3].eq_ignore_ascii_case("MBD"));
-                if let Some(number) = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok()) {
+                if let Some(number) = number_of(entry, "MBD") {
                     folders.entry(number).or_insert(entry);
                 }
             }
@@ -88,7 +98,7 @@ pub struct Link {
     format: u16,
     /// the item as in a formula, `[1]!'name'`, and its number from 1 on among those of the same file
     reference: String,
-    item: u32,
+    item: u16,
 }
 
 /// Nothing if the picture is only that, or if the object is not in this file
@@ -120,8 +130,8 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
         return Ok(Some(Embedded::Camera(cells)));
     }
     if flags & (IS_CONTROL | IS_DDE) == IS_DDE && is_place(record, at + 2) {
-        // the token, the number of the sheets, and the number of the name
-        let item = record.u32(at + 11).filter(|_| record.u8(at + 8).is_some_and(|token| kind_of(token) == NAME_OUTSIDE));
+        // the token, the number of the sheets, and the number of the name, that has two bytes too many
+        let item = record.u16(at + 11).filter(|_| record.u8(at + 8).is_some_and(|token| kind_of(token) == NAME_OUTSIDE));
         let (Some(item), Some(reference)) = (item, formula(context, record, at + 2, budget)?) else {
             return Ok(None);
         };
