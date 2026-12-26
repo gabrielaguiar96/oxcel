@@ -77,6 +77,16 @@ describe('tables', () => {
       );
     });
 
+    it('with a total that is an array formula', async () => {
+      const total = '<totalsRowFormula array="1">SUM(Sales[a]*2)</totalsRowFormula>';
+      const columns =
+        `<tableColumns count="3"><tableColumn id="1" name="a" totalsRowFunction="custom">${total}</tableColumn>` +
+        '<tableColumn id="2" name="b"/><tableColumn id="3" name="c"/></tableColumns>';
+      const workbook = await load(await file(FILTER + columns + STYLE));
+      expect(workbook.worksheets[0].getTable('Sales').model.columns[0].totalsRowArray).to.equal(true);
+      expect(await tableOf(workbook)).to.contain(total);
+    });
+
     const FILTERS = {
       'above average': '<dynamicFilter type="aboveAverage" val="5"/>',
       'top 10': '<top10 val="1" filterVal="2"/>',
