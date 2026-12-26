@@ -86,14 +86,108 @@ describe('the warnings of a stream', () => {
     expect(countsOf(await read(both))).to.deep.equal({images: 1});
   });
 
-  it('count the cells of a sheet whose formula is in another cell', async () => {
-    const {values, warnings} = await read(
-      await file(
-        '<c r="A1"><f t="shared" ref="A1:C1" si="0">A2+1</f><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>2</v></c>' +
-          '<c r="C1" t="str"><f t="shared" si="0"/><v>x</v></c>'
-      )
-    );
-    expect(values).to.deep.equal([{formula: 'A2+1', result: 1}, {formula: '', result: 2}, {formula: '', result: 'x'}]);
-    expect(warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])).to.deep.equal([['formulas', 'S', 2]]);
+  describe('of shared formulas', () => {
+    const SHARED =
+      '<c r="A1"><f t="shared" ref="A1:C1" si="0">A2+$B$3</f><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>2</v></c>' +
+      '<c r="C1" t="str"><f t="shared" si="0"/><v>x</v></c>';
+    const formulasOf = warnings => warnings.map(({feature, worksheet, count}) => [feature, worksheet, count]);
+
+    it('are none if the cell with the text came before', async () => {
+      const {values, warnings} = await read(await file(SHARED));
+      expect(values).to.deep.equal([
+        {formula: 'A2+$B$3', result: 1},
+        {formula: 'B2+$B$3', result: 2},
+        {formula: 'C2+$B$3', result: 'x'},
+      ]);
+      expect(warnings).to.deep.equal([]);
+    });
+
+    it('count the cells of a sheet without one, or with one that comes later', async () => {
+      const {values, warnings} = await read(
+        await file(
+          '<c r="A1"><f t="shared" si="0"/><v>1</v></c><c r="B1"><f t="shared" ref="B1:C1" si="0">B2</f><v>2</v></c><c r="C1"><f t="shared" si="0"/><v>3</v></c>' +
+            // no si at all, and a text of its own
+            '<c r="D1"><f t="shared"/><v>4</v></c><c r="E1"><f t="shared" si="7">1+1</f><v>5</v></c>'
+        )
+      );
+      expect(values.map(({formula}) => formula)).to.deep.equal(['', 'B2', 'C2', '', '1+1']);
+      expect(formulasOf(warnings)).to.deep.equal([['formulas', 'S', 2]]);
+    });
+
+    it('are about each sheet alone', async () => {
+      const parts = {
+        'xl/workbook.xml': [
+          `${HEAD}<workbook ${ROOT}><sheets><sheet name="S" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId3"/></sheets></workbook>`,
+          types.xlsx,
+        ],
+        'xl/_rels/workbook.xml.rels': rels({
+          rId1: ['sheet', 'worksheets/sheet1.xml'],
+          rId2: [`${REL}/styles`, 'styles.xml'],
+          rId3: ['sheet', 'worksheets/sheet2.xml'],
+        }),
+        'xl/worksheets/sheet2.xml': [
+          `${HEAD}<worksheet ${ROOT}><sheetData><row r="1"><c r="A1"><f t="shared" si="0"/><v>1</v></c></row></sheetData></worksheet>`,
+          `${SHEET}worksheet+xml`,
+        ],
+      };
+      const {values, warnings} = await read(await file(SHARED, parts));
+      expect(values[3]).to.deep.equal({formula: '', result: 1});
+      expect(formulasOf(warnings)).to.deep.equal([['formulas', 'Other', 1]]);
+    });
+
+    // the same as `load`, for each way in which a cell comes: packed or as XML, also with a link
+    it('have the texts of workbook.xlsx.load', async () => {
+      const formulas = ['A2', '$A2+A$2', 'SUM(A:B,$3:4)', "'Q1 2024'!A1&amp;\"A1\"", 'Other!B2*Table1[A1]', 'A1048576', ' A2+1 '];
+      const rows = [1, 2, 3].map(row => {
+        const cells = formulas.map((text, i) => {
+          const address = `${'ABCDEFG'[i]}${row}`;
+          const f = row === 1 ? `<f t="shared" ref="${address}:${address[0]}3" si="${i}">${text}</f>` : `<f t="shared" si="${i}"/>`;
+          const more = `<c r="${'KLMNOPQ'[i]}${row}" t="str">\n  <f t="shared" si="${i}"/>\n  <v>x</v>\n  <extLst/></c>`;
+          return [`<c r="${address}">${f}<v>${row}</v></c>`, more];
+        });
+        return `<row r="${row}">${cells.map(([cell]) => cell).join('')}${cells.map(([, cell]) => cell).join('')}</row>`;
+      });
+      const sheet = `${HEAD}<worksheet ${ROOT}><sheetData>${rows.join('')}</sheetData></worksheet>`;
+      // with a comment no engine reads it
+      for (const text of [sheet, sheet.replace('<sheetData>', '<!-- mine --><sheetData>')]) {
+        const buffer = await file('', {'xl/worksheets/sheet1.xml': [text, `${SHEET}worksheet+xml`]});
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(buffer);
+        const expected = [];
+        wb.getWorksheet('S').eachRow(row => row.eachCell(cell => expected.push([cell.address, cell.formula, cell.result])));
+        const cells = [];
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), {});
+        for await (const worksheet of reader) {
+          for await (const row of worksheet) row.eachCell(cell => cells.push([cell.address, cell.formula, cell.result]));
+        }
+        expect(cells).to.have.length(42);
+        expect(cells).to.deep.equal(expected);
+        expect(reader.warnings).to.deep.equal([]);
+      }
+    });
+
+    it('come if the formula is longer than Excel takes', async () => {
+      const cells = long => `<c r="A1"><f t="shared" ref="A1:B1" si="0">${long}</f></c><c r="B1"><f t="shared" si="0"/></c>`;
+      const good = await read(await file(cells(`${'A2+'.repeat(3000)}A2`)));
+      expect(good.values[1].formula).to.equal(`${'B2+'.repeat(3000)}B2`);
+      expect(good.warnings).to.deep.equal([]);
+      const {values, warnings} = await read(await file(cells(`${'A2+'.repeat(20000)}A2`)));
+      expect(values[1]).to.deep.equal({formula: ''});
+      expect(formulasOf(warnings)).to.deep.equal([['formulas', 'S', 1]]);
+    });
+
+    it('come if more than the memory for them is used', async () => {
+      const long = `"${'x'.repeat(8000)}"&amp;`;
+      const rows = [`<row r="1">${SHARED}</row>`];
+      for (let row = 2; row < 2300; row++) rows.push(`<row r="${row}"><c r="A${row}"><f t="shared" ref="A${row}:B${row % 2 ? row : 1048576}" si="${row}">${long}A1</f></c><c r="B${row}"><f t="shared" si="${row}"/></c></row>`);
+      // the first one is gone, but never the last ones
+      rows.push('<row r="2300"><c r="A2300"><f t="shared" si="0"/></c></row>');
+      const sheet = `${HEAD}<worksheet ${ROOT}><sheetData>${rows.join('')}</sheetData></worksheet>`;
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([await file('', {'xl/worksheets/sheet1.xml': [sheet, `${SHEET}worksheet+xml`]})]), {});
+      const ends = [];
+      for await (const worksheet of reader) for await (const row of worksheet) if (row.number > 1) ends.push((row.getCell(2).formula || '').slice(-2));
+      expect(ends.slice(0, -1).every(end => end === 'B1')).to.equal(true);
+      expect(formulasOf(reader.warnings)).to.deep.equal([['formulas', 'S', 1]]);
+    });
   });
 });

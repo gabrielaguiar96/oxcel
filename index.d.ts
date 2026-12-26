@@ -2757,7 +2757,7 @@ export namespace stream {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
 			/**
-			 * The parts of the file that are missing or damaged (the feature is `parts`), and what the file has and
+			 * The parts of the file that are missing or damaged (only these have the feature `parts`), and what the file has and
 			 * a stream does not give: `charts`, `images`, `pivotTables`, `macros`, `controls`, `formulas`... All of
 			 * them are there after the last row
 			 */

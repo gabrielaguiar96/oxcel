@@ -3019,13 +3019,17 @@ for await (const worksheetReader of workbookReader) {
 }
 console.log(workbookReader.warnings);
 // [{feature: 'charts', count: 2, message: 'The charts of the file are not in a stream'},
-//  {feature: 'formulas', worksheet: 'Data', count: 30, message: "Some cells have '' as their formula, ..."}]
+//  {feature: 'parts', count: 1, message: 'xl/styles.xml is missing, so the workbook may not have all of it'}]
+
+const isDamaged = workbookReader.warnings.some(({feature}) => feature === 'parts');
 ```
+
+A good file can have items too. Only those with the feature `parts` say that the file is damaged.
 
 | Feature | What the file has |
 | ------- | ----------------- |
 | `parts` | A part that is missing or damaged. Some of the data may not be there |
-| `formulas` | Cells of this worksheet whose formula is `''`, because the file has its text only in another cell (a shared formula), or because it is a data table. Their result is there |
+| `formulas` | Cells of this worksheet whose formula is `''`, because they share the formula of a cell that comes later or is not there, because it is a data table, or because the formula has more than 32,768 letters (or all those of the file together more than a billion). Their result is there. All other shared formulas have their text |
 | `charts`, `images`, `diagrams` | Charts, images and SmartArt |
 | `shapes` | Drawings with none of the others in them. They may have shapes or text boxes |
 | `tables`, `pivotTables`, `queryTables`, `slicers` | Tables, pivot tables, queries or a data model, slicers and timelines. The cells are there |

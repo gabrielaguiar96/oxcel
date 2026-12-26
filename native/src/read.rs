@@ -739,7 +739,19 @@ fn parse_cell(
             s.xml.push(lossy(&bytes[start..i]));
         } else if has_formula {
             kind |= FORMULA;
-            let at = s.formulas.push(formula.as_deref().unwrap_or("")) as u32;
+            let text = formula.as_deref().unwrap_or("");
+            let shared = share
+                .as_ref()
+                .filter(|share| is_stream && share.kind.as_deref() == Some("shared"))
+                .filter(|share| text.is_empty() || share.reference.as_deref().is_some_and(|area| !area.is_empty()));
+            let at = match shared {
+                Some(share) => {
+                    let part = |text: &Option<String>| text.clone().unwrap_or_default();
+                    // see lib/engine/types.js
+                    s.formulas.push(&format!("\0{}\0{}\0{text}", part(&share.si), part(&share.reference)))
+                }
+                None => s.formulas.push(text),
+            } as u32;
             if let Some(share) = share.filter(|_| !is_stream) {
                 s.shares.push(Share {
                     at,

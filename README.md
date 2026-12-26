@@ -122,7 +122,7 @@ workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, messa
   - all of this in a "Strict Open XML" file, where it has other names;
   - a conversation whose note you change or remove, and a slicer whose table is gone.
 - **`workbook.warnings`** says which of these were in your file, after you read it and after you write it: `{feature, worksheet, count, message}`. Nothing is there for `calcChain` and the folder.
-- The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this. After the last row, `reader.warnings` says what the file has and a stream does not give ([more](docs/exceljs.md#what-a-stream-does-not-give)).
+- The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this. After the last row, `reader.warnings` says what the file has and a stream does not give ([more](docs/exceljs.md#what-a-stream-does-not-give)). Only an item with the feature `parts` is about damage.
 
 ## How it works
 
@@ -300,6 +300,9 @@ All are environment variables, and all are optional.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
 - A number that Excel does not have (`NaN`, `Infinity`) or an invalid date is the error `#NUM!` in the file, and as the result of a formula it is left out. The file of ExcelJS is damaged for Excel.
 - A cell that has the formula of another cell, when the file does not say which one or has it later, has only its last result, as with ExcelJS. `workbook.warnings` counts these cells (`formulas`).
+- With `WorkbookReader` (streaming), a cell that has the formula of another cell (a shared formula) has its own text, such as `A3+1`, the same as with `workbook.xlsx.load`. ExcelJS gives `''`. If the cell with the text comes later or is not there, it is `''` and `reader.warnings` counts it.
+- In a file with an indent, a text or a formula in a stream does not end with the space before the next element. In ExcelJS `a` is `a\n  `.
+- `reader.warnings` of a stream says what the file has and a stream does not give, such as charts, images and macros, so it has items for good files too. Damage is only `feature === 'parts'`.
 - The result of a formula in a cell with a date format is a date only if it is a number. ExcelJS makes an invalid date of a text, and then writes a damaged file.
 - A text that looks like an escape of the format, such as `CODE_x0041_1`, comes back as it was (in ExcelJS it is `CODEA1`), and `WorkbookReader` reads those escapes.
 - `<b val="0"/>` in a file is not bold, and the same for italic, strike and outline. In ExcelJS it is.

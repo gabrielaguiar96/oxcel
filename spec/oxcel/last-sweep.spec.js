@@ -220,6 +220,14 @@ describe('the last things that a file lost', () => {
       expect(xml.match(/<hyperlink /g)).to.have.length(4);
     });
 
+    it('reads the texts of a file with an indent in a stream', async () => {
+      const buffer = await file('<c r="A1" t="str">\n  <v>a </v>\n  </c><c r="B1">\n  <f>A2</f>\n  <v>1</v>\n  </c>');
+      const wb = await load(buffer);
+      const expected = {A1: 'a ', B1: {formula: 'A2', result: 1}};
+      expect(await streamed(buffer)).to.deep.equal(expected);
+      expect(Object.fromEntries(['A1', 'B1'].map(address => [address, wb.getWorksheet('S').getCell(address).value]))).to.deep.equal(expected);
+    });
+
     it('reads the result of a formula from the shared strings, and from the cell', async () => {
       const buffer = await file('<c r="A1" t="s"><f>B1</f><v>0</v></c><c r="B1" t="inlineStr"><f>C1</f><is><t>in</t></is></c>', {
         strings: '<si><t>shared</t></si>',
