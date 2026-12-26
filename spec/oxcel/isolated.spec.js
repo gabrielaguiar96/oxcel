@@ -243,15 +243,25 @@ describe('Reading in another process', () => {
         ...others,
       });
 
-    // two sheets, and the first one has millions of cells
-    const withBigSheet = async () => {
+    // Two sheets, and the first one needs 88 MB only for its text. So nobody reads it with less memory
+    const LITTLE = {memoryMB: isRust ? 64 : 80};
+    const makeBigSheet = async () => {
       const workbook = new ExcelJS.Workbook();
       ['big', 'small'].forEach(name => workbook.addWorksheet(name).addRow([1]));
-      const rows = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(30000);
+      const rows = `<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(60000);
       return patch(Buffer.from(await workbook.xlsx.writeBuffer()), {
         [SHEET]: text => text.replace(/<sheetData>.*<\/sheetData>/, () => `<sheetData>${rows}</sheetData>`),
       });
     };
+
+    let big;
+    const withBigSheet = () => {
+      big = big || makeBigSheet();
+      return big;
+    };
+    after(() => {
+      big = undefined;
+    });
 
     it('have a list, in their order, without their cells', async () => {
       expect(await listed(await three())).to.deep.equal(['a visible,b & <c> hidden,d veryHidden', false]);
@@ -259,8 +269,7 @@ describe('Reading in another process', () => {
       expect(await listed(Buffer.from('1,2'), {format: 'csv', csv: {sheetName: 'x'}})).to.deep.equal(['x visible', false]);
       if (isRust) expect(await listed(old())).to.deep.equal(['a visible,b hidden,c veryHidden', false]);
       // millions of cells are not in the way
-      const file = await withRows(`<row>${'<c><v>1</v></c>'.repeat(100)}</row>`.repeat(30000));
-      expect(await listed(file, {memoryMB: isRust ? 20 : 64})).to.deep.equal(['one visible', false]);
+      expect(await listed(await withBigSheet(), LITTLE)).to.deep.equal(['big visible,small visible', false]);
     });
 
     it('are the same as those of the rows', async () => {
@@ -316,15 +325,15 @@ describe('Reading in another process', () => {
       if (!engine) return;
       // the one that is not wanted has too much
       const file = await withBigSheet();
-      const options = {memoryMB: isRust ? 25 : 80, maxCells: 1};
+      const options = {...LITTLE, maxCells: 1};
       expect((await all(file, {...options, sheets: ['small']})).sheets).to.deep.equal({small: {1: [, 1]}});
-      expect(await codeOf(file, {...options, sheets: [1]})).to.be.oneOf(['OXCEL_LIMIT', 'OXCEL_MEMORY']);
+      expect(await codeOf(file, {...LITTLE, sheets: [1]})).to.equal('OXCEL_MEMORY');
     });
 
     it('are counted before their cells', async function() {
       if (!engine) this.skip();
       const two = await withBigSheet();
-      expect(await codeOf(two, {memoryMB: isRust ? 25 : 80, maxSheets: 1})).to.equal('OXCEL_LIMIT');
+      expect(await codeOf(two, {...LITTLE, maxSheets: 1})).to.equal('OXCEL_LIMIT');
     });
 
     it('have no list if the file is wrong', async () => {
