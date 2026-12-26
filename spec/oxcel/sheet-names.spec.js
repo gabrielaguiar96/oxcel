@@ -523,6 +523,27 @@ describe('the name of a sheet in formulas', function() {
     }
   });
 
+  it('gives the warning for a link too, also with moveFormulas', async () => {
+    for (const moveFormulas of [false, true]) {
+      const workbook = new ExcelJS.Workbook();
+      workbook.moveFormulas = moveFormulas;
+      const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
+      other.getCell('A1').value = {text: 'a', hyperlink: '#Jan!A1'};
+      other.getCell('A2').value = {text: 'b', hyperlink: '#Feb!A1'};
+      other.getCell('A3').value = {text: 'c', hyperlink: 'https://example.com/#Feb!A1'};
+      const image = workbook.addImage({base64: 'iVBORw0KGgo=', extension: 'png'});
+      other.addImage(image, {tl: {col: 0, row: 0}, ext: {width: 9, height: 9}, hyperlinks: {hyperlink: '#Feb!A4'}});
+      feb.name = 'Mar';
+      // eslint-disable-next-line no-await-in-loop
+      expect((await texts(workbook)).links).to.deep.equal(['Jan!A1', 'Mar!A1']);
+      expect(unsureOf(workbook)).to.deep.equal([]);
+      jan.name = 'Feb';
+      // eslint-disable-next-line no-await-in-loop
+      expect((await texts(workbook)).links).to.deep.equal(['Feb!A1', 'Feb!A1']);
+      expect(unsureOf(workbook)).to.deep.equal([2]);
+    }
+  });
+
   it('counts each formula once in the warning', async () => {
     const workbook = new ExcelJS.Workbook();
     const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));

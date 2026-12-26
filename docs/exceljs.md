@@ -362,12 +362,12 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
   `Mar` and `Jan` is `Feb`, `Jan!A1+Feb!A1` is `Feb!A1+Mar!A1` in the file.
 * A formula with only `Feb!A1` stays as it is then, because `Feb` is there, and it is about another sheet than before. The
   same goes for two sheets that change their names with each other. oxcel cannot know if you want that, so
-  `workbook.warnings` has an item with the feature `formulas` and the number of these formulas. With
+  `workbook.warnings` has an item with the feature `formulas` and the number of these formulas and links like `#Feb!A1`. With
   `workbook.moveFormulas` they follow their sheets. The charts always do.
 * If the sheet with the old name was removed, there is no warning: the new sheet is in its place. Only if a formula knows
   both of them, the one that is gone is `#REF!`.
 * With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
-  name can go from one sheet to another too. The links change only in the file, by the rule above.
+  name can go from one sheet to another too. The links change only in the file, by the rule above, with the same warning.
 * In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
   rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
 
