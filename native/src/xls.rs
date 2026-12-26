@@ -238,8 +238,21 @@ pub struct SheetName {
     pub index: u32,
     pub name: String,
     pub state: u8,
-    /// 0 for a worksheet, 1 for the macros of Excel 4.0, 2 for a chart
+    /// 0 for a worksheet, 1 for the macros of Excel 4.0, 2 for a chart, 3 for a dialog
     pub kind: u8,
+}
+
+/// Whether a sheet is a dialog, which only its options say. They are near its start
+fn is_dialog(stream: &[u8], bound: &Bound) -> bool {
+    let mut at = bound.at;
+    let mut next = || {
+        let head = stream.get(at..at.checked_add(6)?)?;
+        let word = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]);
+        at += 4 + usize::from(word(2));
+        Some((word(0), word(4)))
+    };
+    let options = std::iter::from_fn(|| next()).take(64).find(|(kind, _)| matches!(*kind, 0x0081 | EOF));
+    bound.kind == 0 && matches!(options, Some((0x0081, options)) if options & 16 != 0)
 }
 
 /// The sheets that Excel shows, and whether there are macros. It reads no cell, and none of their texts
@@ -256,7 +269,7 @@ pub fn sheets(input: &[u8], limits: Limits) -> Result<(Vec<SheetName>, bool)> {
             index,
             name,
             state: bound.state,
-            kind: bound.kind,
+            kind: if is_dialog(stream, bound) { 3 } else { bound.kind },
         });
         Ok((sheets.collect(), has_macros))
     })
