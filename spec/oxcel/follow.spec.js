@@ -7,6 +7,8 @@ const ExcelJS = verquire('exceljs');
 const colCache = verquire('utils/col-cache');
 const {moveFormula} = verquire('utils/move-formula');
 
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
 const SIZE = 30;
 const letter = n => colCache.n2l(n);
 
@@ -456,6 +458,56 @@ describe('what follows the cells', () => {
       worksheet.spliceColumns(3, 1);
       expect(worksheet.getCell(3, 3).names).to.deep.equal([]);
       expect(worksheet.getCell(last, 2).names).to.deep.equal(['n']);
+    });
+  });
+
+  describe('with the pictures', () => {
+    // [first row, its offset, last row, its offset], from 0
+    const place = ({range: {tl, br}}) =>
+      br ? [tl.nativeRow, tl.nativeRowOff, br.nativeRow, br.nativeRowOff] : [tl.nativeRow, tl.nativeRowOff];
+    const corner = (row, off) => ({nativeCol: 1, nativeColOff: 0, nativeRow: row, nativeRowOff: off});
+    const start = () => {
+      const {workbook, worksheet} = book();
+      const id = workbook.addImage({base64: PNG, extension: 'png'});
+      const add = area => worksheet.addImage(id, area);
+      add({tl: corner(4, 50), br: corner(8, 60), editAs: 'twoCell'});
+      add({tl: corner(4, 50), br: corner(8, 60)});
+      add({tl: corner(4, 50), br: corner(8, 60), editAs: 'absolute'});
+      add({tl: corner(4, 50), ext: {width: 10, height: 10}});
+      add('B5:C8');
+      return {workbook, worksheet, places: () => worksheet.getImages().map(place)};
+    };
+
+    it('moves them as they say', async () => {
+      // the rows of the pictures are 5 to 9
+      const cases = [
+        ['above', [2, 0, []], [5, 50, 9, 60], [5, 50, 9, 60], [5, 50], [5, 0, 9, 0]],
+        ['at the first row', [5, 0, []], [5, 50, 9, 60], [5, 50, 9, 60], [5, 50], [5, 0, 9, 0]],
+        ['inside', [7, 0, [], []], [4, 50, 10, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
+        ['below', [10, 0, []], [4, 50, 8, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
+        ['less inside', [6, 2], [4, 50, 6, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
+        ['less at the start', [4, 3], [3, 0, 5, 60], [3, 0, 7, 60], [3, 0], [3, 0, 7, 0]],
+        ['less at the end', [8, 5], [4, 50, 7, 0], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
+        ['none', [3, 9], [2, 0, 2, 0], [2, 0, 6, 60], [2, 0], [2, 0, 6, 0]],
+        ['other values', [5, 1, ['x']], [4, 50, 8, 60], [4, 50, 8, 60], [4, 50], [4, 0, 8, 0]],
+      ];
+      for (const [name, change, twoCell, oneCell, sized, area] of cases) {
+        const {workbook, worksheet, places} = start();
+        worksheet.spliceRows(...change);
+        const all = [twoCell, oneCell, [4, 50, 8, 60], sized, area];
+        expect(places(), name).to.deep.equal(all);
+        // eslint-disable-next-line no-await-in-loop
+        const again = await load(await workbook.xlsx.writeBuffer());
+        expect(again.getWorksheet('S').getImages().map(place), name).to.deep.equal(all);
+      }
+    });
+
+    it('and their columns', () => {
+      const {worksheet} = start();
+      worksheet.spliceColumns(1, 0, [], []);
+      worksheet.spliceColumns(2, 1);
+      const columns = worksheet.getImages().map(({range: {tl, br}}) => [tl.nativeCol, br && br.nativeCol]);
+      expect(columns).to.deep.equal([[2, 2], [2, 2], [1, 1], [2, undefined], [2, 4]]);
     });
   });
 });

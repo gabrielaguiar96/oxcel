@@ -991,9 +991,22 @@ row.splice(4, 1, 'new value 1', 'new value 2');
 
 `spliceRows`, `insertRow`, `insertRows`, `duplicateRow` and `spliceColumns` take with them all that is about the
  cells of the sheet: merges, notes, heights, page breaks, names, data validations, conditional formats, the auto
- filter, and the print area and titles. A range gets bigger with what is new in the middle of it, smaller with what
+ filter, the print area and titles, tables and pictures. A range gets bigger with what is new in the middle of it, smaller with what
  goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
  replaced: they have other values, and keep their names and rules.
+
+A table goes with its rows and columns too. What is new in the middle of it is a part of it, and a new column has the
+ name that its header cell says, or `Column1`. If all its rows go away, so does the table. These are errors, and nothing
+ changes then:
+
+* the header goes away, but not the whole table
+* all the data goes away, and the row that comes there is not empty (Excel wants one row, also if it is empty)
+* the table would go over the end of the sheet
+
+What you have changed in a table without `commit()` is committed first.
+
+A picture with `editAs: 'oneCell'` goes with the cell that it starts in, one with `'twoCell'` gets bigger and smaller with
+ its cells too, and one with `'absolute'` stays.
 
 The formulas of the cells stay as they are, as in ExcelJS. To move them as Excel does:
 
@@ -1009,6 +1022,7 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
   that is gone is `#REF!`.
 * The values of the new rows are written as you give them: their formulas are about the sheet after the change.
 * The copies of `duplicateRow` are about their own row, as if they were copied in Excel.
+* A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`.
 * A formula that looked at a cell that is gone has no `result` until Excel calculates it.
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
 
@@ -3018,7 +3032,7 @@ Merged cells move with their rows and columns, as in Excel. A merge gets smaller
 
 `row.splice()` moves the cells of one row only, so a merge of more rows that these cells are in is undone.
 
-What else moves is in <a href="#splice">Splice</a>. Tables and images stay where they are.
+What else moves is in <a href="#splice">Splice</a>.
 
 # Release History[⬆](#contents)<!-- Link generated with jump2header -->
 

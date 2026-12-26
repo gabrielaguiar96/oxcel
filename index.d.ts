@@ -1242,7 +1242,7 @@ export interface Worksheet {
 	 *
 	 * If column properties have been definde, they will be cut or moved accordingly
 	 *
-	 * Merges, names, rules, the filter and the print area follow, and the formulas with
+	 * Merges, names, rules, tables, pictures, the filter and the print area follow, and the formulas with
 	 * `workbook.moveFormulas`
 	 *
 	 * Also: If the worksheet has more rows than values in the colulmn inserts,
@@ -1287,7 +1287,7 @@ export interface Worksheet {
 	 * Cut one or more rows (rows below are shifted up)
 	 * and optionally insert more
 	 *
-	 * Merges, names, rules, the filter and the print area follow, and the formulas with
+	 * Merges, names, rules, tables, pictures, the filter and the print area follow, and the formulas with
 	 * `workbook.moveFormulas`
 	 */
 	spliceRows(start: number, count: number, ...insert: any[][]): void;
