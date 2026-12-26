@@ -544,6 +544,22 @@ describe('the .xls of Excel 97 to 2003', () => {
       await load(await workbook.xlsx.writeBuffer());
     });
 
+    it('hidden names, and names of one sheet, are in the warnings', async () => {
+      const name = (flags, sheet, text, tokens) => record(0x18, u16(flags), u8(0, text.length), u16(tokens.length, 0, sheet), u8(0, 0, 0, 0), X.characters(text), tokens);
+      const place = cat(u8(0x3a), u16(0, 0, 0));
+      const after = [
+        record(0x1ae, u16(1, 0x401)),
+        record(0x17, u16(1, 0, 0, 0)),
+        name(1, 0, 'secret', u8(0x1e, 5, 0)),
+        name(3, 0, '_xlfn.IFERROR', u8(0x1c, 0x1d)),
+        name(0, 1, 'here', place),
+        name(0, 0, 'all', place),
+      ];
+      const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
+      expect(workbook.definedNames.model.map(({name: text}) => text)).to.deep.equal(['here', 'all']);
+      expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['definedNames', 1], ['localNames', 1]]);
+    });
+
     it('merges with a wrong count, or without one', async () => {
       const wrong = await sheetOf([record(0xe5, u16(9000, 0, 1, 0, 1)), record(0xe5)]);
       expect(wrong.model.merges).to.deep.equal(['A1:B2']);
@@ -554,6 +570,8 @@ describe('the .xls of Excel 97 to 2003', () => {
       'a list of texts with an empty record after it': () => X.file([], {after: [record(0xfc, u32(1, 1), u16(5), u8(0), u8(65)), record(0x3c)]}),
       'a text that is not in the list': () => X.file([X.shared(0, 0, 7)]),
       'a cell that is cut': () => X.file([record(0x203, u16(0, 0, 0))]),
+      'numbers side by side with the wrong last column': () => X.file([record(0xbd, u16(0, 5, 0), u32(6), u16(2))]),
+      'empty cells side by side with the wrong last column': () => X.file([record(0xbe, u16(0, 0, 0, 0, 9))]),
       'a sheet that is not where the file says': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 3}]})}),
       'a sheet after the end of the file': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 0x7fffffff}]})}),
       'no end': () => X.file([X.number(0, 0, 1)]).subarray(0, 600),
@@ -612,6 +630,106 @@ describe('the .xls of Excel 97 to 2003', () => {
         if (before === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
         else process.env.OXCEL_MAX_UNPACKED_MB = before;
       }
+    });
+  });
+
+  // what was wrong in calamine once. The others of its list have a test above
+  describe('closed issues of calamine', () => {
+    const own = [record(0x1ae, u16(3, 0x401)), record(0x17, u16(3, 0, 2, 2, 0, 0, 0, 0, 1, 1))];
+    const old = (records, more = []) =>
+      X.container({
+        Book: X.stream({
+          version: 0x500,
+          globals: [
+            record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), Buffer.from('Arial')),
+            ...more,
+            record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0)),
+            record(0xe0, u16(0, 164, 1, 0x20), u32(0, 0)),
+          ],
+          sheets: [{name: 'Old', records}],
+        }),
+      });
+
+    it('150, 195, 806: the size that a sheet declares means nothing', async () => {
+      const sheet = await sheetOf([record(0x200, u32(0, 0xffffffff), u16(0, 0xffff, 0)), record(0x200, u8(1)), X.number(1, 1, 5)]);
+      expect(sheet.dimensions.range).to.equal('B2:B2');
+    });
+
+    it('193: a code page that nobody knows', async () => {
+      const workbook = await load(X.file([X.label(0, 0, 'é')], {globals: [record(0x42, u16(5212)), X.font('Arial'), X.xf()]}));
+      expect(workbook.worksheets[0].getCell('A1').value).to.equal('é');
+    });
+
+    it('262, 719: the sheets are in the order of their list, and a formula names the right one', async () => {
+      const formula = X.formula(0, 0, cat(u8(0x5a), u16(0, 0, 0xc000), u8(0x5a), u16(1, 0, 0xc000), u8(3), u8(0x5a), u16(2, 0, 0xc000), u8(3)));
+      const sheets = ['first', 'second', 'third'].map(name => ({name, records: [formula]}));
+      const workbook = await load(X.container({Workbook: X.stream({sheets, after: own})}));
+      expect(workbook.worksheets.map(({name}) => name)).to.deep.equal(['first', 'second', 'third']);
+      expect(workbook.worksheets[1].getCell('A1').formula).to.equal('third!A1+first!A1+second!A1');
+    });
+
+    it('279: a text with fonts and other data does not move the next ones', async () => {
+      const first = cat(u16(4), u8(0x0c), u16(1), u32(6), Buffer.from('abcd'), u16(2, 0), Buffer.from('extra!'));
+      const sheet = await sheetOf([X.shared(0, 0, 0), X.shared(0, 1, 1)], {after: [record(0xfc, u32(2, 2), first, X.text16('next'))]});
+      expect(sheet.getCell('A1').value.richText.map(({text}) => text)).to.deep.equal(['ab', 'cd']);
+      expect(sheet.getCell('B1').value).to.equal('next');
+    });
+
+    it('343: an error that nobody knows', async () => {
+      const sheet = await sheetOf([record(0x205, u16(0, 0, 0), u8(3, 1))]);
+      expect(sheet.getCell('A1').value).to.deep.equal({error: '#VALUE!'});
+    });
+
+    it('374, 655: the texts with fonts in the cell, also of Excel 5.0', async () => {
+      const text = 'a long text '.repeat(30);
+      const workbook = await load(old([record(0xd6, u16(0, 0, 0, text.length), Buffer.from(text), u8(1, 7, 0))]));
+      expect(workbook.worksheets[0].getCell('A1').value.richText.map(part => part.text).join('')).to.equal(text);
+      const sheet = await sheetOf([record(0xd6, u16(0, 0, 0), X.text16('rich'), u16(1, 2, 0))]);
+      expect(sheet.getCell('A1').value.richText.map(part => part.text)).to.deep.equal(['ri', 'ch']);
+    });
+
+    it('678: a text without characters is a text', async () => {
+      const sheet = await sheetOf([X.label(0, 0, ''), X.shared(0, 1, 0)], {after: [record(0xfc, u32(1, 1), X.text16(''))]});
+      expect(sheet.getCell('A1').value).to.equal('');
+      expect(sheet.getCell('B1').value).to.equal('');
+    });
+
+    it('731: a text of a formula with two bytes for each character', async () => {
+      const sheet = await sheetOf([X.formula(0, 0, cat(u8(0x17), X.text8('日本 "x"')))]);
+      expect(sheet.getCell('A1').formula).to.equal(['"日本 ', 'x', '"'].join('""'));
+    });
+
+    it('798: a format of the file counts more than the one Excel has with that number', async () => {
+      const globals = [X.font('Arial'), X.format(55, '0.00'), X.xf({format: 55}), X.xf({format: 57})];
+      const sheet = await sheetOf([X.number(0, 0, 40000), X.number(0, 1, 40000, 1)], {globals});
+      expect(sheet.getCell('A1').value).to.equal(40000);
+      expect(sheet.getCell('B1').value).to.be.an.instanceof(Date);
+    });
+
+    it('612, 814: names with the constant of an array, and of a sheet that is not there', async () => {
+      const name = (text, tokens, extra) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters(text), tokens, extra);
+      const after = [
+        ...own,
+        name('list', cat(u8(0x60), Buffer.alloc(7)), cat(u8(1), u16(0), u8(1), X.f64(1), u8(1), X.f64(2))),
+        name('far', cat(u8(0x3a), u16(0, 0, 0)), Buffer.alloc(0)),
+      ];
+      const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
+      expect(workbook.definedNames.model).to.deep.equal([]);
+      expect(workbook.warnings[0]).to.include({feature: 'definedNames', count: 2});
+    });
+
+    it('870: the number formats of Excel 5.0', async () => {
+      const format = record(0x41e, u16(164), u8(8), Buffer.from('#,##0.00'));
+      const workbook = await load(old([X.number(0, 0, 40000, 1)], [format]));
+      expect(workbook.worksheets[0].getCell('A1').value).to.equal(40000);
+      expect(workbook.worksheets[0].getCell('A1').numFmt).to.equal('#,##0.00');
+    });
+
+    it('880: each cell has its number format, also side by side and without a value', async () => {
+      const globals = [X.font('Arial'), X.format(164, '"$"#,##0.00'), X.xf(), X.xf({format: 164})];
+      const records = [record(0xbd, u16(0, 0, 0), u32(6), u16(1), u32(6), u16(1)), record(0xbe, u16(1, 0, 1, 0, 1)), record(0x201, u16(2, 0, 1))];
+      const sheet = await sheetOf(records, {globals});
+      expect(['A1', 'B1', 'A2', 'B2', 'A3'].map(address => sheet.getCell(address).numFmt)).to.deep.equal([undefined, '"$"#,##0.00', '"$"#,##0.00', undefined, '"$"#,##0.00']);
     });
   });
 

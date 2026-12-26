@@ -723,6 +723,18 @@ fn place(r: &Record) -> Result<((u16, u16), u16)> {
     ))
 }
 
+/// The row, the first column and the bytes of a record with cells side by side. Its end has the last
+/// column, that must say the same as the size
+fn several<'a>(r: &Record<'a>, size: usize) -> Result<(u16, u16, &'a [u8])> {
+    let (row, first) = (need(r.u16(0), CUT_CELL)?, need(r.u16(2), CUT_CELL)?);
+    let end = r.data.len().saturating_sub(2);
+    let (cells, last) = (need(r.data.get(4..end), CUT_CELL)?, need(r.u16(end), CUT_CELL)?);
+    if cells.len() != (usize::from(last) + 1).saturating_sub(usize::from(first)) * size {
+        return damaged("the columns of some cells are wrong");
+    }
+    Ok((row, first, cells))
+}
+
 fn sheet<'a>(
     g: &mut Globals,
     records: &mut Records<'a>,
@@ -785,9 +797,8 @@ fn sheet<'a>(
                 number(&mut cells, &mut strings, at, style, value, budget)?;
             }
             0x00bd => {
-                let (row, first) = (need(r.u16(0), CUT_CELL)?, need(r.u16(2), CUT_CELL)?);
-                // the last two bytes are the last column. The size says the same
-                for (i, b) in need(r.data.get(4..), CUT_CELL)?.chunks_exact(6).enumerate() {
+                let (row, first, cells_here) = several(&r, 6)?;
+                for (i, b) in cells_here.chunks_exact(6).enumerate() {
                     let (style, bits) = (u16::from_le_bytes([b[0], b[1]]), u32::from_le_bytes([b[2], b[3], b[4], b[5]]));
                     let at = (row, first.saturating_add(i as u16));
                     number(&mut cells, &mut strings, at, style, compact(bits), budget)?;
@@ -798,8 +809,7 @@ fn sheet<'a>(
                 cells.add(at, style, EMPTY, 0.0, budget)?;
             }
             0x00be => {
-                let (row, first) = (need(r.u16(0), CUT_CELL)?, need(r.u16(2), CUT_CELL)?);
-                let styles = need(r.data.get(4..r.data.len().saturating_sub(2)), CUT_CELL)?;
+                let (row, first, styles) = several(&r, 2)?;
                 for (i, b) in styles.chunks_exact(2).enumerate() {
                     let at = (row, first.saturating_add(i as u16));
                     cells.add(at, u16::from_le_bytes([b[0], b[1]]), EMPTY, 0.0, budget)?;

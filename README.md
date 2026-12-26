@@ -99,7 +99,8 @@ await workbook.xlsx.writeFile('new.xlsx');
 The content of the file decides, not its name: an `.xlsx` with the name `.xls` opens as always.
 
 - **It reads** the values, dates and texts with more than one font, formulas with their results, number formats, fonts, colors, fills, borders, alignment, widths and heights, merged cells, frozen panes, what is hidden, links, names of cells, the setup of the paper and the protection of the sheets.
-- **It does not read** charts, images, comments, data validations, conditional formattings, pivot tables and macros. A formula that uses another workbook becomes its last value. Nothing is lost in silence: what the file has and the workbook does not is in `workbook.warnings`.
+- **It does not read** charts, images, comments, data validations, conditional formattings, pivot tables and macros. A formula that uses another workbook becomes its last value. What the file has and the workbook does not is in `workbook.warnings`.
+- As with an `.xlsx`, the saved file has Calibri 11 as its default font, and Excel measures the columns with that font. So if the default font of the old file is wider, its columns come out narrower.
 - A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
 - Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
 

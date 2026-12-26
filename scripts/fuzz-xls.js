@@ -1,7 +1,7 @@
 // Breaks .xls files at random and reads them:
 //   OXCEL_ENGINE=rust node scripts/fuzz-xls.js [first seed] [how many] [more .xls files]
 // Each one must give a workbook that can be saved, or an error. Never a panic, never a process that
-// ends, and never much more memory or time than the size of the file explains.
+// ends, and never more than a few seconds. It tells the most memory of the whole process.
 const fs = require('fs');
 const path = require('path');
 const ExcelJS = require('../lib/exceljs.nodejs');
@@ -106,12 +106,17 @@ const damage = (bytes, records, next) => {
 };
 
 const fuzz = async (first, count, files = []) => {
-  const bases = [fs.readFileSync(FILE), own(), ...files.map(name => fs.readFileSync(name))].map(bytes => ({bytes, records: recordsOf(bytes)}));
-  const result = {workbooks: 0, errors: 0, bad: [], slowest: 0};
+  const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name))].map(bytes => ({bytes, records: recordsOf(bytes)}));
+  const result = {workbooks: 0, errors: 0, others: 0, bad: [], slowest: 0};
   for (let seed = first; seed < first + count; seed++) {
     const next = random(seed);
     const {bytes, records} = bases[Math.floor(next() * bases.length)];
     const broken = damage(bytes, records, next);
+    // without its first bytes it is no .xls any more, and goes the way of an .xlsx
+    if (!isXls(broken)) {
+      result.others++;
+      continue;
+    }
     if (process.env.FUZZ_TRACE) fs.writeSync(2, `${seed}\n`);
     const start = Date.now();
     let step = 'read';
@@ -124,9 +129,8 @@ const fuzz = async (first, count, files = []) => {
       await workbook.xlsx.writeBuffer();
       result.workbooks++;
     } catch (error) {
-      // only the first step may refuse the file, in words for a person. Without its first bytes it is
-      // no .xls any more, and JSZip looks at it: the theme of a newer Excel is a zip inside of it
-      const isClear = step === 'read' && (!isXls(broken) || /^The (\.xls )?file /.test(error.message));
+      // only the first step may refuse the file, in words for a person
+      const isClear = step === 'read' && /^The (\.xls )?file /.test(error.message);
       if (!isClear || /panic/.test(error.message)) result.bad.push({seed, step, message: error.stack || error.message});
       result.errors++;
     }
@@ -142,10 +146,10 @@ module.exports = fuzz;
 if (require.main === module) {
   process.env.OXCEL_MAX_UNPACKED_MB = process.env.OXCEL_MAX_UNPACKED_MB || MAX_MB;
   const [first = 1, count = 1000, ...files] = process.argv.slice(2);
-  fuzz(+first, +count, files).then(({workbooks, errors, bad, slowest, slowestSeed}) => {
+  fuzz(+first, +count, files).then(({workbooks, errors, others, bad, slowest, slowestSeed}) => {
     bad.slice(0, 12).forEach(({seed, step, message}) => console.log(`${seed} ${step}: ${message}`));
     const memory = Math.round(process.resourceUsage().maxRSS / 1024);
-    console.log(`${workbooks} workbooks, ${errors} errors, ${bad.length} bad. Slowest ${slowest} ms (seed ${slowestSeed}), at most ${memory} MB`);
+    console.log(`${workbooks} workbooks, ${errors} errors, ${others} are no .xls any more, ${bad.length} bad. Slowest ${slowest} ms (seed ${slowestSeed}), at most ${memory} MB`);
     process.exit(bad.length ? 1 : 0);
   });
 }
