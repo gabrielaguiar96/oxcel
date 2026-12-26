@@ -1001,7 +1001,8 @@ row.splice(4, 1, 'new value 1', 'new value 2');
 `spliceRows`, `insertRow`, `insertRows`, `duplicateRow` and `spliceColumns` take with them all that is about the
  cells of the sheet: merges, notes, heights, page breaks, names, data validations, conditional formats, the auto
  filter, the print area and titles, tables, pictures, and what is kept from a file, as its charts and sparklines and
- the cells that they show. A range gets bigger with what is new in the middle of it, smaller with what
+ the cells that they show, and the cells of its controls and shapes. A chart, a control or a shape of a cell that is gone
+ says `#REF!`. This is so for those of the other sheets too. A range gets bigger with what is new in the middle of it, smaller with what
  goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
  replaced: they have other values, and keep their names and rules.
 
@@ -2581,7 +2582,7 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as WordArt or pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes, text boxes and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes, text boxes, WordArt and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
 oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read. With `ignoreNodes`, what is in those nodes is not kept.
 

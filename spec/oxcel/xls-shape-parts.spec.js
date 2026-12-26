@@ -107,7 +107,9 @@ const saveOne = async (xml, how, {props = [], ...more} = {}) =>
     expect(xml).to.include('<a:prstTxWarp prst="textWave1">');
     words.props[1][1] = Buffer.from('damaged');
     const other = await save([words]);
-    expect(other.warnings).to.deep.equal([['shapes', 1]]);
+    expect(other.warnings).to.deep.equal([['shapeParts', 1]]);
+    // the old records have the words and their form too
+    expect(other.xml).to.match(/<a:prstTxWarp prst="textWave1"><a:avLst><a:gd [^]*<a:t>Big</);
   });
 
   it('that are lines hold on to the shapes of the old records', async () => {

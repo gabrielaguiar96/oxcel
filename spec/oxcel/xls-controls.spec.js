@@ -161,7 +161,7 @@ const itemOf = text => cat(u16(text.length), u8(0), Buffer.from(text, 'latin1'))
       expect(after.list.map(textOf)).to.include.members(['Press me', 'Agreed', 'Just a label']);
     });
 
-    it('stay when the .xlsx is opened and saved, and their cells follow a sheet with a new name', async () => {
+    it('stay when the .xlsx is opened and saved, and their cells follow new rows and a new name', async () => {
       const again = await open(await workbook.xlsx.writeBuffer());
       again.worksheets[0].spliceRows(1, 0, [], []);
       again.worksheets[1].name = 'New name';
@@ -171,7 +171,10 @@ const itemOf = text => cat(u16(text.length), u8(0), Buffer.from(text, 'latin1'))
         const {place: same, does: old} = after.list[i];
         // LibreOffice says that they do not move
         expect(place).to.deep.equal(same);
-        expect(does.fmlaLink).to.equal(old.fmlaLink && old.fmlaLink.replace(/^Other!/, "'New name'!"));
+        const isOther = /^Other!/.test(old.fmlaLink);
+        const down = text => text && text.replace(/\$(\d+)/g, (_all, row) => `$${Number(row) + 2}`);
+        expect(does.fmlaLink).to.equal(isOther ? old.fmlaLink.replace('Other', '\'New name\'') : down(old.fmlaLink));
+        expect(does.fmlaRange).to.equal(down(old.fmlaRange));
       });
     });
   });
