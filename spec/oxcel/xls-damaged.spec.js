@@ -4,6 +4,7 @@ const path = require('path');
 const X = require('./xls-file');
 
 const ExcelJS = verquire('exceljs');
+const {readRows, listSheets} = ExcelJS;
 const {engine} = verquire('engine');
 
 const {u8, u16, u32, cat, record} = X;
@@ -16,6 +17,16 @@ const load = async bytes => {
 };
 const failure = bytes => load(bytes).then(() => 'no error', ({message}) => message);
 const warningsOf = workbook => workbook.warnings.map(({feature, count}) => [feature, count]);
+// how many rows `readRows` gives, or its error
+const rowsOf = async (bytes, options) => {
+  let count = 0;
+  try {
+    for await (const {rows} of readRows(bytes, options)) count += rows.length;
+  } catch (error) {
+    return error;
+  }
+  return count;
+};
 // {name: {address: value}}
 const cellsOf = workbook => {
   const sheets = {};
@@ -64,22 +75,96 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
     });
   });
 
-  it('goes on after a record with a length that is not possible', async () => {
-    const bytes = X.file([X.number(0, 0, 1, 1)], {globals: GLOBALS, after: Array.from({length: 8}, () => record(0x8c, u16(1, 1)))});
-    const at = bytes.indexOf(X.xf({font: 1}));
-    bytes[at + 3] = 0x98;
-    const workbook = await load(bytes);
-    expect(cellsOf(workbook)).to.deep.equal({Sheet1: {A1: '1'}});
-    // the formats of the cells keep their numbers
-    expect(workbook.worksheets[0].getCell('A1').font.name).to.equal('Times');
-    expect(warningsOf(workbook)).to.deep.equal([['repairs', 1]]);
+  // the number at `offset` of this record gets another value
+  const change = (bytes, piece, offset, value) => {
+    const at = bytes.indexOf(piece);
+    expect(at).to.be.above(0);
+    bytes.writeUInt16LE(value, at + offset);
+    return bytes;
+  };
+  // so many records come after the last cell
+  const REST = Array.from({length: 8}, () => record(0x8c, u16(1, 1)));
+
+  describe('knows the right length of a record that has another one', () => {
+    it('if it is a cell format, and the others keep their numbers', async () => {
+      for (const size of [0x9814, 44, 2]) {
+        const bytes = X.file([X.number(0, 0, 1, 1)], {globals: [...GLOBALS, X.xf()], after: REST});
+        const workbook = await load(change(bytes, X.xf({font: 1}), 2, size));
+        expect(cellsOf(workbook)).to.deep.equal({Sheet1: {A1: '1'}});
+        expect(workbook.worksheets[0].getCell('A1').font.name).to.equal('Times');
+        expect(warningsOf(workbook)).to.deep.equal([['repairs', 1]]);
+      }
+    });
+
+    it('if it is a cell, and the one after it is there too', async () => {
+      const cells = {
+        number: [X.number(0, 0, 1), 14],
+        formula: [X.formula(0, 0, u8(0x1e, 1, 0), {result: 1}), 25],
+        text: [X.label(0, 0, '1'), 10],
+      };
+      for (const name of Object.keys(cells)) {
+        const [cell, size] = cells[name];
+        expect(cell.length, name).to.equal(size + 4);
+        const bytes = X.file([cell, X.number(1, 0, 2), ...REST]);
+        const workbook = await load(change(bytes, cell, 2, size + 18));
+        const {A1, ...others} = cellsOf(workbook).Sheet1;
+        expect([String(A1), others], name).to.deep.equal(['1', {A2: '2'}]);
+        expect(warningsOf(workbook), name).to.deep.equal([['repairs', 1]]);
+      }
+    });
   });
 
-  it('does not make a date of a number, if a part of its format is not there', async () => {
-    const cut = record(0x41e, u16(164), u16(10, 0).subarray(0, 3), Buffer.from('dd'));
-    const workbook = await load(X.file([X.number(0, 0, 5)], {globals: [X.font('Arial'), cut, X.xf({format: 164})]}));
-    expect(workbook.worksheets[0].getCell('A1').value).to.equal(5);
-    expect(warningsOf(workbook)).to.deep.equal([['styles', 1]]);
+  it('reads a formula with the number that its record had before Excel 5.0', async () => {
+    for (const kind of [0x206, 0x406]) {
+      const old = X.formula(0, 0, u8(0x1e, 3, 0), {result: 3});
+      old.writeUInt16LE(kind, 0);
+      const workbook = await open([old]);
+      expect(workbook.worksheets[0].getCell('A1').value).to.deep.equal({formula: '3', result: 3});
+      expect(warningsOf(workbook)).to.deep.equal([]);
+    }
+  });
+
+  describe('opens without a cell format or a number format', () => {
+    const DATE = X.format(164, 'dd/mm/yyyy');
+    // cut in its text, and without its number
+    const CUT = [record(0x41e, u16(164), u8(10, 0, 0), Buffer.from('dd')), record(0x41e, u16(164)), record(0x41e, u8(164))];
+    const FONTS = [X.font('Arial')];
+    const WRONG = /the format is not there or may be a wrong one, in the cell A1 of the sheet "Sheet1"$/;
+
+    it('only if no cell uses it', async () => {
+      for (const cut of CUT) {
+        const globals = [...FONTS, cut, X.xf(), X.xf({format: 164})];
+        const workbook = await load(X.file([X.number(0, 0, 5)], {globals}));
+        expect(workbook.worksheets[0].getCell('A1').value).to.equal(5);
+        expect(warningsOf(workbook)).to.deep.equal([['styles', 1]]);
+        expect(await failure(X.file([X.number(0, 0, 5, 1)], {globals}))).to.match(WRONG);
+      }
+    });
+
+    it('only if no cell uses one of those after it', async () => {
+      // one of them has another kind, so those after it have the number of the one before
+      for (const kind of [0xe2, 0x40e0]) {
+        const lost = X.xf();
+        lost.writeUInt16LE(kind, 0);
+        const globals = [...FONTS, DATE, X.xf(), lost, X.xf({format: 164}), X.xf()];
+        const workbook = await load(X.file([X.number(0, 0, 5)], {globals}));
+        expect(workbook.worksheets[0].getCell('A1').value).to.equal(5);
+        expect(workbook.warnings.map(({feature}) => feature)).to.include('styles');
+        for (const style of [1, 2, 3]) expect(await failure(X.file([X.number(0, 0, 5, style)], {globals}))).to.match(WRONG);
+        // a cell without a value too
+        expect(await failure(X.file([record(0x201, u16(0, 0, 1))], {globals}))).to.match(WRONG);
+      }
+    });
+
+    it('and with what is left of its looks', async () => {
+      const cut = record(0xe0, u16(0, 164, 1));
+      const workbook = await load(X.file([X.number(0, 0, 5, 1)], {globals: [...FONTS, DATE, X.xf(), cut, X.xf()]}));
+      expect(workbook.worksheets[0].getCell('A1').value).to.be.an.instanceof(Date);
+      expect(warningsOf(workbook)).to.deep.equal([['styles', 1]]);
+      const none = [...FONTS, X.xf(), record(0xe0, u16(0)), X.xf()];
+      expect(warningsOf(await load(X.file([X.number(0, 0, 5, 2)], {globals: none})))).to.deep.equal([['styles', 1]]);
+      expect(await failure(X.file([X.number(0, 0, 5, 1)], {globals: none}))).to.match(WRONG);
+    });
   });
 
   it('keeps the numbers of the fonts and of the names, if one of them is not good', async () => {
@@ -115,8 +200,9 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
   });
 
   // every kind of record that has no cells, cut at some places. What follows it stays where it was
-  const CELLS = new Set([0x06, 0x0a, 0x3c, 0x85, 0xbd, 0xbe, 0xd6, 0xfc, 0xfd, 0x201, 0x203, 0x204, 0x205, 0x207, 0x27e, 0x809]);
-  const FORMAT = 0x41e;
+  const CELLS = [0x06, 0x0a, 0x3c, 0x85, 0xbd, 0xbe, 0xd6, 0xfc, 0xfd, 0x201, 0x203, 0x204, 0x205, 0x207, 0x221, 0x27e, 0x4bc, 0x809];
+  // the cells need these, and what is left of a row looks like a cell
+  const NEEDED = new Set([...CELLS, 0xe0, 0x208, 0x41e]);
   ['page', 'rules', 'objects', 'controls', 'shapes', 'charts'].forEach(name => {
     it(`has its cells if a record is cut: ${name}`, async () => {
       const stream = X.workbookOf(fs.readFileSync(path.join(DATA, `${name}.xls`)));
@@ -126,7 +212,7 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
       for (let at = 0; at < stream.length; at = next) {
         const [kind, size] = [stream.readUInt16LE(at), stream.readUInt16LE(at + 2)];
         next = at + 4 + size;
-        if (CELLS.has(kind) || kind === FORMAT || size < 4 || seen.has(kind)) continue;
+        if (NEEDED.has(kind) || size < 4 || seen.has(kind)) continue;
         seen.add(kind);
         for (const left of new Set([0, Math.floor((size - 4) / 2), size - 4])) {
           const bytes = Buffer.from(stream);
@@ -142,8 +228,81 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
   });
 
   describe('gives an error', () => {
-    it('if some of its data is not there', async () => {
-      expect(await failure(X.file([record(0x203, u16(0, 0, 0))]))).to.match(/a cell is cut/);
+    const CLEAR = 'The .xls file is damaged or incomplete: ';
+    const BIG = Object.assign(Buffer.from(record(0x14, X.text16('a'))));
+    BIG.writeUInt16LE(9000, 2);
+    const whole = X.formula(1, 1, u8(0x1e, 1, 0));
+    const TEXT = cat(u8(0, 0, 0, 0, 0, 0), u16(0xffff));
+    const NOT_CELL = 'a record that is not a cell is where one should be';
+    const IN = {
+      'a cell is cut, after the cell A1': record(0x203, u16(1)),
+      'a cell is cut, in the cell B2': record(0x203, u16(1, 1, 0)),
+      // a part of its formula
+      'a cell is cut, in the cell B2 ': cat(u16(6, whole.length - 5), whole.subarray(4, -1)),
+      'a cell is cut, after the cell A1 ': record(0x4bc, u16(0, 0), u8(0, 0, 0, 1), u16(9), u8(0x1e)),
+      'the text of a cell is not there, in the cell B2': X.shared(1, 1, 7),
+      'the text of a formula is not there, in the cell B2': X.formula(1, 1, u8(0x1e, 1, 0), {result: TEXT}),
+      'the text of a formula is not there, in the cell B2 ': cat(X.formula(1, 1, u8(0x1e, 1, 0), {result: TEXT}), X.formula(2, 1, u8(0x1e, 1, 0))),
+      // of a kind that Excel does not have, that is of the workbook, or that has two bytes
+      [`${NOT_CELL}, after the cell A1`]: record(0x4203, u16(1, 1, 0), X.f64(1)),
+      [`${NOT_CELL}, after the cell A1 `]: record(0xfc, u16(1, 1, 0), X.f64(1)),
+      [`${NOT_CELL}, after the cell A1  `]: record(0xdd, u16(1, 1, 0), X.f64(1)),
+      // or that has the place of a cell, which only the next one shows
+      [`${NOT_CELL}, in the cell F6`]: record(0x23e, u16(1, 1, 0), X.f64(1)),
+      [`${NOT_CELL}, in the cell A1`]: record(0x3c, u16(1, 1, 0), X.f64(1)),
+      'a text is not that of a formula, in the cell A1': record(0x207, u16(1, 1, 0), X.f64(1)),
+      'the end is not where it should be, after the cell A1': record(0x0a, u16(1, 1, 0), X.f64(1)),
+      'a record has a wrong length, after the cell A1': BIG,
+      'a record has a wrong length, after the cell A1 ': cat(u16(0x203, 15, 1, 1, 0), X.f64(1), u8(1, 2, 3)),
+      'the format is not there or may be a wrong one, in the cell B2': X.number(1, 1, 5, 2),
+    };
+
+    it('that says the sheet and the cell, if some of its data is not there', async () => {
+      for (const what of Object.keys(IN)) {
+        const sheets = [{name: 'good', records: [X.number(0, 0, 1)]}, {name: 'a "b"\n1', records: [X.number(0, 0, 1), IN[what], X.number(5, 5, 1)]}];
+        const bytes = X.container({Workbook: X.stream({globals: GLOBALS, sheets})});
+        const error = await load(bytes).then(() => ({}), found => found);
+        expect(error.message).to.equal(`${CLEAR}${what.trim()} of the sheet "a "b"\n1"`);
+        expect(error.part).to.equal('Workbook/a "b"\n1');
+        // the other sheet is whole
+        const {code, part, message} = await rowsOf(bytes);
+        expect({code, part, message}).to.deep.equal({code: 'OXCEL_INVALID_FILE', part: error.part, message: error.message});
+        expect(await rowsOf(bytes, {sheets: ['good']})).to.equal(1);
+      }
+    }).timeout(60000);
+
+    it('that says the part, if something that all of the sheets need is not there', async () => {
+      const strange = (kind, data) => record(kind | 0x4000, data);
+      const good = {name: 'a', records: [X.number(0, 0, 1)]};
+      const cases = [
+        [{globals: [...GLOBALS, record(0x22, u8(1))]}, /the first year of its dates is cut$/],
+        [{globals: [...GLOBALS, strange(0x22, u16(1)), record(0x0e, u16(1))]}, /the first year of its dates is not there$/],
+        [{globals: [GLOBALS[0], record(0xe0, u16(0, 0, 1), Buffer.alloc(10)), record(0x5c, u8(0)), strange(0x42, u16(1251))], version: 0x500}, /the kind of its characters is not there$/],
+        [{after: [record(0x0a, u16(1))]}, /the end is not where it should be$/],
+        [{globals: [...GLOBALS, record(0x42)], version: 0x500}, /the kind of its characters is cut$/],
+        [{after: [record(0xfc, u32(1, 1), u16(5), u8(8))]}, /the list of texts is cut$/],
+        [{globals: [...GLOBALS, BIG]}, /a record has a wrong length$/],
+      ];
+      for (const [more, message] of cases) {
+        const error = await load(X.container({Workbook: X.stream({globals: GLOBALS, sheets: [good], ...more})})).then(() => ({}), found => found);
+        expect(error.message).to.match(message);
+        expect(error.part).to.equal('Workbook');
+      }
+    });
+
+    it('if a sheet is not in the list of sheets', async () => {
+      const sheets = ['a', 'b', 'c'].map(name => ({name, records: [X.number(0, 0, 1)]}));
+      const stream = X.stream({globals: GLOBALS, sheets});
+      const at = stream.indexOf(cat(u16(0x85, 9))) + 13;
+      expect(stream.readUInt16LE(at)).to.equal(0x85);
+      const strange = Buffer.from(stream);
+      strange.writeUInt16LE(0x4085, at);
+      expect(await failure(X.container({Workbook: strange}))).to.equal(`${CLEAR}a sheet is not in the list of sheets`);
+      expect(await listSheets(X.container({Workbook: strange})).catch(({code}) => code)).to.equal('OXCEL_INVALID_FILE');
+      // the first one has the second one inside
+      const long = Buffer.from(stream);
+      long.writeUInt16LE(9 + 13, at - 11);
+      expect(await failure(X.container({Workbook: long}))).to.equal(`${CLEAR}the list of sheets has a wrong length`);
     });
 
     it('that says what the file is, if it is of another program or too old', async () => {

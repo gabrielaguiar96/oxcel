@@ -515,14 +515,10 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
     });
 
-    it('keeps the value if the size of the formula is wrong', async () => {
-      const whole = X.formula(0, 0, u8(0x1e, 1, 0), {result: 5});
-      const long = Buffer.from(whole);
+    it('give an error if a part of the formula is not there', async () => {
+      const long = X.formula(0, 0, u8(0x1e, 1, 0), {result: 5});
       long.writeUInt16LE(500, 4 + 20);
-      const none = record(0x06, whole.subarray(4, 24));
-      const sheet = await sheetOf([long, record(0x06, u16(1, 0, 0), none.subarray(10))]);
-      expect(sheet.getCell('A1').value).to.equal(5);
-      expect(sheet.getCell('A2').value).to.equal(5);
+      expect(await failure(X.file([long]))).to.match(/a cell is cut, in the cell A1/);
     });
   });
 

@@ -486,7 +486,7 @@ describe('what an .xls has around its cells', () => {
         condition(1, '', 1, 9, 1, 1),
         condition(0, 'low,high', 1, 9, 2, 2),
       ];
-      const {workbook, sheet} = await save(records, {globals: [X.font('Arial'), X.xf(), record(0x0e, u16(0))]});
+      const {workbook, sheet} = await save(records, {globals: [X.font('Arial'), X.xf(), record(0x22, u16(0)), record(0x0e, u16(0))]});
       expect(sheet.model.preserved.elements).to.deep.equal([
         '<sortState caseSensitive="1" ref="A2:D10"><sortCondition descending="1" ref="B2:B10"/><sortCondition ref="C2:C10" customList="low,high"/></sortState>',
       ]);

@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 const REFUSED: &str = "REFUSED ";
 const TOO_BIG: &str = "TOO BIG ";
 const OVER: &str = "OVER ";
+const DAMAGED: &str = "DAMAGED ";
 
 /// Threads for this library only. Many reads and writes at the same time share them, so the
 /// process never has more of them than OXCEL_THREADS or the CPUs that the container may use
@@ -67,7 +68,18 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
     .unwrap_or_else(|_| kinds::refuse("the engine panicked"));
     result.map_err(|fail| match fail {
         Fail::Refused(why) => Error::from_reason(format!("{REFUSED}{why}")),
-        Fail::Error(message) | Fail::Damaged(message) => Error::from_reason(message),
+        Fail::Error(message) => Error::from_reason(message),
+        Fail::Damaged(damage) => {
+            // the name of a sheet may have any character
+            let mut json = format!("{DAMAGED}[");
+            xls_text::quote(&format!("The .xls file is damaged or incomplete: {}", damage.what), &mut json);
+            if let Some(part) = damage.part {
+                json.push(',');
+                xls_text::quote(&part, &mut json);
+            }
+            json.push(']');
+            Error::from_reason(json)
+        }
         Fail::TooBig(total) => Error::from_reason(format!("{TOO_BIG}{total}")),
         Fail::Over(limit) => Error::from_reason(format!("{OVER}{limit}")),
     })
