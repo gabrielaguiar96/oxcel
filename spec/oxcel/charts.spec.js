@@ -188,6 +188,13 @@ describe('charts by code', () => {
       }
     });
 
+    it('that are dates are texts where a chart has only texts', async () => {
+      const rows = [['Shop', day(2026, 0), new Date(Date.UTC(2026, 1, 1, 13, 30))], ['North', 1, 2], [day(2026, 2), 3, 4]];
+      const series = seriesOf(await xmlOf({type: 'column', data: 'A1:C3'}, RANGE, rows));
+      expect(series.map(({name}) => name[1])).to.deep.equal([['2026-01-01'], ['2026-02-01 13:30']]);
+      expect(series[0].categories[1]).to.deep.equal(['North', '2026-03-01']);
+    });
+
     it('make no cell and no row', async () => {
       const {workbook, sheet} = sample({type: 'column', data: 'A1:C40'}, 'F2');
       await workbook.xlsx.writeBuffer();
