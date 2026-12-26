@@ -59,6 +59,8 @@ pub struct Sheet {
     /// what can be long: the shapes and the comments
     pub more: String,
     pub background: Option<Medium>,
+    /// the pictures of the shapes that Excel 2007 wrote once more
+    pub media: Vec<Medium>,
     pub cells: read::Sheet,
     /// position in `cells.rows`, height, flags and style
     pub rows: Vec<u32>,
@@ -1371,9 +1373,10 @@ fn sheet<'a>(
     }
     not_read.json(&mut meta);
     meta.push('}');
+    let mut media = Vec::new();
     let more = format!(
         "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
-        drawing.json(budget)?,
+        drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
         rules.validations,
@@ -1391,6 +1394,7 @@ fn sheet<'a>(
         meta,
         more,
         background,
+        media,
         cells: out,
         rows: row_info,
         merges,

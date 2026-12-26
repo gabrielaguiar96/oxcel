@@ -1023,7 +1023,17 @@ export interface ImagePosition {
 }
 
 /** Columns stand and bars lie */
-export type ChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
+export type ChartType =
+	| 'column'
+	| 'bar'
+	| 'line'
+	| 'area'
+	| 'pie'
+	| 'doughnut'
+	| 'scatter'
+	| 'bubble'
+	| 'radar'
+	| 'stock';
 
 /** `'#C00000'`, or as in the style of a cell */
 export type ChartColor = string | (Partial<Color> & { tint?: number });
@@ -1065,14 +1075,16 @@ export interface ChartLabels {
 	series?: boolean;
 	/** Only in a pie and a doughnut */
 	percent?: boolean;
+	/** Only in a `bubble` chart */
+	size?: boolean;
 	legendKey?: boolean;
 	/** Between the parts of a label */
 	separator?: string;
 	/**
 	 * - `column` and `bar`: `outsideEnd` (not if they are stacked), `insideEnd`, `center`, `insideBase`
-	 * - `line` and `scatter`: `above`, `below`, `left`, `right`, `center`
+	 * - `line`, `scatter`, `bubble` and `stock`: `above`, `below`, `left`, `right`, `center`
 	 * - `pie`: `bestFit`, `outsideEnd`, `insideEnd`, `center`
-	 * - `area` and `doughnut`: only where Excel puts them
+	 * - `area`, `doughnut` and `radar`: only where Excel puts them
 	 */
 	position?: 'center' | 'insideEnd' | 'insideBase' | 'outsideEnd' | 'bestFit' | 'above' | 'below' | 'left' | 'right';
 	numFmt?: string;
@@ -1100,16 +1112,53 @@ export interface ChartPoint {
 	explosion?: number;
 }
 
+/** A line that shows where the values of a series go. Not for a series on top of others */
+export interface ChartTrendline {
+	type: 'linear' | 'exponential' | 'logarithmic' | 'power' | 'polynomial' | 'movingAverage';
+	/** Of a `polynomial`, from 2 to 6 @default 2 */
+	order?: number;
+	/** Of a `movingAverage`, from 2 to 255 @default 2 */
+	period?: number;
+	/** How far it goes on after the last value, in categories or in units of X. Not for a `movingAverage` */
+	forward?: number;
+	/** The same before the first value */
+	backward?: number;
+	/** Where it crosses the axis of the values. For `linear`, `exponential` and `polynomial` */
+	intercept?: number;
+	/** Writes its equation in the chart */
+	equation?: boolean;
+	rSquared?: boolean;
+	/** In the legend */
+	name?: string;
+	line?: ChartLine;
+}
+
+export interface ChartErrorBars {
+	type: 'fixed' | 'percentage' | 'standardDeviation' | 'standardError' | 'custom';
+	/** For `fixed`, `percentage` and `standardDeviation`, that need it */
+	value?: number;
+	/** Cells with the length of each bar, for `custom` */
+	plus?: string;
+	minus?: string;
+	/** @default 'both' */
+	direction?: 'both' | 'plus' | 'minus';
+	/** @default true */
+	endCap?: boolean;
+	line?: ChartLine;
+}
+
 /**
  * Cells are a text: `A2:A13` of the sheet with the chart, `Data!A2:A13`, `'My sheet'!A2:A13`, whole
  * columns (`Data!B:B`) or the column of a table (`Sales[Total]`)
  */
 export interface ChartSeries {
 	name?: ChartText;
-	/** In a `scatter` these are the values of X, and it needs them */
+	/** In a `scatter` and a `bubble` these are the values of X, and they need them */
 	categories?: string;
 	/** Needed, if the chart has no `data` */
 	values?: string;
+	/** The cells with the sizes of the bubbles. A `bubble` needs them */
+	sizes?: string;
 	/** Another type than the one of the chart. `column`, `line` and `area` go together */
 	type?: ChartType;
 	/** @default 'primary' */
@@ -1122,6 +1171,10 @@ export interface ChartSeries {
 	labels?: boolean | ChartLabels;
 	points?: ChartPoint[];
 	explosion?: number;
+	trendline?: ChartTrendline;
+	errorBars?: ChartErrorBars;
+	/** Along X, for a `scatter` and a `bubble` */
+	xErrorBars?: ChartErrorBars;
 }
 
 export interface ChartAxis {
@@ -1164,7 +1217,8 @@ export interface ChartOptions {
 	grouping?: 'stacked' | 'percentStacked';
 	/**
 	 * A range with the names of the series in its first row and the categories in its first column, or
-	 * the name of a table. A range of one column has no categories
+	 * the name of a table. A range of one column has no categories. In a `bubble` chart the first column is
+	 * X, and then come two for each series: the values and the sizes
 	 */
 	data?: string;
 	/** @default 'columns' */
@@ -1195,6 +1249,10 @@ export interface ChartOptions {
 	holeSize?: number;
 	/** Of a pie or a doughnut, in degrees */
 	firstSliceAngle?: number;
+	/** The size of the bubbles, in %, from 0 to 300 @default 100 */
+	bubbleScale?: number;
+	/** `standard` has only lines, and `marker` points too @default 'standard' */
+	radarStyle?: 'standard' | 'marker' | 'filled';
 	/** @default 'gap' */
 	emptyCells?: 'gap' | 'zero' | 'connect';
 	/** @default false */
@@ -1210,7 +1268,9 @@ export type ChartRange =
 	| { editAs?: 'oneCell' | 'twoCell' | 'absolute'; tl: ImageAnchor; br: ImageAnchor }
 	| { editAs?: 'oneCell' | 'twoCell' | 'absolute'; tl: ImageAnchor; ext?: ImagePosition['ext'] };
 
+/** A chart of `addChart` */
 export interface Chart {
+	readonly isFromFile: false;
 	readonly type: ChartType;
 	readonly name: string | undefined;
 	readonly worksheet: Worksheet;
@@ -1218,6 +1278,48 @@ export interface Chart {
 	options: ChartOptions;
 	/** Where it is. It has `br` or `ext` */
 	range: { tl: Anchor; br?: Anchor; ext?: ImagePosition['ext']; editAs?: string };
+}
+
+export interface FileChartSeries {
+	/** That of `addChart`, or the one of the file if it has no such type: `bar3D`, `surface`, `waterfall`... */
+	readonly type: ChartType | (string & {});
+	readonly name?: string | { formula: string };
+	/** The values of X in a `scatter` and a `bubble` */
+	readonly categories?: string;
+	readonly values?: string;
+	readonly sizes?: string;
+}
+
+/**
+ * A chart that came with the file. It stays in the file as it is, and here it can only be read. The cells
+ * and the sheets are those of now
+ */
+export interface FileChart {
+	readonly isFromFile: true;
+	readonly name: string | undefined;
+	/** The one of its first series */
+	readonly type: ChartType | (string & {}) | undefined;
+	readonly title: string | { formula: string } | undefined;
+	readonly series: FileChartSeries[];
+	readonly worksheet: Worksheet;
+	/** A copy. `undefined` if the chart is not at a cell */
+	readonly range:
+		| {
+				readonly tl: Readonly<Anchor>;
+				readonly br?: Readonly<Anchor>;
+				readonly ext?: Readonly<ImagePosition['ext']>;
+				readonly editAs: string;
+		  }
+		| undefined;
+	readonly options: undefined;
+}
+
+/** A sheet that is only a chart, of `addChartsheet` */
+export interface Chartsheet {
+	name: string;
+	state: WorksheetState;
+	properties: { tabColor?: ChartColor };
+	readonly chart: Pick<Chart, 'isFromFile' | 'type' | 'name' | 'options'>;
 }
 
 export interface ImageHyperlinkValue {
@@ -1704,9 +1806,10 @@ export interface Worksheet {
 	 */
 	addChart(chart: ChartOptions, range: ChartRange): Chart;
 
-	/** The charts of `addChart`. Those that came with a file are kept, and are not in this list */
-	getCharts(): Chart[];
+	/** The charts that came with the file, that can only be read, and then those of `addChart` */
+	getCharts(): Array<Chart | FileChart>;
 
+	/** For a chart of `addChart`. One that came with the file is an error */
 	removeChart(chart: Chart): void;
 
 	commit(): void;
@@ -2270,6 +2373,21 @@ export class Workbook {
 	 * Add a new worksheet and return a reference to it
 	 */
 	addWorksheet(name?: string, options?: Partial<AddWorksheetOptions>): Worksheet;
+
+	/**
+	 * Add a sheet that is only a chart, after the sheets that there are now. Its cells need the name of
+	 * their sheet: `Data!A1:C13`. In a `WorkbookWriter` this is an error
+	 */
+	addChartsheet(
+		name: string,
+		chart: ChartOptions,
+		options?: { state?: WorksheetState; properties?: { tabColor?: ChartColor } }
+	): Chartsheet;
+
+	/** Those of `addChartsheet`. The ones that came with a file are kept, and are not in this list */
+	readonly chartsheets: Chartsheet[];
+
+	removeChartsheet(chartsheet: Chartsheet): void;
 
 	removeWorksheetEx(worksheet: Worksheet): void;
 	/**

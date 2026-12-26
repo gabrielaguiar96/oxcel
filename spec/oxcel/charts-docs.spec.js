@@ -43,6 +43,14 @@ const makeBook = () => {
     columns: [{name: 'Client'}, {name: 'Total'}],
     rows: [['Ana', 10], ['Bia', 20], ['Caio', 15], ['Davi', 5]],
   });
+  workbook.addWorksheet('Prices').addRows([
+    ['Day', 'Volume', 'Open', 'High', 'Low', 'Close'],
+    ['Mon', 1000, 50, 58, 48, 55],
+    ['Tue', 1500, 55, 57, 45, 47],
+    ['Wed', 1200, 47, 54, 46, 53],
+    ['Thu', 900, 53, 60, 52, 59],
+    ['Fri', 1700, 59, 61, 51, 52],
+  ]);
   return {workbook, sheet};
 };
 
@@ -52,15 +60,21 @@ describe('the documentation of charts', () => {
   it('has examples that make good files', async () => {
     const {workbook, sheet} = makeBook();
     const normal = examples.filter(code => !code.includes('WorkbookWriter'));
-    expect(normal.length).to.equal(5);
+    expect(normal.length).to.equal(10);
+    const said = [];
     let count = 0;
     for (const code of normal) {
       await run(code, {ExcelJS, workbook, sheet});
-      if (!code.includes('removeChart')) count++;
+      if (code.includes('sheet.addChart(') && !code.includes('sheet.removeChart(')) count++;
       expect(sheet.getCharts().length).to.equal(count);
     }
     const buffer = await workbook.xlsx.writeBuffer();
-    expect((await chartsOf(buffer)).length).to.equal(4);
+    // and one in a sheet of its own
+    expect((await chartsOf(buffer)).length).to.equal(8);
+    const again = new ExcelJS.Workbook();
+    await again.xlsx.load(buffer);
+    await run(normal.find(code => code.includes('isFromFile')), {sheet: again.getWorksheet('Data'), console: {log: (...args) => said.push(args)}});
+    expect(said[0].slice(0, 2)).to.deep.equal(['Chart 1', 'column']);
     // to look at them: CHARTS_FILE=charts.xlsx npx mocha ...
     if (process.env.CHARTS_FILE) fs.writeFileSync(process.env.CHARTS_FILE, buffer);
   });
