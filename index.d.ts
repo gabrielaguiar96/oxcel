@@ -349,9 +349,10 @@ export interface CellRichTextValue {
 
 export interface CellHyperlinkValue {
 	/**
-	 * `cell.text` gives it as a string always
+	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
+	 * has more than one font. `cell.text` is a string always
 	 */
-	text: string | CellRichTextValue;
+	text: string;
 	hyperlink: string;
 	tooltip?: string;
 }

@@ -35,7 +35,7 @@ describe('links', () => {
     // a formula is worth more than its link
     expect(row.getCell(4).formula).to.equal('A1');
     expect(linksOf(await partOf(workbook, SHEET))).to.equal(
-      '<hyperlink ref="A1" location="T!B2"/><hyperlink ref="B1" location="&apos;My sheet&apos;!A1:B2"/><hyperlink ref="C1" location="name"/>'
+      '<hyperlink ref="A1" tooltip="tip" location="T!B2"/><hyperlink ref="B1" location="&apos;My sheet&apos;!A1:B2"/><hyperlink ref="C1" location="name"/>'
     );
     expect(await partOf(workbook, RELS)).to.equal(undefined);
   });
@@ -75,6 +75,25 @@ describe('links', () => {
     expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1', 'ref="B1', 'ref="D1', 'ref="A4', 'ref="A5']);
   });
 
+  it('keeps the tooltip', async () => {
+    const links = [
+      '<hyperlink ref="A1" r:id="rId1" tooltip="a &amp; b"/>',
+      '<hyperlink ref="B1" tooltip="place" location="T!A1"/>',
+      '<hyperlink ref="A2:B2" r:id="rId2" tooltip="many"/>',
+    ].join('');
+    const workbook = await load(await withLinks(links, [['a', 'b'], ['c', 'd']], ['http://a.b/', 'http://c.d/']));
+    const cells = ['A1', 'B1', 'A2', 'B2'];
+    const values = book => cells.map(address => book.getWorksheet('S').getCell(address).value);
+    const expected = [
+      {text: 'a', hyperlink: 'http://a.b/', tooltip: 'a & b'},
+      {text: 'b', hyperlink: '#T!A1', tooltip: 'place'},
+      {text: 'c', hyperlink: 'http://c.d/', tooltip: 'many'},
+      {text: 'd', hyperlink: 'http://c.d/', tooltip: 'many'},
+    ];
+    expect(values(workbook)).to.deep.equal(expected);
+    expect(values(await load(await workbook.xlsx.writeBuffer()))).to.deep.equal(expected);
+  });
+
   it('reads many links of whole columns in little time', async () => {
     const links = Array.from({length: 20000}, (_k, i) => `<hyperlink ref="A${i + 1}:XFD1048576" location="T!A${i + 1}"/>`).join('');
     const rows = Array.from({length: 2000}, (_k, i) => [i, 'x']);
@@ -94,7 +113,7 @@ describe('links', () => {
     await workbook.commit();
     const again = await load(Buffer.concat(chunks));
     const xml = await partOf(again, SHEET);
-    expect(linksOf(xml)).to.equal('<hyperlink ref="A1" location="S!A2"/><hyperlink ref="B1" r:id="rId1"/>');
+    expect(linksOf(xml)).to.equal('<hyperlink ref="A1" tooltip="tip" location="S!A2"/><hyperlink ref="B1" r:id="rId1"/>');
     expect(again.getWorksheet('S').getCell('B1').hyperlink).to.equal(PAGE);
   });
 });
