@@ -92,7 +92,7 @@ describe('compact rows', () => {
         () => change(ws.getRow(1 + int(6)), pick()),
         () => change(ws.getColumn(1 + int(4)), pick()),
         () => ws.addRow([1, 'a', null, true]),
-        () => ws.spliceRows(1 + int(4), 1),
+        () => ws.spliceRows(1 + int(4), 1, [2, 'b']),
       ];
       for (let i = 0; i < 40; i++) {
         steps[int(steps.length)]();

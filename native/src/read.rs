@@ -527,7 +527,7 @@ fn parse_cell(
         Some(col) if has_left => col + 1,
         _ => 1,
     };
-    let (mut col, mut style, mut t) = (next, 0, T::Number);
+    let (mut col, mut style, mut t, mut has_metadata) = (next, 0, T::Number, false);
     attributes(tag, |name, value| {
         match name {
             b"r" => {
@@ -554,6 +554,7 @@ fn parse_cell(
                     _ => T::Number,
                 }
             }
+            b"cm" => has_metadata = true,
             _ => {}
         }
         Ok(())
@@ -711,6 +712,10 @@ fn parse_cell(
 
         // attributes that a cell without a formula keeps
         known &= share.is_none() || has_formula;
+        // more attributes than a Share has: a data table, or an array that may be dynamic
+        if let (false, Some(kind)) = (is_stream, share.as_ref().and_then(|share| share.kind.as_deref())) {
+            known &= kind != "dataTable" && !(has_metadata && kind == "array");
+        }
 
         if !known {
             kind = XML;

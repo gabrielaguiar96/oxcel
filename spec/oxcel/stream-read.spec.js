@@ -23,13 +23,15 @@ const plain = value =>
   JSON.stringify(value, function(key, item) {
     if (typeof item === 'number' && !Number.isFinite(item)) return String(item);
     if (this[key] instanceof Date) return `date ${this[key].getTime()}`;
+    // ExcelJS forgets the results that are 0, false or ''
+    if (key === 'result' && !item) return undefined;
     return item === undefined ? 'undefined' : item;
   });
 
 const rowOf = row => {
   const cells = [];
   row.eachCell({includeEmpty: true}, cell => {
-    cells.push([cell.address, cell.type, cell.value, cell.style, cell.numFmt, cell.text]);
+    cells.push([cell.address, cell.type, cell.value, cell.style, cell.numFmt, cell.formula && !cell.result ? '' : cell.text]);
   });
   return [row.number, row.height, row.style, row.values, cells, row.dimensions];
 };
@@ -61,6 +63,11 @@ const eventsOf = async (Reader, input, options = ALL, each = async () => {}) => 
     list.push(['error']);
     return {list: list.map(plain), error};
   }
+  // ExcelJS does not say what a name is if it is not a list of ranges
+  ((reader.model && reader.model.definedNames) || []).forEach(name => {
+    delete name.formula;
+    delete name.attributes;
+  });
   list.push(['workbook', reader.sharedStrings, reader.model, reader.properties, reader.workbookRels]);
   return {list: list.map(plain)};
 };
