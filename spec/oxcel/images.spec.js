@@ -87,3 +87,87 @@ describe('the picture of each place', () => {
     });
   });
 });
+
+describe('the place of a picture', () => {
+  it('does not make rows or columns', () => {
+    const {ws, add} = create();
+    const id = add(PNG);
+    ws.addImage(id, {tl: {col: 9.5, row: 9.5}, br: {col: 12.5, row: 15.5}});
+    ws.addImage(id, {tl: {col: 2, row: 40}, ext: {width: 9, height: 9}});
+    ws.getImages().forEach(({range: {tl}}) => [tl.col, tl.row, tl.colWidth, tl.rowHeight]);
+    expect(ws.columnCount).to.equal(0);
+    expect(ws.rowCount).to.equal(0);
+    expect(ws.columns).to.equal(null);
+  });
+
+  // [col, row] => the pixels from the start of the cell
+  const offsets = (ws, col, row) => {
+    ws.addImage(0, {tl: {col, row}, ext: {width: 9, height: 9}});
+    const {tl} = ws.getImages().pop().range;
+    expect(tl.col).to.be.closeTo(col, 1e-5);
+    expect(tl.row).to.be.closeTo(row, 1e-5);
+    return [tl.nativeColOff / 9525, tl.nativeRowOff / 9525].map(n => +n.toFixed(2));
+  };
+
+  it('is a part of the size of the cell', () => {
+    const {ws} = create();
+    // the midpoint of A1
+    expect(offsets(ws, 0.5, 0.5)).to.deep.equal([32, 10]);
+    // 20.7109375 is the width that Excel gives to 150 pixels
+    ws.getColumn(2).width = 20.7109375;
+    ws.getRow(2).height = 75;
+    expect(offsets(ws, 1.5, 1.5)).to.deep.equal([72.5, 50]);
+    ws.getColumn(3).hidden = true;
+    ws.getRow(3).hidden = true;
+    ws.addImage(0, {tl: {col: 2.5, row: 2.5}, ext: {width: 9, height: 9}});
+    const {tl} = ws.getImages().pop().range;
+    expect([tl.col, tl.row, tl.nativeColOff, tl.nativeRowOff]).to.deep.equal([2, 2, 0, 0]);
+  });
+
+  it('knows the default size of the sheet', () => {
+    const {ws} = create({properties: {defaultColWidth: 20.7109375, defaultRowHeight: 30}});
+    expect(offsets(ws, 5.5, 5.5)).to.deep.equal([72.5, 20]);
+  });
+});
+
+describe('the axes of a sheet', () => {
+  const Axis = verquire('utils/axis');
+  const {SheetSizes} = verquire('utils/sheet-sizes');
+
+  it('find the same places as a walk over all the cells', () => {
+    let seed = 7;
+    const random = n => (seed = (seed * 48271) % 2147483647) % n;
+    for (let round = 0; round < 200; round++) {
+      const count = 1 + random(12);
+      const size = random(4) ? 10 : 0;
+      const all = Array.from({length: count}, () => (random(2) ? size : random(3) * 7));
+      const special = all.map((own, i) => [i, own]).filter(([, own]) => own !== size);
+      const axis = new Axis(size, count, special);
+      const starts = all.map((_, i) => all.slice(0, i).reduce((a, b) => a + b, 0));
+      const total = all.reduce((a, b) => a + b, 0);
+      all.forEach((own, i) => {
+        expect(axis.sizeAt(i)).to.equal(own);
+        expect(axis.startOf(i)).to.equal(starts[i]);
+        expect(axis.positionOf(i, 5)).to.equal(starts[i] + Math.min(5, own));
+      });
+      for (let position = 0; position < total; position++) {
+        const index = starts.findIndex((start, i) => start <= position && position < start + all[i]);
+        expect(axis.at(position), `${all} at ${position}`).to.deep.equal({index, offset: position - starts[index]});
+      }
+      expect(axis.at(total + 5)).to.deep.equal({index: count - 1, offset: all[count - 1]});
+    }
+  });
+
+  it('know the rows of a file that nobody asked for', async () => {
+    const {wb, ws} = create();
+    for (let i = 11; i <= 100; i++) ws.getCell(i, 1).value = i;
+    ws.getRow(50).height = 75;
+    ws.getRow(60).hidden = true;
+    ws.getRow(70).height = 75;
+    const sheet = (await load(await wb.xlsx.writeBuffer())).worksheets[0];
+    sheet.getRow(70).height = 150;
+    const {rows} = new SheetSizes(sheet);
+    expect(rows.startOf(200) / 9525).to.equal(196 * 20 + 100 + 200 + 20);
+    expect(sheet.getRow(50).height).to.equal(75);
+  });
+});
