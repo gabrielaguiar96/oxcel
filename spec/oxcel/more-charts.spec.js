@@ -531,7 +531,9 @@ describe('more charts by code', () => {
         anchors.forEach(anchor => expect(file.text(file.drawingOf('Data'))).to.contain(anchor));
       });
       expect(asked.names).to.deep.equal(silent.names);
-      asked.names.forEach(name => expect(asked.text(name), name).to.equal(silent.text(name)));
+      // this one has the time of the reading
+      const others = asked.names.filter(name => name !== 'docProps/core.xml');
+      others.forEach(name => expect(asked.text(name), name).to.equal(silent.text(name)));
     });
   });
 });
