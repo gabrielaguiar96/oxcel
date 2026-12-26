@@ -368,7 +368,10 @@ const one = async (book, change) => {
         [[wrong(7), 3], 'containsMixedTypes="1" containsNumber="1" containsInteger="1" minValue="3" maxValue="3"'],
         [[day(2024, 2, 28), day(2024, 1, 31)], 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0" minDate="2024-01-31T00:00:00" maxDate="2024-02-29T00:00:00"'],
         [[day(2023, 12, 31), NIL], 'containsNonDate="0" containsDate="1" containsString="0" containsBlank="1" minDate="2023-12-31T00:00:00" maxDate="2024-01-01T00:00:00"'],
-        [[day(2024, 5, 1, 8, 30, 5), day(1900, 1, 0, 12)], 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0" minDate="1899-12-31T12:00:00" maxDate="2024-05-01T08:30:05"'],
+        [[day(2024, 5, 1, 8, 30, 5), day(1900, 1, 0, 12)], 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0" minDate="1899-12-30T12:00:00" maxDate="2024-05-01T08:30:05"'],
+        // a sheet has February 29 in 1900, and an .xlsx has the real days
+        [[day(1900, 1, 1, 6), day(1900, 2, 1, 6)], 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0" minDate="1899-12-31T06:00:00" maxDate="1900-01-31T06:00:00"'],
+        [[day(1900, 2, 29, 6), day(1900, 3, 1, 6)], 'containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0" minDate="1900-02-28T06:00:00" maxDate="1900-03-01T06:00:00"'],
         [['x'.repeat(256), 'b'], 'longText="1"'],
       ];
       for (const [values, wanted] of cases) {
@@ -428,6 +431,37 @@ const one = async (book, change) => {
       const {parts, warnings} = await open(bookOf({views: []}));
       expect(warnings).to.deep.equal([]);
       expect(parts['xl/pivotCache/pivotCacheRecords1.xml']).to.contain('<n v="20.5"/>');
+      // the same with a pivot table of other data
+      const second = {'0002': cacheOf({fields: FIELDS, rows: [[u8(1), 77, 1]], id: 2})};
+      const both = await open(bookOf({caches: second, sources: [sourceOf(), sourceOf({id: 2})]}));
+      expect(both.warnings).to.deep.equal([]);
+      expect(both.parts['xl/pivotCache/pivotCacheRecords2.xml']).to.contain('<n v="77"/>');
+      const without = await open(bookOf({caches: second, sources: [sourceOf(), sourceOf({id: 2, kind: 2, place: Buffer.alloc(0)})]}));
+      expect(without.warnings).to.deep.equal([['pivotCaches', 1]]);
+      expect(Object.keys(pivotsOf(without.parts))).to.deep.equal(['Pivot']);
+    });
+
+    // The .xlsx of Excel has `par` only in the field with the dates, and it is the last of the groups
+    it('days in months, quarters and years', async () => {
+      const range = period => cat(record(0xd8, u16(3 | (period << 2))), value(day(2024, 1, 1)), value(day(2025, 1, 1)), record(0xcc, u16(1)));
+      const dates = (quarters, years) => [
+        field('Day', {items: [day(2024, 5, 1)], groups: ['<', 'May', '>'], range: range(5), parent: quarters}),
+        field('Amount'),
+        field('Quarters', {groups: ['<', 'Q2', '>'], range: range(6), parent: years}),
+        field('Years', {groups: ['<', '2024', '>'], range: range(7)}),
+      ];
+      const fieldsOf = fields => ({caches: {'0001': cacheOf({fields, columns: 2, rows: [[u8(0), 1]]})}, views: []});
+      // LibreOffice says the next one, and the years may be there at once
+      for (const [quarters, years] of [[2, 3], [3, undefined]]) {
+        const {parts, warnings} = await open(bookOf(fieldsOf(dates(quarters, years))));
+        expect(warnings).to.deep.equal([]);
+        const cache = treeOf(parts['xl/pivotCache/pivotCacheDefinition1.xml']);
+        const groups = childrenOf(cache, 'cacheFields').map(node => (child(node, 'fieldGroup') || {}).attributes);
+        expect(groups).to.deep.equal([{par: '3', base: '0'}, undefined, {base: '0'}, {base: '0'}]);
+      }
+      const round = dates(2, 3);
+      round[3] = field('Years', {groups: ['<', '2024', '>'], range: range(7), parent: 2});
+      expect((await open(bookOf(fieldsOf(round)))).warnings).to.deep.equal([['pivotCaches', 1]]);
     });
 
     it('without a copy of the data', async () => {
@@ -469,6 +503,11 @@ const one = async (book, change) => {
       const newer = await one(bookOf({caches: old, views, sources: [sourceOf({more: real})]}));
       expect(newer.cache.attributes).to.include({createdVersion: '3', minRefreshableVersion: '3'});
       expect(newer.cache.attributes).not.to.have.any.keys('invalid', 'enableRefresh', 'upgradeOnRefresh');
+      // a word of Excel 2007 that only says no leaves it to the old record
+      const silent = [view({...VIEW, tag: [0, 0, 3, 0]})];
+      expect((await one(bookOf({views: silent}))).cache.attributes).not.to.have.any.keys('enableRefresh');
+      const never = await one(bookOf({views: silent, caches: {'0001': cacheOf({fields: FIELDS, rows: ROWS, flags: 1})}}));
+      expect(never.cache.attributes).to.include({enableRefresh: '0'});
       // a program that did not know the last record wrote after it
       const stale = [addl(3, 2, Buffer.alloc(6), u32(NONE), u8(2, 0)), addl(3, 1, u16(2)), addl(3, 0x34, u32(1)), addl(3, 1, u16(255))];
       const older = await one(bookOf({caches: old, views, sources: [sourceOf({more: stale})]}));

@@ -279,12 +279,21 @@ impl Value {
                 let (year, month) = (r.u16(0)?, r.u16(2)?);
                 let [day, hour, minute, second] = [4, 5, 6, 7].map(|at| r.u8(at).map(u16::from));
                 let (day, hour, minute, second) = (day?, hour?, minute?, second?);
-                let is_date = year <= 9999 && (1..=12).contains(&month) && day <= 31;
+                let is_1900 = u16::from(year == 1900 && month == 2);
+                let is_date = year <= 9999 && (1..=12).contains(&month) && day <= days_of(year, month) + is_1900;
                 if !is_date || hour > 23 || minute > 59 || second > 59 {
                     return None;
                 }
-                // the day zero of Excel
-                let (year, month, day) = if day == 0 { (1899, 12, 31) } else { (year, month, day) };
+                // This is the calendar of a sheet, with a day zero and with February 29 in 1900. The one of an
+                // .xlsx has the real days, so until that day all of them are one before
+                let (year, month, day) = match (year, month, day) {
+                    (1900, 1, 0) => (1899, 12, 30),
+                    (_, _, 0) => return None,
+                    (1900, 1, 1) => (1899, 12, 31),
+                    (1900, 2, 1) => (1900, 1, 31),
+                    (1900, 1 | 2, day) => (year, month, day - 1),
+                    _ => (year, month, day),
+                };
                 Value::Date([year, month, day, hour, minute, second])
             }
             _ => return None,
@@ -311,14 +320,18 @@ fn iso([year, month, day, hour, minute, second]: &[u16; 6]) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
 }
 
-fn day_after([year, month, day, ..]: [u16; 6]) -> [u16; 6] {
+fn days_of(year: u16, month: u16) -> u16 {
     let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let last = match month {
+    match month {
         2 if is_leap => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
-    };
+    }
+}
+
+fn day_after([year, month, day, ..]: [u16; 6]) -> [u16; 6] {
+    let last = days_of(year, month);
     match (month, day) {
         (12, day) if day >= last => [year + 1, 1, 1, 0, 0, 0],
         (_, day) if day >= last => [year, month + 1, 1, 0, 0, 0],
@@ -408,8 +421,11 @@ impl Kinds {
 struct Field {
     /// `<cacheField` with its attributes
     head: String,
-    /// `<fieldGroup>`
+    /// what is in `<fieldGroup>`, and the field that it groups
     group: String,
+    base: Option<usize>,
+    /// how long the dates of a group are, as a position in `PERIODS`
+    period: usize,
     /// the items that the data has, each of them once
     items: String,
     count: usize,
@@ -503,6 +519,10 @@ fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
             check(map == field.shown)?;
         }
     }
+    let mut tops = Vec::with_capacity(total);
+    for at in 0..total {
+        tops.push(top_of(&fields, at)?);
+    }
 
     let mut out = Cache::default();
     let mut count = 0;
@@ -510,9 +530,9 @@ fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
         count = records(&mut reader, &mut fields[..columns], &mut out.records)?;
     }
     let mut shown = String::new();
-    for field in &fields {
+    for (field, top) in fields.iter().zip(tops) {
         join(&mut shown, &field.shown.to_string());
-        field.put(&mut out.fields);
+        field.put(top, &mut out.fields);
     }
     reader.budget.spend(out.fields.len() * 2)?;
     let _ = write!(
@@ -523,13 +543,33 @@ fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
     Ok(out)
 }
 
+/// The field that has the groups of a field. An .xls has the dates as a chain, from days to months to years.
+/// In an .xlsx only the first of them says one, and it is the last
+fn top_of(fields: &[Field], at: usize) -> Read<Option<usize>> {
+    let field = &fields[at];
+    let Some(mut top) = field.parent else { return Ok(None) };
+    if field.period == 0 {
+        return Ok(Some(top));
+    }
+    // it ends, because each of them has longer dates than the one before
+    let mut period = field.period;
+    loop {
+        check(fields[top].period > period)?;
+        period = fields[top].period;
+        match fields[top].parent {
+            Some(next) => top = next,
+            None => return Ok(Some(top).filter(|_| field.is_column)),
+        }
+    }
+}
+
 impl Field {
-    fn put(&self, out: &mut String) {
+    fn put(&self, top: Option<usize>, out: &mut String) {
         out.push_str(&self.head);
         if !self.is_column {
             out.push_str(" databaseField=\"0\"");
         }
-        if !self.is_column && self.group.is_empty() {
+        if !self.is_column && self.base.is_none() && top.is_none() {
             out.push_str("/>");
             return;
         }
@@ -543,7 +583,19 @@ impl Field {
                 out.push_str("/>");
             }
         }
-        out.push_str(&self.group);
+        if self.base.is_some() || top.is_some() {
+            out.push_str("<fieldGroup");
+            for (name, field) in [("par", top), ("base", self.base)] {
+                if let Some(field) = field {
+                    let _ = write!(out, " {name}=\"{field}\"");
+                }
+            }
+            if self.group.is_empty() {
+                out.push_str("/>");
+            } else {
+                let _ = write!(out, ">{}</fieldGroup>", self.group);
+            }
+        }
         out.push_str("</cacheField>");
     }
 }
@@ -608,9 +660,6 @@ fn field(reader: &mut Reader, at: usize, columns: usize, total: usize) -> Read<(
 impl Field {
     fn group(&mut self, reader: &mut Reader, flags: u16, count: usize, mapped: usize, base: usize) -> Read<()> {
         if count == 0 {
-            if let Some(parent) = self.parent {
-                let _ = write!(self.group, "<fieldGroup par=\"{parent}\"/>");
-            }
             return Ok(());
         }
         let mut items = String::new();
@@ -618,11 +667,7 @@ impl Field {
             reader.value()?.put(&mut items);
         }
         self.shown = count;
-        self.group.push_str("<fieldGroup");
-        if let Some(parent) = self.parent {
-            let _ = write!(self.group, " par=\"{parent}\"");
-        }
-        let _ = write!(self.group, " base=\"{base}\">");
+        self.base = Some(base);
         if flags & IS_GROUP != 0 {
             let how = need(reader.next_of(0x00d8)?.u16(0))?;
             self.group.push_str("<rangePr");
@@ -632,6 +677,7 @@ impl Field {
                 }
             }
             let period = usize::from(how >> 2 & 7);
+            self.period = period;
             if period > 0 {
                 let _ = write!(self.group, " groupBy=\"{}\"", PERIODS[period]);
             }
@@ -668,7 +714,7 @@ impl Field {
             self.group.push_str("</discretePr>");
             self.map = Some(mapped);
         }
-        let _ = write!(self.group, "<groupItems count=\"{count}\">{items}</groupItems></fieldGroup>");
+        let _ = write!(self.group, "<groupItems count=\"{count}\">{items}</groupItems>");
         reader.budget.spend(self.group.len() * 2)?;
         Ok(())
     }
