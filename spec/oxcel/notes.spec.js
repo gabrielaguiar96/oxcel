@@ -1,6 +1,6 @@
 // Notes of cells: where their parts are in a file, and what of them is read and written.
 const {check} = require('./package');
-const {load, patchFile} = require('./patch-file');
+const {load, patchFile, streamed} = require('./patch-file');
 
 const ExcelJS = verquire('exceljs');
 
@@ -135,4 +135,74 @@ it('reads the text of a note that has no parts', async () => {
   const ws = (await load(buffer)).worksheets[0];
   expect(ws.getCell('A1').note).to.equal(' a &\nb');
   expect(ws.getCell('B9').note).to.equal('x');
+});
+
+describe('the size of a note', () => {
+  // [anchor, width in pt, height in pt] of each note
+  const sizes = ({text}) =>
+    [...text(VML).matchAll(/width:([\d.]+)pt;height:([\d.]+)pt.*?<x:Anchor>(.*?)<\/x:Anchor>/g)].map(([, width, height, anchor]) => [
+      anchor,
+      +width,
+      +height,
+    ]);
+  const SMALL = 'a, b';
+
+  it('is what the user says, in pixels', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.getColumn(4).width = 20.7109375;
+    ws.getRow(5).height = 75;
+    const note = size => ({texts: [{text: SMALL}], size});
+    ws.getCell('B3').note = SMALL;
+    ws.getCell('B4').note = note({width: 300, height: 200});
+    ws.getCell('XFD9').note = note({width: 128, height: 20});
+    ws.getCell('A1048576').note = note({width: 64});
+    const file = await write(wb);
+    expect(sizes(file)).to.deep.equal([
+      ['2, 6, 1, 14, 4, 2, 5, 16', 97.8, 59.1],
+      // from 6 in C: 58, 145 in D, 64 in E and 33. From 14 in 3: 6, 20, 100, 60 and 14
+      ['2, 6, 2, 14, 5, 33, 8, 14', 225, 150],
+      ['16382, 0, 7, 14, 16383, 64, 8, 14', 96, 15],
+      ['1, 6, 1048571, 18, 2, 6, 1048575, 20', 48, 61.5],
+    ]);
+    const again = await load(await wb.xlsx.writeBuffer());
+    // a note that is only text is a string, and it still has its size
+    expect(again.worksheets[0].getCell('B4').note).to.equal(SMALL);
+    expect(sizes(await write(again))).to.deep.equal(sizes(file));
+  });
+
+  it('is there after load when the note is more than text', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    const texts = [{text: 'a'}, {text: 'b'}];
+    ws.getCell('A1').note = {texts, size: {width: 300, height: 200}};
+    ws.getCell('A2').note = {texts};
+    const sheet = (await load(await wb.xlsx.writeBuffer())).worksheets[0];
+    expect(sheet.getCell('A1').note.size).to.deep.equal({width: 300, height: 200});
+    expect(sheet.getCell('A2').note).not.to.have.property('size');
+  });
+
+  it('is there in a streaming writer', async () => {
+    const buffer = await streamed(wb => {
+      const ws = wb.addWorksheet('S');
+      for (let i = 1; i < 20; i++) ws.addRow([i]).commit();
+      const row = ws.addRow([1]);
+      row.height = 75;
+      row.getCell(1).note = {texts: [{text: SMALL}], size: {width: 128, height: 100}};
+      row.commit();
+    });
+    expect(sizes(await check(buffer))).to.deep.equal([['1, 6, 18, 14, 3, 6, 19, 94', 96, 75]]);
+  });
+
+  it('has to be a number', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    for (const size of [{width: 'a'}, {height: -1}, {width: NaN}, {width: Infinity}]) {
+      ws.getCell('A1').note = {texts: [{text: SMALL}], size};
+      let message;
+      // eslint-disable-next-line no-loop-func
+      await wb.xlsx.writeBuffer().catch(error => ({message} = error));
+      expect(message).to.equal('The width and the height of the note of A1 must be numbers of pixels above 0');
+    }
+  });
 });

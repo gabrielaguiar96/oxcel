@@ -405,6 +405,10 @@ export type CellValue =
 		margins?: Partial<CommentMargins>;
 		protection?: Partial<CommentProtection>;
 		editAs?: CommentEditAs;
+		/**
+		 * the size of the box, in pixels at 96 dpi
+		 */
+		size?: { width?: number; height?: number };
 	}
 
 export interface CellModel {

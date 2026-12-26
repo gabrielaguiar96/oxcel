@@ -1160,6 +1160,20 @@ The following table defines the properties supported by cell comments.
 | margins | N        | {}  | Determines the value of margins for automatic or custom cell comments
 | protection   | N        | {} | Specifying the lock status of objects and object text using protection attributes |
 | editAs   | N        | 'absolute' | Use the 'editAs' attribute to specify how the annotation is anchored to the cell  |
+| size     | N        | {width: 124, height: 82} | The size of the box of the comment, in pixels at 96 dpi |
+
+### Cell Comments Size
+
+A long text needs a bigger box. The box stays next to the cell.
+
+```javascript
+ws.getCell('B1').note = {
+  texts: [{text: 'a long text'}],
+  size: {width: 300, height: 200},
+};
+```
+
+Note: after a file is read, a comment that is only text is a string. It has no `size` then, but the file that is written has the same size.
 
 ### Cell Comments Margins
 
