@@ -186,6 +186,16 @@ describe('what an .xls has around its cells', () => {
     const png = {kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(16), u8(255), PNG)};
     const anchor = [2, 1, 512, 2, 128, 3, 0, 6, 0];
 
+    it('a picture without bytes', async () => {
+      const {workbook, sheet, parts} = await save(
+        [X.drawing([{props: [[260, 1]], flags: 0xa00, anchor, object: X.object(8, 1)}])],
+        withPictures([{...png, data: png.data.subarray(0, 17)}])
+      );
+      expect(sheet.getImages()).to.have.length(1);
+      expect(workbook.getImage(0).buffer).to.have.length(0);
+      expect(parts).to.include.keys('xl/media/image1.png');
+    });
+
     it('a picture that is cut, turned, with a line and a text for who does not see it', async () => {
       const text = Buffer.from('What it shows\0', 'utf16le');
       const props = [
