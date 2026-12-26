@@ -22,6 +22,7 @@ const rulesOf = async workbook =>
 
 const make = (rows, columns) => {
   const workbook = new ExcelJS.Workbook();
+  workbook.moveFormulas = true;
   const sheet = workbook.addWorksheet('S');
   for (let row = 1; row <= rows; row++) sheet.addRow(Array.from({length: columns}, (_k, i) => `${row}/${i + 1}`));
   return {workbook, sheet};
@@ -112,6 +113,16 @@ describe('row.splice', () => {
       );
       expect(count).to.be.above(5);
     }
+  });
+
+  it('leaves the validations where they are without moveFormulas', async () => {
+    const {workbook, sheet} = make(5, 6);
+    workbook.moveFormulas = false;
+    sheet.dataValidations.add('D1:D5', custom('D1>1'));
+    sheet.getCell('F2').dataValidation = custom('F2>1');
+    sheet.getRow(2).splice(2, 1);
+    sheet.getRow(3).splice(2, 0, 'new');
+    expect(await rulesOf(workbook)).to.deep.equal([['D1:D5', 'D1>1'], ['F2', 'F2>1']]);
   });
 
   it('leaves the validations where they are if no cell moves', async () => {
