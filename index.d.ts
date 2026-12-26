@@ -1957,6 +1957,14 @@ export interface XlsxReadOptions {
 	 * The list of XML node names to ignore while parsing an XLSX file
 	 */
 	ignoreNodes: string[];
+
+	/**
+	 * Looks for errors in all of the theme and of the parts of more than 1 MB that are only kept, such as
+	 * the data of a pivot table. A damaged one is then left out of the new file, with a warning in
+	 * `Workbook.warnings`. Without it only their start and their end count, because it takes time
+	 * @default false
+	 */
+	checkParts?: boolean;
 }
 
 export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {

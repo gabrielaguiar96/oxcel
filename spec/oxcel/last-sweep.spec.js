@@ -37,6 +37,9 @@ const small = (body, {styles = STYLES, strings, workbook = '', sheetRels, parts 
   ...parts,
 });
 const file = (...args) => pack(small(...args));
+// a picture at one cell, with a size
+const ONE_CELL = picture =>
+  `<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="190500" cy="190500"/>${picture}<xdr:clientData/></xdr:oneCellAnchor>`;
 const again = async buffer => sheetText(await write(await load(buffer)), 'S');
 const cellOf = (xml, address) => (new RegExp(`<c r="${address}"[^>]*?(?:/>|>.*?</c>)`).exec(xml) || [])[0];
 const valueOf = async (buffer, address = 'A1') => (await load(buffer)).getWorksheet('S').getCell(address).value;
@@ -437,6 +440,31 @@ describe('the last things that a file lost', () => {
       other.addImage({buffer: Buffer.concat([PNG, PNG]), extension: 'png'});
       other.addWorksheet('S').model = {...wb.getWorksheet('S').model, name: 'S', id: 1};
       expectSvg(await write(other));
+    });
+
+    ['two', 'one'].forEach(cells => {
+      it(`keeps that a picture with ${cells} cell${cells === 'two' ? 's' : ''} is not locked and not printed, and is published`, async () => {
+        const flags = '<xdr:clientData fLocksWithSheet="0" fPrintsWithSheet="0"/>';
+        const anchor = cells === 'two' ? x.anchor([1, 1], x.picture(2, 'rId1')) : ONE_CELL(x.picture(2, 'rId1'));
+        expect(anchor).to.include('<xdr:clientData/>');
+        const buffer = await file('<drawing r:id="rId1"/>', {
+          parts: {
+            'xl/drawings/drawing1.xml': [x.drawing(anchor.replace('<xdr:clientData/>', flags).replace(/<xdr:pic[^>]*>/, '<xdr:pic fPublished="1">') + anchor), types.drawing],
+            'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['image', '../media/image1.png']}),
+            'xl/media/image1.png': PNG,
+          },
+          sheetRels: {rId1: ['drawing', '../drawings/drawing1.xml']},
+        });
+        const wb = await load(buffer);
+        const flagsOf = result => result.text(result.drawingOf('S')).match(/<xdr:clientData[^>]*>/g);
+        const result = await write(wb);
+        expect(flagsOf(result)).to.deep.equal([flags, '<xdr:clientData/>']);
+        expect(result.text(result.drawingOf('S')).match(/fPublished="1"/g)).to.have.length(1);
+
+        const other = new ExcelJS.Workbook();
+        other.addWorksheet('S').model = {...wb.getWorksheet('S').model, name: 'S', id: 1};
+        expect(flagsOf(await write(other))).to.deep.equal([flags, '<xdr:clientData/>']);
+      });
     });
 
     it('reads a note whose elements declare their own prefix', async () => {

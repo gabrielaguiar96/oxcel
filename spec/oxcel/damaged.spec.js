@@ -239,6 +239,26 @@ describe('damaged files', function() {
       }
     });
 
+    // it takes time, so only the start and the end of these count if nobody asks
+    it('finds an error in the middle of the theme and of a big part with `checkParts`', async () => {
+      const PIVOT = 'xl/pivotCache/pivotCacheRecords1.xml';
+      const theme = text(all['xl/theme/theme1.xml']).replace(/(<[^?!][^<]*)</, '$1</nope><');
+      const big = text(all[PIVOT]).replace(/<\/(\w+:)?pivotCacheRecords>/, end => `${' '.repeat(1100000)}</nope>${end}`);
+      const buffer = await change(all, {'xl/theme/theme1.xml': theme, [PIVOT]: big});
+      const damaged = ({warnings}) => warnings.filter(({feature}) => feature === 'parts');
+      expect(damaged(await load(buffer))).to.deep.equal([]);
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buffer, {checkParts: true});
+      const messages = wb.warnings.map(({message}) => message).join();
+      expect(messages).to.contain('xl/theme/theme1.xml cannot be read').and.to.contain(`${PIVOT} cannot be read`);
+      const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+      for (const name of Object.keys(zip.files)) expect(await zip.files[name].async('string'), name).not.to.contain('</nope>');
+      // and nothing is wrong with a good file
+      const good = new ExcelJS.Workbook();
+      await good.xlsx.load(await zipOf(all), {checkParts: true});
+      expect(damaged(good)).to.deep.equal([]);
+    });
+
     it('says the same of a chart that addChart made', async () => {
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('Sales');
