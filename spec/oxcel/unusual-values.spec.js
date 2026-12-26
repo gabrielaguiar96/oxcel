@@ -10,6 +10,7 @@ const x = require('./package');
 const {pack, MAIN, REL, MS, SHEET, ROOT, ext, X14} = require('./everything');
 const {load, write} = require('./kept');
 const {lostOf} = require('./lost');
+const {patch} = require('./files');
 
 const ExcelJS = verquire('exceljs');
 const {HEAD, PNG, rels} = x;
@@ -37,6 +38,8 @@ const FORMATS = {
   'a color of the palette': font('<sz val="10"/><color indexed="65"/><name val="Arial"/><family val="1"/><charset val="1"/>'),
   'a color with a small tint': fill('<patternFill patternType="solid"><fgColor theme="0" tint="-4.9989318521683403E-2"/><bgColor indexed="64"/></patternFill>'),
   'a color with a tint of 1': fill('<patternFill patternType="lightGrid"><fgColor rgb="00000000"/><bgColor theme="1" tint="1"/></patternFill>'),
+  'the automatic colors': ['', '<sz val="10"/><color auto="1"/><name val="Arial"/>', '<patternFill patternType="gray0625"><fgColor auto="1"/><bgColor auto="1"/></patternFill>', '<left style="thin"><color auto="1"/></left><right/><top/><bottom/><diagonal/>', ''],
+  'a tint of a color that is not of the theme': ['', '<sz val="10"/><color rgb="FF336699" tint="-0.25"/><name val="Arial"/>', '<patternFill patternType="solid"><fgColor indexed="10" tint="0.5"/></patternFill>', NO_BORDER, ''],
   'a gradient with a fraction': fill('<gradientFill degree="45.5"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="0.3333"><color theme="4" tint="0.39997558519241921"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill>'),
   'a gradient that goes back': fill('<gradientFill degree="-0.25"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill>'),
   'a gradient from a place': fill('<gradientFill type="path" left="0.25" right="0.75" top="0.125" bottom="0.875"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill>'),
@@ -204,9 +207,6 @@ const valuesOf = sheet => {
 };
 const sheetOf = (output, name) => output.text(output.sheets.find(sheet => sheet.name === name).part);
 
-// The same as nothing, and not in the new file: ExcelJS has no place for them
-const DEFAULTS = [/: font\/(family|charset)@val=0$/, /: border\/\w+\/color@auto=1$/];
-
 // What is not in the new file. lost.js knows the things that have no place here
 const lost = (before, after) => {
   const list = [];
@@ -243,7 +243,7 @@ const lost = (before, after) => {
       []
     );
   minus(places(before), places(after), 'picture');
-  return list.filter(fact => !DEFAULTS.some(pattern => pattern.test(fact))).concat(lostOf(before, after));
+  return list.concat(lostOf(before, after));
 };
 
 describe('an unusual value of an attribute', function() {
@@ -308,6 +308,79 @@ describe('an unusual value of an attribute', function() {
       }
     }
     expect(sizes).to.deep.equal([undefined, 10.5, 7.25, 10.5]);
+  });
+
+  // the fonts of a text, as the ordinary read has them
+  const FONTS = {
+    'a color': '<color rgb="FFFF0000"/>',
+    'a color with a tint': '<color rgb="FFFF0000" tint="0.25"/>',
+    'a color of the theme': '<color theme="0"/>',
+    'a darker color of the theme': '<color theme="4" tint="-0.249977111117893"/>',
+    'the first color of the palette': '<color indexed="0"/>',
+    'a color of the palette': '<color indexed="64" tint="-0.5"/>',
+    'the automatic color': '<color auto="1"/>',
+    'the first family and charset': '<rFont val="Arial"/><charset val="0"/><family val="0"/>',
+    'the lines': '<strike/><u val="doubleAccounting"/>',
+    'one line': '<b/><i/><u/>',
+    'all of it': '<b/><i/><strike/><outline/><shadow/><condense/><extend/><u val="double"/><vertAlign val="superscript"/><sz val="9.5"/><color theme="1"/><rFont val="Calibri"/><family val="2"/><scheme val="minor"/>',
+    'what is off': '<b val="0"/><u val="none"/>',
+    nothing: '',
+  };
+  const read = async (buffer, method) => {
+    if (method === 'load') return (await load(buffer)).getWorksheet('a').getCell('A1').value.richText;
+    const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), {sharedStrings: 'cache', styles: 'cache', worksheets: 'emit'});
+    let value;
+    for await (const sheet of reader) for await (const row of sheet) value = value || row.getCell(1).value.richText;
+    return value;
+  };
+  const withText = async inner => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('a').getCell('A1').value = {richText: [{text: 'x'}]};
+    return patch(Buffer.from(await wb.xlsx.writeBuffer()), {'xl/sharedStrings.xml': text => text.replace(/<si>.*<\/si>/, () => `<si>${inner}</si>`)});
+  };
+
+  Object.keys(FONTS).forEach(name => {
+    ['', 'x:'].forEach(prefix => {
+      it(`is the same in a stream, for a text with ${name}${prefix && ' and a prefix'}`, async () => {
+        let buffer = await withText(`<r><t>first</t></r><r><rPr>${FONTS[name]}</rPr><t>second</t></r><r><rPr><sz val="8"/></rPr><t>third</t></r>`);
+        if (prefix) {
+          const change = text => text.replace(/<(\/?)(?=[a-z])/gi, `<$1${prefix}`).replace('xmlns=', 'xmlns:x=');
+          buffer = await patch(buffer, {'xl/sharedStrings.xml': change});
+        }
+        const [first, second, third] = await read(buffer, 'load');
+        const streamed = await read(buffer, 'stream');
+        expect(streamed[0]).to.deep.equal({...first, font: null});
+        expect(streamed[1].text).to.equal('second');
+        // In a stream ExcelJS has null for a font without anything, and says nothing about no line
+        if (second.font.underline === 'none') delete second.font.underline;
+        expect(streamed[1].font || {}).to.deep.equal(second.font);
+        expect(streamed[2]).to.deep.equal(third);
+
+        // and what a stream gives is in a new file
+        const wb = new ExcelJS.Workbook();
+        wb.addWorksheet('a').getCell('A1').value = {richText: streamed};
+        const again = await read(Buffer.from(await wb.xlsx.writeBuffer()), 'load');
+        expect(again.map(part => part.font || {})).to.deep.equal([{}, second.font, third.font]);
+      });
+    });
+  });
+
+  it('has a color that takes the place of another one without the tint of that', async () => {
+    const wb = new ExcelJS.Workbook();
+    const cell = wb.addWorksheet('a').getCell('A1');
+    cell.value = 1;
+    cell.font = {color: {...{theme: 4, tint: -0.5}, argb: 'FFFF0000'}};
+    const again = await load(Buffer.from(await wb.xlsx.writeBuffer()));
+    expect(again.getWorksheet('a').getCell('A1').font.color).to.deep.equal({argb: 'FFFF0000'});
+  });
+
+  it('is the same in the format of a rule', async () => {
+    const wb = new ExcelJS.Workbook();
+    const color = {auto: true};
+    const style = {font: {color, family: 0, charset: 0}, border: {top: {style: 'thin', color}}};
+    wb.addWorksheet('a').addConditionalFormatting({ref: 'A1', rules: [{type: 'expression', formulae: ['TRUE'], priority: 1, style}]});
+    const again = await load(Buffer.from(await wb.xlsx.writeBuffer()));
+    expect(again.getWorksheet('a').conditionalFormattings[0].rules[0].style).to.deep.include(style);
   });
 
   it('gives a frozen pane an address if a row or column of it is not whole', async () => {

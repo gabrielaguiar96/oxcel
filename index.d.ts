@@ -255,6 +255,21 @@ export interface Color {
 	 * Choose a theme by index
 	 */
 	theme: number;
+
+	/**
+	 * How much lighter (up to 1) or darker (down to -1) the color is
+	 */
+	tint?: number;
+
+	/**
+	 * Number of a color in the palette of the file
+	 */
+	indexed?: number;
+
+	/**
+	 * The automatic color, such as that of the text of the system
+	 */
+	auto?: boolean;
 }
 
 export interface Border {

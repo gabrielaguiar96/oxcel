@@ -35,6 +35,16 @@ const LOST = ['preserved', 'rowBreaks', 'colBreaks', 'alignWithMargins', 'scaleW
 // what it reads in another way: the header and the filters of a table. See tables.spec.js. It also has no
 // tooltip of a link, and forgets the results that are 0, false or ''
 const OTHERS = ['headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip', 'useFirstPageNumber'];
+// It has no place for the automatic color, for a tint of a color that is not of the theme, and for the first
+// family and charset of the list
+const knownOfStyle = (key, value) => {
+  if ((key === 'family' || key === 'charset') && value === 0) return undefined;
+  if (!value || typeof value !== 'object') return value;
+  if (value.auto === true && Object.keys(value).length === 1) return undefined;
+  if (typeof value.tint !== 'number' || value.theme !== undefined) return value;
+  const {tint, ...color} = value;
+  return color;
+};
 const known = (key, value) => {
   if (LOST.includes(key) || OTHERS.includes(key) || (key === 'result' && !value)) return undefined;
   const isObject = value && typeof value === 'object' && !Array.isArray(value);
@@ -44,7 +54,7 @@ const known = (key, value) => {
   if (key === 'inset' && Array.isArray(value) && !(value[0] >= 0)) return [0.13, ...value.slice(1)];
   // a sheet of a file without one has an empty one
   if (key === 'headerFooter' && isObject && !Object.values(value).some(Boolean)) return null;
-  return value;
+  return knownOfStyle(key, value);
 };
 
 const withoutKnownChanges = (name, parts) =>
@@ -57,4 +67,4 @@ const knownError = (actual, expected) => {
   return part && (isInternal || more === expected) ? expected : actual;
 };
 
-module.exports = {withoutKnownChanges, known, knownError};
+module.exports = {withoutKnownChanges, known, knownOfStyle, knownError};
