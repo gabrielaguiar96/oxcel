@@ -73,6 +73,16 @@ describe('styles', () => {
       }
     });
 
+    it('is a plain object, as in ExcelJS', async () => {
+      const buffer = await shared();
+      const [ws] = (await load(buffer)).worksheets;
+      const [rows] = await stream(buffer);
+      for (const {style} of [ws.getCell('A1'), ws.getRow(5), ws.getColumn(5), rows[0].getCell(1), rows[2]]) {
+        expect(style.font).to.deep.equal(FONT);
+        expect(Object.getPrototypeOf(style)).to.equal(Object.prototype);
+      }
+    });
+
     it('changes without the others in a stream', async () => {
       const [rows] = await stream(await shared());
       rows[0].getCell(1).fill = RED;
@@ -301,6 +311,22 @@ describe('styles', () => {
         };
         if (wb._fileStyles.names.length) expect(looks(await load(written))).to.deep.equal(looks(wb));
       });
+    });
+
+    it('have their number formats in a file without cells', async () => {
+      const buffer = await patch(await fileOf(), {
+        [STYLES]: xml =>
+          xml
+            .replace('<fonts', '<numFmts count="2"><numFmt numFmtId="170" formatCode="0.000&quot;x&quot;"/><numFmt numFmtId="171" formatCode="0.0000"/></numFmts><fonts')
+            .replace(XFS, '<cellStyleXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="170" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>')
+            .replace(/(<cellXfs[^>]*><xf )numFmtId="0"/, '$1numFmtId="171"')
+            .replace(NAMES, '<cellStyles count="2"><cellStyle name="Normal" xfId="0" builtinId="0"/><cellStyle name="Mine" xfId="1"/></cellStyles>'),
+      });
+      const all = (await texts(await again(buffer)))[STYLES];
+      const formats = [...all.matchAll(/<numFmt numFmtId="(\d+)" formatCode="([^"]*)"/g)].map(([, id, code]) => [id, code]);
+      expect(formats.map(([, code]) => code)).to.have.members(['0.000&quot;x&quot;', '0.0000']);
+      const used = [...all.matchAll(/<xf numFmtId="(\d+)"/g)].map(([, id]) => id).filter(id => id !== '0');
+      expect(used).to.have.members(formats.map(([id]) => id));
     });
 
     it('may be without a name, or say something wrong', async () => {

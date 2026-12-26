@@ -229,6 +229,12 @@ describe('Files of other programs', () => {
 
     const renamed = (from, to) => ({[BOOK]: xml => xml.replace(`name="${from}"`, `name="${to}"`)});
 
+    it('streams a file with something else in the place of the styles', async () => {
+      const buffer = await patch(await fileOf(ws => ws.addRow([1])), {[STYLES]: '<other/>'});
+      const [[row]] = await stream(buffer);
+      expect(row.getCell(1).value).to.equal(1);
+    });
+
     it('keeps the names of sheets that a new sheet may not have', async () => {
       const long = 'Existing Partner Full menu Expansion';
       const file = await fileOf((ws, wb) => {
