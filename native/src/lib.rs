@@ -18,6 +18,7 @@ mod xls_filters;
 mod xls_formula;
 mod xls_functions;
 mod xls_macros;
+mod xls_old_objects;
 mod xls_parts;
 mod xls_props;
 mod xls_records;
