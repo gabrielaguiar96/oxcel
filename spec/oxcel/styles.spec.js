@@ -1,6 +1,7 @@
 // Styles and themes that oxcel must not change.
 const {check} = require('./package');
-const {ExcelJS, load, texts, patch, fileOf, stream, STYLES, STRINGS} = require('./files');
+const {corpus} = require('./oracle');
+const {ExcelJS, load, texts, patch, fileOf, stream, streamOut, SHEET, STYLES, STRINGS} = require('./files');
 
 const RELS = 'xl/_rels/workbook.xml.rels';
 const TYPES = '[Content_Types].xml';
@@ -121,6 +122,221 @@ describe('styles', () => {
       const [[row]] = await stream(buffer);
       expect(row.getCell(1).border).to.deep.equal(border);
       expect((await load(await wb.xlsx.writeBuffer())).worksheets[0].getCell('A1').border).to.deep.equal(border);
+    });
+  });
+
+  describe('without a font', () => {
+    const ARIAL = {size: 9, name: 'Arial', family: 2};
+    const FONTS = /<fonts.*?<\/fonts>/;
+    const XFS = /<cellXfs.*?<\/cellXfs>/;
+    const CALIBRI = '<font><color theme="1"/><family val="2"/><scheme val="minor"/><sz val="11"/><name val="Calibri"/></font>';
+    const partOf = async (buffer, pattern, name = STYLES) => pattern.exec((await texts(buffer))[name])[0];
+
+    // a file that another program made, where the cells without a style are Arial 9 in the middle
+    const withArial = async () =>
+      patch(
+        await fileOf(ws => {
+          ws.addRow([1, 'a', 2]);
+          ws.getCell('B1').font = {bold: true};
+          ws.getCell('C1').alignment = {horizontal: 'left'};
+        }),
+        {
+          [STYLES]: xml =>
+            xml
+              .replace(CALIBRI, '<font><sz val="9"/><name val="Arial"/><family val="2"/></font>')
+              .replace(/(<cellXfs[^>]*>)<xf([^>]*)\/>/, '$1<xf$2 applyAlignment="1"><alignment vertical="center"/></xf>'),
+        }
+      );
+
+    it('keep the default font of their file', async () => {
+      const buffer = await withArial();
+      const wb = await load(buffer);
+      expect(wb.defaultFont).to.deep.equal(ARIAL);
+      const copy = new ExcelJS.Workbook();
+      copy.model = wb.model;
+      for (const book of [wb, copy]) {
+        const written = await book.xlsx.writeBuffer();
+        await check(written);
+        expect(await partOf(written, FONTS)).to.contain('<fonts count="2" x14ac:knownFonts="1"><font><family val="2"/><sz val="9"/><name val="Arial"/></font>');
+        const xfs = (await partOf(written, XFS)).split('<xf ').slice(1);
+        expect(xfs[0]).to.contain('fontId="0"').and.to.contain('<alignment vertical="center"/>');
+        expect(xfs[1]).to.contain('fontId="1"').and.not.to.contain('<alignment');
+        expect(xfs[2]).to.contain('fontId="0"').and.to.contain('<alignment horizontal="left"/>');
+        expect(await partOf(written, /<c r="A1"[^>]*>/, SHEET)).to.equal('<c r="A1">');
+      }
+    });
+
+    it('have a format for dates in a file that has one for all cells', async () => {
+      const wb = await load(await withArial());
+      wb.worksheets[0].getCell('D1').value = new Date(Date.UTC(2020, 0, 1));
+      const [, , , xf] = (await partOf(await wb.xlsx.writeBuffer(), XFS)).split('<xf ').slice(1);
+      expect(xf).to.contain('numFmtId="14"').and.to.contain('<alignment vertical="center"/>');
+    });
+
+    it('have the default font of a new workbook', async () => {
+      const wb = new ExcelJS.Workbook();
+      expect(wb.defaultFont).to.equal(undefined);
+      wb.addWorksheet('S').addRow(['x', new Date(0)]);
+      expect(await partOf(await wb.xlsx.writeBuffer(), FONTS)).to.contain(`<fonts count="1" x14ac:knownFonts="1">${CALIBRI}`);
+      wb.defaultFont = {name: 'Arial', size: 9};
+      for (const options of [{}, {useStyles: false}]) {
+        const buffer = await wb.xlsx.writeBuffer(options);
+        await check(buffer);
+        expect((await load(buffer)).defaultFont).to.deep.equal({size: 9, name: 'Arial', color: {theme: 1}});
+      }
+      wb.defaultFont = {size: 20};
+      expect((await load(await wb.xlsx.writeBuffer())).defaultFont).to.deep.equal({size: 20, name: 'Calibri', family: 2, scheme: 'minor', color: {theme: 1}});
+    });
+
+    it('have the default font of a stream', async () => {
+      const font = {name: 'Arial', size: 9};
+      const edit = ws => {
+        ws.addRow(['x']).commit();
+        const row = ws.addRow(['y']);
+        row.font = {bold: true};
+        row.commit();
+      };
+      const files = [
+        await streamOut(edit, {defaultFont: font}),
+        await streamOut((ws, wb) => {
+          wb.defaultFont = font;
+          edit(ws);
+        }),
+        await streamOut(edit, {defaultFont: font, useStyles: false}),
+      ];
+      for (const buffer of files) {
+        await check(buffer);
+        expect((await load(buffer)).defaultFont).to.deep.equal({...font, color: {theme: 1}});
+      }
+      expect((await load(files[0])).worksheets[0].getCell('A2').font).to.deep.equal({bold: true});
+    });
+  });
+
+  describe('with a name', () => {
+    const RED = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFF0000'}};
+    const XFS = /<cellStyleXfs.*?<\/cellStyleXfs>/;
+    const NAMES = /<cellStyles.*?<\/cellStyles>/;
+    // `Mine` gives its fill to the cells, that do not have it themselves
+    const named = async () =>
+      patch(
+        await fileOf(ws => {
+          ws.addRow([1, 2, 3]);
+          ws.addRow([4]);
+          ws.getCell('A1').fill = RED;
+          ws.getCell('B1').numFmt = '0.00';
+          ws.getRow(3).height = 30;
+          ws.getRow(3).numFmt = '0.00';
+          ws.getColumn(5).width = 20;
+          ws.getColumn(5).numFmt = '0.00';
+        }),
+        {
+          [STYLES]: xml =>
+            xml
+              .replace(XFS, '<cellStyleXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" applyFont="0" applyFill="0" applyBorder="0" applyAlignment="0" applyProtection="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" applyNumberFormat="0"><alignment vertical="top"/></xf></cellStyleXfs>')
+              .replace(/fillId="2" borderId="0" xfId="0" applyFill="1"/, 'fillId="0" borderId="0" xfId="2"')
+              .replace(/(<xf numFmtId="2"[^>]*)xfId="0"/, '$1xfId="2" applyFill="0"')
+              .replace(NAMES, '<cellStyles count="3"><cellStyle name="Normal" xfId="0" builtinId="0"/><cellStyle name="Percent" xfId="1" builtinId="5" customBuiltin="1"/><cellStyle name="Mine &amp; yours" xfId="2"/></cellStyles>'),
+        }
+      );
+    const xfOf = (all, cell) => {
+      const [, style] = new RegExp(`${cell}[^>]* s(?:tyle)?="(\\d+)"`).exec(all[SHEET]);
+      return /<cellXfs.*?<\/cellXfs>/.exec(all[STYLES])[0].split('<xf ')[+style + 1];
+    };
+
+    it('stay in the file', async () => {
+      const wb = await load(await named());
+      const copy = new ExcelJS.Workbook();
+      copy.model = wb.model;
+      for (const book of [wb, copy]) {
+        const buffer = await book.xlsx.writeBuffer();
+        await check(buffer);
+        const all = await texts(buffer);
+        const styles = XFS.exec(all[STYLES])[0].split('<xf ');
+        expect(styles).to.have.length(4);
+        expect(styles[2]).to.contain('numFmtId="9"').and.to.contain('applyFont="0" applyFill="0" applyBorder="0" applyAlignment="0" applyProtection="0"/>');
+        expect(styles[2]).not.to.contain('applyNumberFormat');
+        expect(styles[3]).to.contain('applyNumberFormat="0"').and.to.contain('<alignment vertical="top"/>');
+        const fill = /fillId="(\d+)"/.exec(styles[3])[1];
+        expect(/<fills.*<\/fills>/.exec(all[STYLES])[0].split('<fill>')[+fill + 1]).to.contain('FFFF0000');
+        expect(NAMES.exec(all[STYLES])[0]).to.equal(NAMES.exec((await texts(await named()))[STYLES])[0]);
+        expect(xfOf(all, '<c r="A1"')).to.contain('fillId="0"').and.to.contain('xfId="2"').and.not.to.contain('applyFill');
+        for (const cell of ['<c r="B1"', '<row r="3"', '<col min="5"']) {
+          expect(xfOf(all, cell), cell).to.contain('numFmtId="2"').and.to.contain('xfId="2"').and.to.contain('applyFill="0"');
+        }
+      }
+    });
+
+    corpus().forEach(({name, buffer}) => {
+      it(`stay in ${name}`, async () => {
+        let wb;
+        let written;
+        try {
+          wb = await load(buffer);
+          written = await wb.xlsx.writeBuffer();
+        } catch (error) {
+          return; // not a file for this test
+        }
+        const {NAMED} = require('../../lib/doc/cell');
+        // the name and the look of each cell
+        const looks = book => {
+          const {names, xfs} = book._fileStyles;
+          const found = {font: book.defaultFont, names: names.map(({name: own, xfId}) => [own, xfs[xfId].parts])};
+          book.eachSheet(ws =>
+            ws.eachRow(row =>
+              row.eachCell(({address, style}) => {
+                const {xf, apply} = style[NAMED] || {};
+                if (!xf) return;
+                const at = names.find(({xfId}) => xfs[xfId] === xf);
+                found[`${ws.name}!${address}`] = [at && at.name, apply, style];
+              })
+            )
+          );
+          // what says nothing is not written, and one underline is written without a name
+          return JSON.parse(JSON.stringify(found), (key, value) => {
+            if (key === 'underline') return value === true ? 'single' : value;
+            if (key === 'alignment') return Object.fromEntries(Object.entries(value).filter(([, is]) => is && is !== 'general'));
+            if (key === 'numFmt' && value === 'General') return undefined;
+            return ['left', 'right', 'top', 'bottom', 'diagonal'].includes(key) && value.color && !value.style ? undefined : value;
+          });
+        };
+        if (wb._fileStyles.names.length) expect(looks(await load(written))).to.deep.equal(looks(wb));
+      });
+    });
+
+    it('may be without a name, or say something wrong', async () => {
+      const wrong = '<cellStyles count="3"><cellStyle name="a" xfId="length"/><cellStyle name="b" xfId="9"/><cellStyle name="c"/></cellStyles>';
+      for (const names of ['', wrong]) {
+        const buffer = await patch(await named(), {[STYLES]: xml => xml.replace(NAMES, names)});
+        const written = await again(buffer);
+        await check(written);
+        const all = await texts(written);
+        expect(NAMES.exec(all[STYLES])[0]).to.contain('<cellStyles count="1"><cellStyle name="Normal"');
+        expect(XFS.exec(all[STYLES])[0].split('<xf ')).to.have.length(4);
+        expect(xfOf(all, '<c r="A1"')).to.contain('xfId="2"');
+      }
+    });
+
+    it('stay when the cell changes', async () => {
+      const wb = await load(await named());
+      const [ws] = wb.worksheets;
+      ws.getCell('A1').font = {bold: true};
+      ws.getCell('B1').fill = {type: 'pattern', pattern: 'none'};
+      ws.getCell('C1').style = {...ws.getCell('A1').style};
+      ws.getCell('A2').style = {font: {bold: true}};
+      const all = await texts(await wb.xlsx.writeBuffer());
+      expect(xfOf(all, '<c r="A1"')).to.contain('xfId="2"').and.to.contain('applyFont="1"').and.not.to.contain('applyFill');
+      expect(xfOf(all, '<c r="B1"')).to.contain('fillId="0"').and.to.contain('xfId="2"').and.to.contain('applyFill="1"');
+      expect(xfOf(all, '<c r="C1"')).to.equal(xfOf(all, '<c r="A1"'));
+      expect(xfOf(all, '<c r="A2"')).to.contain('xfId="0"').and.to.contain('applyFont="1"');
+    });
+
+    it('are left out in another workbook', async () => {
+      const wb = await load(await named());
+      const other = new ExcelJS.Workbook();
+      other.addWorksheet('S').getCell('A1').style = wb.worksheets[0].getCell('B1').style;
+      const buffer = await other.xlsx.writeBuffer();
+      await check(buffer);
+      expect(xfOf(await texts(buffer), '<c r="A1"')).to.contain('numFmtId="2"').and.to.contain('xfId="0"');
     });
   });
 

@@ -297,6 +297,9 @@ describe('writing', function() {
       }
       const actual = new ExcelJS.Workbook();
       await actual.xlsx.load(buffer);
+      // the original loses the default font and the styles with a name. See styles.spec.js
+      actual.defaultFont = undefined;
+      actual._fileStyles = undefined;
       await compare(actual, expected, undefined, PRESERVED[name]);
     });
   });

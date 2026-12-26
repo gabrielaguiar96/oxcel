@@ -228,6 +228,15 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(sheet.getCell('A2').font).to.deep.equal({name: 'Arial', size: 10, bold: true, italic: true, strike: true, underline: 'doubleAccounting', color: {argb: 'FFFF0000'}});
     });
 
+    it('reads the default font, and changes the style of one cell without the others', async () => {
+      const globals = [X.font('Verdana', {height: 180}), X.font('Arial', {weight: 700}), X.xf(), X.xf({font: 1})];
+      const sheet = await sheetOf([X.number(0, 0, 1, 1), X.number(1, 0, 1, 1)], {globals});
+      expect(sheet.workbook.defaultFont).to.deep.equal({name: 'Verdana', size: 9});
+      sheet.getCell('A1').numFmt = '0.00';
+      expect(sheet.getCell('A1').style).to.deep.equal({font: {name: 'Arial', size: 10, bold: true}, numFmt: '0.00'});
+      expect(sheet.getCell('A2').style).to.deep.equal({font: {name: 'Arial', size: 10, bold: true}});
+    });
+
     it('reads frozen and split panes, the zoom and the direction', async () => {
       const window = flags => record(0x23e, u16(flags, 0, 0, 64, 0, 0, 0), u32(0));
       const selection = pane => record(0x1d, u8(pane), u16(4, 2, 0, 1, 4, 4), u8(2, 2));

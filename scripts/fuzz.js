@@ -103,7 +103,7 @@ const breakPart = async (bytes, next) => {
 // the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there. And it
 // gives other values for the header and the filters of a table, and forgets the results that are 0,
 // false or ''
-const OTHERS = ['preserved', 'headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
+const OTHERS = ['preserved', 'defaultFont', 'fileStyles', 'headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
 const sorted = (key, value) => {
   if (OTHERS.includes(key) || (key === 'result' && !value)) return undefined;
   return value && typeof value === 'object' && !Array.isArray(value)

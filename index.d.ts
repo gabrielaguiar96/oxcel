@@ -1838,6 +1838,12 @@ export class Workbook {
 	calcProperties: CalculationProperties;
 
 	/**
+	 * the font of the cells without one. After a file is read, the one of that file.
+	 * Without it, a new file has Calibri 11
+	 */
+	defaultFont?: Partial<Font>;
+
+	/**
 	 * xlsx file format operations
 	 */
 	readonly xlsx: Xlsx;
@@ -2066,6 +2072,11 @@ export namespace stream {
 			 * Styles can add some performance overhead. Default is false
 			 */
 			useStyles: boolean;
+
+			/**
+			 * the font of the cells without one. Default is Calibri 11
+			 */
+			defaultFont?: Partial<Font>;
 		}
 
 		interface ArchiverZipOptions {
