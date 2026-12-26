@@ -6,6 +6,7 @@
 use crate::kinds::*;
 use crate::xls::{link_target, need, Budget};
 use crate::xls_controls::{control, is_control};
+use crate::xls_embedded::{embedded, Embedded, Stores};
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_formula::{decode, Context};
 use crate::xls_old_objects::{is_old, OldObjects};
@@ -239,6 +240,8 @@ struct Object {
     action: Option<String>,
     /// what else a button, a list or another control has, as JSON
     control: Option<String>,
+    /// a document of another program, or an ActiveX control
+    embedded: Option<Embedded>,
 }
 
 struct Text {
@@ -293,12 +296,17 @@ impl Drawing {
             has: Vec::new(),
             action: None,
             control: None,
+            embedded: None,
         };
         let mut used = 0;
         if is_control(object.kind) {
             let (json, more) = control(context, record, budget)?;
             object.control = Some(json);
             used = more;
+        }
+        const PICTURE: u16 = 8;
+        if object.kind == PICTURE {
+            object.embedded = embedded(context, record, budget)?;
         }
         let mut at = 0;
         while let (Some(kind), Some(size)) = (record.u16(at), record.u16(at + 2)) {
@@ -363,13 +371,13 @@ impl Drawing {
     }
 
     /// The shapes as JSON. The pictures in what Excel 2007 says about them go to `media`
-    pub fn json(&mut self, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
+    pub fn json(&mut self, stores: &Stores, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
         let mut out = String::from("[");
         for sheet in Atoms::of(&self.bytes).filter(|atom| atom.kind == 0xf002) {
             for group in Atoms::inside(&sheet).filter(|atom| atom.kind == 0xf003) {
                 // the first one is the sheet itself
                 for atom in Atoms::inside(&group).skip(1) {
-                    self.shape(&atom, 0, &mut out, media, budget)?;
+                    self.shape(&atom, 0, &mut out, stores, media, budget)?;
                 }
             }
         }
@@ -408,6 +416,7 @@ impl Drawing {
         atom: &Atom,
         depth: usize,
         out: &mut String,
+        stores: &Stores,
         media: &mut Vec<Medium>,
         budget: &mut Budget,
     ) -> Result<()> {
@@ -420,19 +429,19 @@ impl Drawing {
         }
         out.push('{');
         if atom.kind == 0xf004 {
-            self.parts(atom, out, media, budget)?;
+            self.parts(atom, out, stores, media, budget)?;
             out.push('}');
             return Ok(());
         }
         let mut children = Atoms::inside(atom);
         if let Some(own) = children.next().filter(|own| own.kind == 0xf004) {
-            self.parts(&own, out, media, budget)?;
+            self.parts(&own, out, stores, media, budget)?;
             out.push(',');
         }
         out.push_str("\"children\":[");
         if depth < MAX_DEPTH {
             for child in children {
-                self.shape(&child, depth + 1, out, media, budget)?;
+                self.shape(&child, depth + 1, out, stores, media, budget)?;
             }
             out.push_str("]}");
         } else {
@@ -441,7 +450,14 @@ impl Drawing {
         Ok(())
     }
 
-    fn parts(&self, atom: &Atom, out: &mut String, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
+    fn parts(
+        &self,
+        atom: &Atom,
+        out: &mut String,
+        stores: &Stores,
+        media: &mut Vec<Medium>,
+        budget: &mut Budget,
+    ) -> Result<()> {
         let from = out.len();
         let mut kind = None;
         out.push_str("\"props\":[");
@@ -461,7 +477,7 @@ impl Drawing {
                 }
                 0xf00f => add(out, "child", numbers().take(4)),
                 0xf010 => add(out, "anchor", words().take(9)),
-                0xf011 => kind = self.object_at(part.end, out),
+                0xf011 => kind = self.object_at(part.end, out, stores, media, budget)?,
                 0xf00d => self.text_at(part.end, out),
                 _ => {}
             }
@@ -482,8 +498,17 @@ impl Drawing {
         Ok(())
     }
 
-    fn object_at(&self, end: usize, out: &mut String) -> Option<u16> {
-        let at = self.objects.binary_search_by_key(&end, |object| object.0).ok()?;
+    fn object_at(
+        &self,
+        end: usize,
+        out: &mut String,
+        stores: &Stores,
+        media: &mut Vec<Medium>,
+        budget: &mut Budget,
+    ) -> Result<Option<u16>> {
+        let Ok(at) = self.objects.binary_search_by_key(&end, |object| object.0) else {
+            return Ok(None);
+        };
         let object = &self.objects[at].1;
         let _ = write!(out, ",\"object\":{at},\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
         add(out, "has", object.has.iter());
@@ -495,7 +520,10 @@ impl Drawing {
             out.push_str(",\"control\":");
             out.push_str(control);
         }
-        Some(object.kind)
+        if let Some(embedded) = &object.embedded {
+            embedded.json(stores, out, media, budget)?;
+        }
+        Ok(Some(object.kind))
     }
 
     fn text_at(&self, end: usize, out: &mut String) {

@@ -13,6 +13,7 @@ mod xls_cfb;
 mod xls_chart;
 mod xls_controls;
 mod xls_drawing;
+mod xls_embedded;
 mod xls_extras;
 mod xls_filters;
 mod xls_formula;

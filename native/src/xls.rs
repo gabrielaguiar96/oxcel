@@ -17,6 +17,7 @@ use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
+use crate::xls_embedded::Stores;
 use crate::xls_macros;
 use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
@@ -317,6 +318,7 @@ fn workbook(
             globals.not_read.add("macros", 1);
         }
     }
+    let stores = Stores::new(container);
     let mut sheets = Vec::new();
     // each sheet has a part of the stream for itself. If they say something else, the same bytes
     // could be read again for each of many thousands of sheets
@@ -334,12 +336,12 @@ fn workbook(
         if only.is_some_and(|only| !only.contains(&(index as u32))) {
             if bound.kind == 0 {
                 let mut records = Records { stream: &NO_SHEET, at: 0 };
-                sheets.push(sheet(&mut globals, &mut records, index, bound, limits, budget)?);
+                sheets.push(sheet(&mut globals, &stores, &mut records, index, bound, limits, budget)?);
             }
             continue;
         }
         let mut records = Records { stream, at: bound.at };
-        let sheet = sheet(&mut globals, &mut records, index, bound, limits, budget)?;
+        let sheet = sheet(&mut globals, &stores, &mut records, index, bound, limits, budget)?;
         let used = records.at.saturating_sub(bound.at);
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
         sheets.push(sheet);
@@ -929,6 +931,7 @@ fn several<'a>(r: &Record<'a>, size: usize) -> Result<(u16, u16, &'a [u8])> {
 
 fn sheet<'a>(
     g: &mut Globals,
+    stores: &Stores,
     records: &mut Records<'a>,
     index: usize,
     bound: &Bound,
@@ -1005,7 +1008,7 @@ fn sheet<'a>(
                         }
                         separate(&mut charts);
                         let mut inner = std::mem::take(&mut inner);
-                        let shapes = inner.json(&mut media, budget)?;
+                        let shapes = inner.json(&Stores::default(), &mut media, budget)?;
                         // what is about shapes that are not there
                         if shapes == "[]" {
                             not_read.add("shapes", inner.count());
@@ -1401,7 +1404,7 @@ fn sheet<'a>(
     meta.push('}');
     let more = format!(
         "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
-        drawing.json(&mut media, budget)?,
+        drawing.json(stores, &mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
         rules.validations,

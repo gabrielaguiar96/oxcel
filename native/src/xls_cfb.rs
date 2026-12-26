@@ -29,7 +29,7 @@ pub struct Entry {
     right: u32,
     child: u32,
     start: u32,
-    size: usize,
+    pub size: usize,
     /// the program it belongs to, what that says of it, and two dates
     pub about: [u8; 36],
 }
@@ -163,9 +163,12 @@ impl<'a> Container<'a> {
         })
     }
 
+    pub fn root(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().map(|id| &self.all[*id])
+    }
+
     pub fn find(&self, name: &str) -> Option<&Entry> {
-        let mut entries = self.entries.iter().map(|id| &self.all[*id]);
-        entries.find(|entry| entry.name.eq_ignore_ascii_case(name))
+        self.root().find(|entry| entry.name.eq_ignore_ascii_case(name))
     }
 
     /// what is in a folder
