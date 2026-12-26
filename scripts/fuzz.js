@@ -8,6 +8,7 @@ const Original = require('exceljs-original');
 require('../spec/oxcel/corrected');
 const ExcelJS = require('../lib/exceljs.nodejs');
 const engines = require('../lib/engine');
+const {known: withoutKnown} = require('../spec/oxcel/known-changes');
 
 const DATA = path.join(__dirname, '../spec/integration/data');
 // small files with many rows
@@ -100,12 +101,9 @@ const breakPart = async (bytes, next) => {
   return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
-// the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there. And it
-// gives other values for the header and the filters of a table, and forgets the results that are 0,
-// false or ''
-const OTHERS = ['preserved', 'defaultFont', 'fileStyles', 'headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
-const sorted = (key, value) => {
-  if (OTHERS.includes(key) || (key === 'result' && !value)) return undefined;
+// the order of the keys does not matter
+const sorted = (key, all) => {
+  const value = withoutKnown(key, all);
   return value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
     : value;
@@ -163,7 +161,9 @@ const fuzz = async (first, count) => {
     if (expected.startsWith('error')) result.errors++;
     // a zip that lies about a size: both refuse it, but oxcel does so before it unpacks it
     const lies = expected.startsWith('error') && actual === 'error: The file has a part that is too big for a string';
-    if (expected === actual || lies) result.same++;
+    // a sheet without the rel of its picture, note or table: ExcelJS does not open the file
+    const opens = /^error: (Cannot read prop|undefined is not an object).*(Target|comments)/.test(expected) && !actual.startsWith('error');
+    if (expected === actual || lies || opens) result.same++;
     else {
       let i = 0;
       while (expected[i] === actual[i]) i++;
