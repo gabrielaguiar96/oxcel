@@ -1827,10 +1827,15 @@ worksheet.addConditionalFormatting({
 | cellIs       | Compares cell value with supplied formula using specified operator |
 | top10        | Applies formatting to cells with values in top (or bottom) ranges |
 | aboveAverage | Applies formatting to cells with values above (or below) average |
+| duplicateValues | Applies formatting to cells with a value that other cells of the range have too |
+| uniqueValues | Applies formatting to cells with a value that no other cell of the range has |
 | colorScale   | Applies a coloured background to cells based on where their values lie in the range |
 | iconSet      | Adds one of a range of icons to cells based on value |
 | containsText | Applies formatting based on whether cell a specific text |
 | timePeriod   | Applies formatting based on whether cell datetime value lies within a specified range |
+
+All the rules can have `stopIfTrue: true`: where the rule applies, the next ones do not.
+A rule without what it needs, like an expression without `formulae`, is not in the file.
 
 ### Expression[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1878,8 +1883,18 @@ worksheet.addConditionalFormatting({
 | ------------- | -------- | ------- | ----------- |
 | type          |          |         | 'aboveAverage' |
 | priority      | Y        | &lt;auto&gt;  | determines priority ordering of styles |
-| aboveAverage  | Y        | false   | if true, the rank field is a percentage, not an absolute |
+| aboveAverage  | Y        | true    | if false, the values below the average are included |
+| equalAverage  | Y        | false   | if true, values that are equal to the average are included too |
+| stdDev        | Y        |         | how many standard deviations above (or below) the average |
 | style         |          |         | style structure to apply if the comparison returns true |
+
+### Duplicate and Unique Values[⬆](#contents)<!-- Link generated with jump2header -->
+
+| Field    | Optional | Default | Description |
+| -------- | -------- | ------- | ----------- |
+| type     |          |         | 'duplicateValues' or 'uniqueValues' |
+| priority | Y        | &lt;auto&gt;  | determines priority ordering of styles |
+| style    |          |         | style structure to apply to the cells |
 
 ### Color Scale[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1919,7 +1934,8 @@ worksheet.addConditionalFormatting({
 | negativeBarBorderColorSameAsPositive  |          | true        | Specifies whether the data bar has a negative border color that is different from the positive border color |
 | axisPosition  |       | 'auto'             | Specifies the axis position for the data bar |
 | direction  |          | 'leftToRight'      | Specifies the direction of the data bar |
-| cfvo          |          |         | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range |
+| color      | Y        | the blue of Excel | The color of the bar. `borderColor`, `negativeFillColor`, `negativeBorderColor` and `axisColor` are the others |
+| cfvo          | Y        | 'min' and 'max' | array of 2 to 5 Conditional Formatting Value Objects specifying way-points in the value range |
 | style         |          |         | style structure to apply if the comparison returns true |
 
 ### Contains Text[⬆](#contents)<!-- Link generated with jump2header -->
@@ -1937,6 +1953,9 @@ worksheet.addConditionalFormatting({
 | Operator          | Description |
 | ----------------- | ----------- |
 | containsText      | Apply format if cell value contains the value specified in the 'text' field |
+| notContainsText   | Apply format if cell value does not contain it |
+| beginsWith        | Apply format if cell value starts with it |
+| endsWith          | Apply format if cell value ends with it |
 | containsBlanks    | Apply format if cell value contains blanks |
 | notContainsBlanks | Apply format if cell value does not contain blanks |
 | containsErrors    | Apply format if cell value contains errors |

@@ -242,7 +242,8 @@ describe('WorkbookWriter, the same as ExcelJS', function() {
       ws.addConditionalFormatting({
         ref: 'A1:A5',
         rules: [
-          {type: 'dataBar', cfvo: [{type: 'min'}, {type: 'max'}], gradient: false, color: {argb: 'FFFF0000'}},
+          // the bars of ExcelJS are not complete here: see formatting.spec.js
+          {type: 'colorScale', cfvo: [{type: 'min'}, {type: 'max'}], color: [{argb: 'FFFF0000'}, {argb: 'FF00FF00'}]},
           {type: 'expression', formulae: ['A1>1'], style: {font: {bold: true}}},
         ],
       });

@@ -1003,7 +1003,7 @@ export type WorksheetState = 'visible' | 'hidden' | 'veryHidden';
 
 export type CellIsOperators = 'equal' | 'greaterThan' | 'lessThan' | 'between';
 
-export type ContainsTextOperators = 'containsText' | 'containsBlanks' | 'notContainsBlanks' | 'containsErrors' | 'notContainsErrors';
+export type ContainsTextOperators = 'containsText' | 'notContainsText' | 'beginsWith' | 'endsWith' | 'containsBlanks' | 'notContainsBlanks' | 'containsErrors' | 'notContainsErrors';
 
 export type TimePeriodTypes = 'lastWeek' | 'thisWeek' | 'nextWeek' | 'yesterday' | 'today' | 'tomorrow' | 'last7Days' | 'lastMonth'
 	| 'thisMonth' | 'nextMonth';
@@ -1016,10 +1016,22 @@ export type CfvoTypes = 'percentile' | 'percent' | 'num' | 'min' | 'max' | 'form
 
 export interface Cvfo {
 	type: CfvoTypes;
-	value?: number;
+	/**
+	 * A number, or a formula like '$B$1'
+	 */
+	value?: number | string;
+	/**
+	 * For the limit of an icon: false if a value that is equal gets the icon below
+	 * @default true
+	 */
+	gte?: boolean;
 }
 export interface ConditionalFormattingBaseRule {
 	priority: number;
+	/**
+	 * The next rules do not apply to a cell where this one does
+	 */
+	stopIfTrue?: boolean;
 	style?: Partial<Style>;
 }
 export interface ExpressionRuleType extends ConditionalFormattingBaseRule {
@@ -1043,6 +1055,18 @@ export interface Top10RuleType extends ConditionalFormattingBaseRule {
 export interface AboveAverageRuleType extends ConditionalFormattingBaseRule {
 	type: 'aboveAverage';
 	aboveAverage: boolean;
+	/**
+	 * Values that are equal to the average count too
+	 */
+	equalAverage?: boolean;
+	/**
+	 * How many standard deviations above or below the average
+	 */
+	stdDev?: number;
+}
+
+export interface DuplicateValuesRuleType extends ConditionalFormattingBaseRule {
+	type: 'duplicateValues' | 'uniqueValues';
 }
 
 export interface ColorScaleRuleType extends ConditionalFormattingBaseRule {
@@ -1077,7 +1101,12 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	minLength?: number;
 	maxLength?: number;
 	showValue?: boolean;
+	color?: Partial<Color>;
 	border?: boolean;
+	borderColor?: Partial<Color>;
+	negativeFillColor?: Partial<Color>;
+	negativeBorderColor?: Partial<Color>;
+	axisColor?: Partial<Color>;
 	negativeBarColorSameAsPositive?: boolean;
 	negativeBarBorderColorSameAsPositive?: boolean;
 	axisPosition?: 'auto' | 'middle' | 'none';
@@ -1085,7 +1114,7 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	cfvo?: Cvfo[];
 }
 
-export type ConditionalFormattingRule = ExpressionRuleType | CellIsRuleType | Top10RuleType | AboveAverageRuleType | ColorScaleRuleType | IconSetRuleType
+export type ConditionalFormattingRule = ExpressionRuleType | CellIsRuleType | Top10RuleType | AboveAverageRuleType | DuplicateValuesRuleType | ColorScaleRuleType | IconSetRuleType
 	| ContainsTextRuleType | TimePeriodRuleType | DataBarRuleType;
 
 
