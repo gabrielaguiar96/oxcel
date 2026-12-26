@@ -1344,6 +1344,8 @@ fn sheet<'a>(
     }
     meta.push_str("],\"links\":[");
     let mut places = Vec::new();
+    // the links of many cells, of a formula and of a cell that is not in the file
+    let mut link_ranges = String::new();
     for (i, (range, target, tooltip)) in links.iter().enumerate() {
         if i > 0 {
             meta.push(',');
@@ -1355,11 +1357,14 @@ fn sheet<'a>(
             quote(tooltip, &mut meta);
         }
         meta.push(']');
-        if !link_cells(&out, *range, i as u32, &mut places, budget)? {
-            not_read.add("hyperlinks", 1);
+        let [top, left, bottom, right] = range.map(|at| u32::from(at) + 1);
+        if !link_cells(&out, *range, i as u32, &mut places, budget)? || (top, left) != (bottom, right) {
+            budget.spend(LINK_SIZE)?;
+            let comma = if link_ranges.is_empty() { "" } else { "," };
+            let _ = write!(link_ranges, "{comma}[{i},{top},{left},{bottom},{right}]");
         }
     }
-    meta.push(']');
+    let _ = write!(meta, "],\"linkRanges\":[{link_ranges}]");
     if is_chart {
         if chart.external > 0 {
             not_read.add("externalFormulas", chart.external);
