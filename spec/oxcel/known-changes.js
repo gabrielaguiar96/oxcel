@@ -22,6 +22,8 @@ const CHANGES = [
   [/^xl\/workbook\.xml$/, areas],
   // Row.addPageBreak gives another max
   [/^xl\/worksheets\/sheet\d+\.xml$/, xml => xml.replace(/<(row|col)Breaks [^>]*><brk [^>]*max="(16383|1048575)".*?<\/\1Breaks>/g, '').replace(/ alignWithMargins="0"/, '')],
+  // ExcelJS forgets these when it reads a file. See `knownOfStyle`
+  [/^xl\/styles\.xml$/, xml => xml.replace(/<(family|charset) val="0"\/>|<(color|[fb]gColor) auto="1"\/>/g, '').replace(/<(left|right|top|bottom|diagonal)( style="\w+")?><\/\1>/g, '<$1$2/>')],
   [/^\[Content_Types\]/, xml => xml.replace(/image\/x-(emf|wmf)/g, 'image/$1')],
   [/^xl\/drawings\/drawing\d+\.xml$/, drawing],
   [/^xl\/drawings\/_rels\//, () => ''],
