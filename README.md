@@ -142,6 +142,81 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 - A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
 - Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
 
+## Files from people you do not know
+
+A server that opens the files of its users needs to know that no file can take it down: not with its size, not with its time, and not with a bug in the reader. `readRows` reads the file in another process that has limits. If the file goes over one, that process ends, and you get an error.
+
+```js
+const express = require('express');
+const {readRows} = require('@oxcel/exceljs');
+
+const app = express();
+const answers = {
+  OXCEL_PASSWORD: 'Remove the password of the file and try again',
+  OXCEL_INVALID_FILE: 'This is not an Excel file',
+};
+
+app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (request, response) => {
+  const rows = [];
+  try {
+    const options = {values: 'plain', maxSheets: 5, maxRows: 20000, maxCols: 50, memoryMB: 256, timeoutMs: 20000};
+    for await (const block of readRows(request.body, options)) {
+      if (block.formulasWithoutResult) return response.status(422).send('Open the file in Excel, save it and try again');
+      for (const {number, values} of block.rows) rows.push({line: number, client: values[1], total: values[2]});
+    }
+  } catch (error) {
+    if (!error.code) throw error;
+    return response.status(422).send(answers[error.code] || 'The file is too big');
+  }
+  response.send(`${rows.length} rows`);
+});
+```
+
+It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state}, rows: [{number, values}], formulasWithoutResult}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
+
+| Option | What it does | Default |
+| --- | --- | --- |
+| `memoryMB` | The memory for the file, more than the 40 to 70 MB that an empty process needs. | 1/4 of the memory (of the container, if it has a limit), from 64 to 512 |
+| `timeoutMs` | How long you wait for the rows. The time that you take between two blocks does not count. | 30000 |
+| `maxProcesses` | How many files are read at the same time. The others wait for their turn, for `timeoutMs` at most. | 2 |
+| `maxResultMB` | How much all the rows may have. A small file can repeat a long text in millions of cells. | `memoryMB` |
+| `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. | No limit |
+| `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. | |
+| `format` | `'csv'` or `'excel'`. Only the name of a path that ends with `.csv` says that it is a CSV, so a `Buffer` with one needs this. | `'excel'` |
+| `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`. No functions: they cannot go to another process. | |
+| `signal` | An `AbortSignal` that stops the read. | |
+
+| `error.code` | What happened |
+| --- | --- |
+| `OXCEL_MEMORY` | The file needs more memory than `memoryMB`, or grows more than `OXCEL_MAX_UNPACKED_MB`, or its rows have more than `maxResultMB` |
+| `OXCEL_TIMEOUT` | It took longer than `timeoutMs` |
+| `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
+| `OXCEL_PASSWORD` | It has a password |
+| `OXCEL_INVALID_FILE` | It cannot be read. The message is that of an ordinary read |
+| `OXCEL_CRASHED` | The process broke. Your server did not |
+| `OXCEL_BUSY` | There was no turn for it in `timeoutMs` |
+| `OXCEL_NOT_STARTED` | The process did not start, or [its file](#in-a-bundle) is not there |
+
+A path that cannot be opened has the code of the system, like `ENOENT`. An abort gives the reason of the signal.
+
+- **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
+- **Dates** of a CSV are in UTC, as those of an Excel file always are. `workbook.csv.read` uses the time zone of the server.
+- **Memory.** The process watches itself every 5 ms, and the system refuses it more than about 128 MB over the limit. Linux does it with `RLIMIT_DATA`, Windows with a job, macOS with `RLIMIT_AS`. With Bun on Linux and macOS, that second limit leaves about 1 GB more for the objects of JavaScript, and only the first one stops them earlier. Without the Rust engine there is only the first one. If a whole Linux machine has no memory left, the system ends this process before your server.
+- **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files.
+- **Time.** Each read has a new process, and nothing of a file is there for the next one. That costs 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
+- It is not in the browser. It is tested with Node 18, 20 and 24 and with Bun.
+
+### In a bundle
+
+If a bundler puts your server in one file, make a second file of `lib/isolated/oxcel-child.js`, next to it:
+
+```sh
+esbuild server.js node_modules/@oxcel/exceljs/lib/isolated/oxcel-child.js --bundle --platform=node --outdir=dist --entry-names=[name]
+bun build server.js node_modules/@oxcel/exceljs/lib/isolated/oxcel-child.js --target=bun --outdir=dist --entry-naming=[name].[ext]
+```
+
+It goes next to the executable file of `bun build --compile` too. `OXCEL_CHILD` can say that it is in another place. A single executable application of Node cannot use `readRows`. The Rust engine needs `OXCEL_BINARY`, as always in a bundle.
+
 ## Options
 
 All are environment variables, and all are optional.
@@ -150,13 +225,14 @@ All are environment variables, and all are optional.
 | --- | --- | --- |
 | `OXCEL_ENGINE` | `rust`, `js` or `legacy` (the original ExcelJS code). Forces one and disables the fallback. | Rust if its binary loads, else JavaScript |
 | `OXCEL_BINARY` | Path of the Rust binary (`oxcel.node` of the package `oxcel-<system>`). Set it when a bundler puts your server in one file and there is no `node_modules` next to it. If it does not load, that is an error. | The one that npm installed |
+| `OXCEL_CHILD` | Path of `oxcel-child.js`, for [`readRows`](#files-from-people-you-do-not-know) in a bundle. | The one next to oxcel, or next to your server |
 | `OXCEL_THREADS` | Threads of the Rust engine. | The cores the process may use, at most 8 |
 | `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped, or when an `.xls` becomes a workbook. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
 
 ## Known differences from ExcelJS
 
 - An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty.
-- A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
+- A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. For files from people you do not know, [`readRows`](#files-from-people-you-do-not-know) has limits for memory and time too. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.
 - A change made inside a rich text object while a write is still running is not in the file.
 - The parts of the file are the same, but they are compressed in another way, which is several times as fast. A file is usually between 15% smaller and 13% bigger than with ExcelJS, and up to 20% bigger for a very wide table. Bun 1.5 on Linux has a better zlib than Node, so there a file of the streaming writer with a lot of text can be 30% bigger than with ExcelJS. For the smallest file, ask for it: `writeBuffer({zip: {compression: 'DEFLATE', compressionOptions: {level: 9}}})`.

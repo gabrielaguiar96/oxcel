@@ -1732,6 +1732,71 @@ export interface CsvReadOptions {
 	parserOptions: Partial<FastCsvParserOptionsArgs>;
 }
 
+/** What is in a cell with `values: 'plain'` */
+export type PlainValue = number | string | boolean | Date | null | {error: string};
+
+export interface ReadRowsOptions {
+	/**
+	 * the memory that the file may take, in MB, more than what an empty process needs (40 to 70).
+	 * The default is 1/4 of the memory of the server or container, from 64 to 512
+	 */
+	memoryMB?: number;
+	/**
+	 * the time to wait for the rows, in milliseconds. What you do between two blocks does not count.
+	 * The default is 30000
+	 */
+	timeoutMs?: number;
+	/** how many files are read at the same time. Others wait, for `timeoutMs` at most. The default is 2 */
+	maxProcesses?: number;
+	/** how much all the rows may have, in MB. The default is `memoryMB` */
+	maxResultMB?: number;
+	/** stops the read. The error is the reason of the signal */
+	signal?: AbortSignal;
+
+	/** more sheets than these are an error */
+	maxSheets?: number;
+	/** more rows with a value than these in a sheet are an error */
+	maxRows?: number;
+	/** a value after this column is an error */
+	maxCols?: number;
+	/** more cells with a value than these in the file are an error */
+	maxCells?: number;
+
+	/** `plain`: the result of a formula, the text of a link, and null for an empty cell */
+	values?: 'plain';
+	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
+	format?: 'excel' | 'csv';
+	/** for a CSV. No functions: they cannot go to another process */
+	csv?: {
+		dateFormats?: string[];
+		sheetName?: string;
+		parserOptions?: Partial<FastCsvParserOptionsArgs>;
+	};
+}
+
+/** Some rows of a sheet */
+export interface RowBlock<Value = CellValue> {
+	sheet: {id: number; name: string; state: WorksheetState};
+	/** `values[1]` is the cell in column A, as in `Row.values` */
+	rows: {number: number; values: Value[]}[];
+	/** how many formulas of these rows have no result in the file. With `plain` their value is null */
+	formulasWithoutResult: number;
+}
+
+/**
+ * Reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and
+ * its time. For files that come from people you do not know. Only on a server.
+ */
+export function readRows(source: string | ArrayBuffer | Uint8Array, options: ReadRowsOptions & {values: 'plain'}): AsyncGenerator<RowBlock<PlainValue>, void, undefined>;
+export function readRows(source: string | ArrayBuffer | Uint8Array, options?: ReadRowsOptions): AsyncGenerator<RowBlock, void, undefined>;
+
+/** The error of `readRows`. A file that is not there has the code of the system, like ENOENT */
+export class IsolatedReadError extends Error {
+	code:
+		| 'OXCEL_MEMORY' | 'OXCEL_TIMEOUT' | 'OXCEL_LIMIT' | 'OXCEL_INVALID_FILE' | 'OXCEL_PASSWORD'
+		| 'OXCEL_CRASHED' | 'OXCEL_BUSY' | 'OXCEL_NOT_STARTED' | string;
+}
+
 export interface CsvWriteOptions {
 	dateFormat: string;
 	dateUTC: boolean;
