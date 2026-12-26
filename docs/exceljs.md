@@ -994,6 +994,71 @@ row.splice(4, 1, 'new value 1', 'new value 2');
 | count    | Number of rows/cells to remove |  |
 | ...inserts            | New row/cell values to insert |  |
 
+### What follows the rows and columns
+
+`spliceRows`, `insertRow`, `insertRows`, `duplicateRow` and `spliceColumns` take with them all that is about the
+ cells of the sheet: merges, notes, heights, page breaks, names, data validations, conditional formats, the auto
+ filter, the print area and titles, tables, pictures, and what is kept from a file, as its charts and sparklines and
+ the cells that they show. A range gets bigger with what is new in the middle of it, smaller with what
+ goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
+ replaced: they have other values, and keep their names and rules.
+
+If only empty cells move, all that is around the cells stays where it is, as in ExcelJS: page breaks, validations,
+ formats, the filter, what is printed, tables, pictures and charts. That is so if nothing comes in the place of what you remove, and
+ if what you insert pushes nothing. So you can empty a sheet and fill it again:
+
+```javascript
+worksheet.spliceRows(2, worksheet.rowCount - 1); // all but the header
+worksheet.addRows(rows); // the table, the rules and the filter are still there. The same for insertRows(2, rows)
+```
+
+* Empty cells are those without a value, a note or a merge, from the new rows or columns on, or after those that go away.
+  Cells that only have a style are empty too.
+* With `insertRow(2, row)` again and again, the second call pushes the first row, so from there on the table and the rules
+  get bigger or go down, as in Excel. To fill a sheet use `addRow`, or `insertRows` with all the rows.
+* The names of cells go with their cells, also then.
+* The copies that `duplicateRow` makes of the last row have its rules.
+* `spliceRows(2, 9, ...fewerRows)` at the end of the sheet is the same: some rows get other values, and the others go away.
+* The last columns of a sheet stay in their table too, without values.
+* If you remove the header of a table, its columns get the names that you write there. A cell of the header that is still
+  empty gets its old name in the file, because Excel repairs one without it, and a number there is a text in the file. The
+  row of totals gets its label and its formulas in the same way. The cells of your worksheet do not change when you write it.
+* With `workbook.moveFormulas` (see below) the formulas change as in Excel, also those of the rules: `$A$5` is `#REF!` if
+  row 5 goes away. What has no `$` in a rule stays.
+
+A table goes with its rows and columns too. What is new in the middle of it is a part of it, and a new column has the
+ name that its header cell says, or `Column1`. If all its rows go away, and other rows come up, so does the table. These
+ are errors, and nothing changes then. They are only for a splice that moves other cells:
+
+* the header goes away, but not the whole table
+* all the data goes away, and the row that comes there is not empty (Excel wants one row, also if it is empty)
+* the table would go over the end of the sheet
+
+What you have changed in a table without `commit()` is committed first.
+
+A picture with `editAs: 'oneCell'` goes with the cell that it starts in, one with `'twoCell'` gets bigger and smaller with
+ its cells too, and one with `'absolute'` stays.
+
+The formulas of the cells stay as they are, as in ExcelJS. To move them as Excel does:
+
+```javascript
+workbook.moveFormulas = true;
+
+worksheet.getCell('C1').value = {formula: 'SUM(A1:A9)+$B$5'};
+worksheet.insertRow(3, ['new']);
+worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
+```
+
+* The formulas of all the sheets change, those of names like `OFFSET(Sheet1!$A$5,1,0)` too. A reference to a cell
+  that is gone is `#REF!`.
+* The values of the new rows are written as you give them: their formulas are about the sheet after the change.
+* The copies of `duplicateRow` are about their own row, as if they were copied in Excel.
+* A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`.
+* A formula that looked at a cell that is gone has no `result` until Excel calculates it.
+* oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
+
+`row.splice` moves the cells of one row only: rules, names of ranges and formulas do not follow them.
+
 ## Duplicate a Row[⬆](#contents)<!-- Link generated with jump2header -->
 
 ```javascript
@@ -1392,7 +1457,7 @@ On commit:
   like the one above it. A value that is `undefined` in a new row gets the
   `calculatedColumnFormula` of its column.
 * The formulas in the table that look at cells of the table follow them.
-  Formulas in other places do not change, as with `worksheet.spliceRows`.
+  Formulas in other places do not change.
 * A new name for the table or a column goes to the header and the totals, but
   not to the other formulas that use it, like `Sales[[#This Row],[Amount]]`.
 * If the table grows over cells that are not empty, there is an error and
@@ -3046,8 +3111,7 @@ Merged cells move with their rows and columns, as in Excel. A merge gets smaller
 
 `row.splice()` moves the cells of one row only, so a merge of more rows that these cells are in is undone.
 
-Heights, hidden rows, notes, page breaks and the names of cells move too. These stay where they are: data
- validations, tables, images, conditional formatting, the auto filter, the print area, and the addresses in formulas.
+What else moves is in <a href="#splice">Splice</a>.
 
 # Release History[⬆](#contents)<!-- Link generated with jump2header -->
 
