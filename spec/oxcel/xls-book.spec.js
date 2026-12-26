@@ -384,10 +384,18 @@ const CELL = X.number(0, 0, 1);
         expect(state).to.equal('');
         expect(lost).to.deep.equal([['sorts', 1]]);
       }
+      // a color that is the automatic one
+      const automatic = look(property(0, u8(1)), property(1, color(2, 255, 0, 1)), property(5, color(0, 0, 0)));
+      expect((await save(sort(0, [2, 0]), [automatic])).lost).to.deep.equal([['sorts', 1]]);
+      expect((await save(sort(0, [1, 0]), [automatic])).lost).to.deep.equal([]);
       const old = record(0x90, u16(0), u8(5, 0, 0), X.characters('Genre'), u8(0));
       expect((await save([old])).lost).to.deep.equal([['sorts', 1]]);
       // Excel 2007 says it in both ways
       expect((await save([old, ...sort(0, [1, 0])])).lost).to.deep.equal([]);
+      // that of a table is a part of the table, and there is no filter for the other one
+      expect((await save([old, ...sort(8, [1, 0])])).lost).to.deep.equal([['sorts', 1]]);
+      expect((await save(sort(8, [1, 0]))).lost).to.deep.equal([]);
+      expect(await save(sort(16, [1, 0]))).to.deep.equal({lost: [['sorts', 1]], state: '', found: []});
       // the strokes of the letters
       const {lost, found} = await save(sort(4, [1, 0]));
       expect(lost).to.deep.equal([['sorts', 1]]);
