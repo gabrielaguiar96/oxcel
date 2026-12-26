@@ -2415,6 +2415,17 @@ worksheet.addRow({
 }).commit();
 ```
 
+If the rows come faster than the destination can take them (a slow download, for example), they wait in memory.
+ `commit()` of a row returns `false` when there are many of them, and `workbook.waitForDrain()` waits until there is room again:
+
+```javascript
+for await (const data of source) {
+  if (!worksheet.addRow(data).commit()) await workbook.waitForDrain();
+}
+```
+
+Commit each worksheet before you fill the next one. The rows of a worksheet can only leave after the end of the worksheet before it.
+
 The reason the WorksheetWriter does not commit rows as they are added is to allow cells to be merged across rows:
 
 ```javascript
@@ -2440,6 +2451,9 @@ To complete the XLSX document, the workbook must be committed. If any worksheet 
 await workbook.commit();
 // ... the stream has been written
 ```
+
+If the destination fails, or closes before the end (somebody stops the download), `workbook.commit()` and
+ `workbook.waitForDrain()` reject with the error.
 
 ##### Streaming XLSX Reader(#contents)<!-- Link generated with jump2header -->
 
