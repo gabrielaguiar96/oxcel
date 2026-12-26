@@ -1,0 +1,39 @@
+# Builds the Rust engine for Windows on ARM and tries it there. No package has it yet: oxcel uses its
+# JavaScript engine on that system. To send it to npm as oxcel-win32-arm64, this job goes to
+# packages.yml, the system to scripts/npm.js, and the number of systems in scripts/publish.sh becomes
+# 8. The first version goes by hand, because scripts/trust.sh needs a package that is there.
+name: Windows on ARM
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # of grunt-contrib-jasmine. Nothing here needs a browser
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
+
+jobs:
+  windows-arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    env:
+      # so that a server needs no Visual C++ files
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # an x64 Node or Rust would run too, and make the binary of the other system
+      - run: node -p "process.arch" && rustc -vV
+      - run: npm run build:native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm
+          path: native/oxcel.win32-arm64.node
+          if-no-files-found: error
+          retention-days: 7
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/test.js rust node

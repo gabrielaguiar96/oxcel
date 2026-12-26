@@ -108,12 +108,12 @@ jobs:
           - {on: ubuntu-latest, node: 24, bun: true}
           - {on: ubuntu-24.04-arm, node: 24}
           - {on: ubuntu-latest, node: 24, image: 'node:24-alpine'}
+          - {on: ubuntu-24.04-arm, node: 24, image: 'node:24-alpine'}
           # if it got no machine: gh run rerun <run> --failed, which keeps the packages
           - {on: macos-latest, node: 24, bun: true}
           - {on: macos-15-intel, node: 24}
-          - {on: windows-latest, node: 24, bun: true, suite: true}
+          - {on: windows-latest, node: 24, bun: true}
     runs-on: ${{ matrix.on }}
-    container: ${{ matrix.image }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -127,16 +127,39 @@ jobs:
         with:
           name: packages
           path: build/npm
-      - run: node scripts/try-packages.js npm
+      - if: ${{ !matrix.image }}
+        run: node scripts/try-packages.js npm
+      # not `container`: on ARM the actions of GitHub do not run in Alpine
+      - if: matrix.image
+        run: docker run --rm -v "$PWD:/io" -w /io ${{ matrix.image }} node scripts/try-packages.js npm
       - if: matrix.bun
         run: node scripts/try-packages.js bun
-      # the only system without a machine for the tests
-      - if: matrix.suite
-        uses: actions/download-artifact@v4
+
+  # all the tests, on the systems that test.yml does not have, or has only for readRows
+  suite:
+    needs: [macos, windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: windows-latest, binaries: windows, engines: 'rust,js', runtime: node}
+          - {on: windows-latest, binaries: windows, engines: legacy, runtime: node}
+          - {on: windows-latest, binaries: windows, engines: 'auto,rust', runtime: bun}
+          - {on: macos-15-intel, binaries: macos, engines: 'rust,js,legacy', runtime: node}
+          - {on: macos-15-intel, binaries: macos, engines: 'auto,rust', runtime: bun}
+    name: suite (${{ matrix.on }}, ${{ matrix.runtime }}, ${{ matrix.engines }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          name: binaries-windows
+          node-version: 24
+      - if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries-${{ matrix.binaries }}
           path: native
-      - if: matrix.suite
-        run: npm install --no-audit --no-fund
-      - if: matrix.suite
-        run: node scripts/test.js rust,js node
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/test.js ${{ matrix.engines }} ${{ matrix.runtime }}
