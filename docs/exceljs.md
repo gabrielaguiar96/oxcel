@@ -1097,6 +1097,10 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
   is so without this option too, and after `removeTable`, `removeWorksheet` and `table.removeColumns`: Excel repairs a file
   with the name of a table or a column that is not there. If there is a new one with that name, the formula is about it.
 * A formula that looked at a cell that is gone has no `result` until Excel calculates it.
+* oxcel does not calculate. The other formulas keep the `result` that they had, also if new values are in their range now:
+  with 50 in the new row, `SUM(A1:A10)` still has the sum of the 9 rows before. The file tells Excel to calculate all
+  formulas when it opens it (`fullCalcOnLoad`), but a program that only reads the results gets the old one. Set
+  `workbook.calcProperties.fullCalcOnLoad` to `false` if you do not want that, or give the formula its new `result`.
 * A new name of a sheet goes to all these formulas at once. See [Rename a Worksheet](#rename-a-worksheet).
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
 
