@@ -1191,7 +1191,8 @@ fn sheet<'a>(
             0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
             0x00a1 => {
                 let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
-                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more));
+                let copies = f64::from(r.u16(32).unwrap_or(1));
+                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more).chain([copies]));
             }
             0x0014 | 0x0015 if !r.data.is_empty() => {
                 meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
