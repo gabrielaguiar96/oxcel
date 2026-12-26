@@ -397,7 +397,7 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
     const cut = box(RECTANGLE, 4);
     const {xml, warnings} = await read([
       box(8, 1),
-      object(7, 2, Buffer.alloc(36)),
+      object(7, 2, Buffer.alloc(30)),
       box(RECTANGLE, 3),
       // it says that it has fewer bytes than it needs
       record(0x5d, cut.subarray(4, 40)),
@@ -406,12 +406,12 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
       // the arrow of a filter, and a list
       object(20, 6, Buffer.alloc(76), {flags: 0x8000}),
       object(20, 7, cat(Buffer.alloc(76), u16(0, 0, 0, 0, 0, 0, 0, 2))),
-      object(20, 8, cat(Buffer.alloc(76), u16(0, 0, 0, 0, 0, 0, 0, 0))),
+      object(20, 8, cat(Buffer.alloc(76), u16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0))),
       // a comment
       object(25, 9, Buffer.alloc(40)),
     ]);
-    expect(namesOf(xml)).to.deep.equal(['Rectangle 3']);
-    expect(Object.fromEntries(warnings)).to.deep.equal({images: 1, formControls: 2, shapes: 3});
+    expect(namesOf(xml)).to.deep.equal(['Rectangle 3', 'Drop Down 8']);
+    expect(Object.fromEntries(warnings)).to.deep.equal({images: 1, formControls: 1, shapes: 3});
   });
 
   it('do not make a hostile file slow or big', async function() {
