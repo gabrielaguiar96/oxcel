@@ -33,8 +33,8 @@ const look = ws => [
   ws.dimensions.model,
 ];
 
-// ExcelJS has no `preserved`: it loses what is there
-const known = (key, item) => (key === 'preserved' ? undefined : item);
+// ExcelJS has no `preserved`, and no `look` of a picture: it loses what is there
+const known = (key, item) => (key === 'preserved' || (key === 'look' && item && !Array.isArray(item)) ? undefined : item);
 const plain = value => JSON.parse(JSON.stringify(value, known));
 
 // a small file with this sheet data, strings and styles

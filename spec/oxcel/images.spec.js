@@ -171,3 +171,64 @@ describe('the axes of a sheet', () => {
     expect(sheet.getRow(50).height).to.equal(75);
   });
 });
+
+describe('how a picture looks', () => {
+  const box = ({text}, name = DRAWING1) =>
+    [...text(name).matchAll(/<a:xfrm([^>]*)><a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/g)].map(([, turn, ...all]) => [
+      ...all.map(n => n / 9525),
+      ...(turn ? [turn.trim()] : []),
+    ]);
+
+  it('has its place and size', async () => {
+    const {wb, ws, add} = create();
+    const id = add(PNG);
+    ws.getColumn(2).width = 20.7109375;
+    ws.getRow(2).height = 75;
+    ws.addImage(id, 'B2:C3');
+    ws.addImage(id, {tl: {col: 0.5, row: 1.5}, ext: {width: 30, height: 40}});
+    expect(box(await write(wb))).to.deep.equal([[64, 20, 145 + 64, 100 + 20], [32, 70, 30, 40]]);
+  });
+
+  it('is the same after load and write', async () => {
+    const {wb, ws, add} = create();
+    ws.addImage(add(PNG), {tl: {col: 1, row: 1}, ext: {width: 40, height: 20}});
+    const buffer = await wb.xlsx.writeBuffer();
+    const looks = async change => {
+      const file = await write(await load(await patchFile(buffer, {[DRAWING1]: change})));
+      return {xml: file.text(DRAWING1), box: box(file)[0]};
+    };
+    const turned = turn => looks(xml => xml.replace('<a:xfrm>', `<a:xfrm ${turn}>`));
+    expect((await turned('rot="1800000" flipH="1"')).box).to.deep.equal([64, 20, 40, 20, 'rot="1800000" flipH="1"']);
+    // on its side: the same center
+    expect((await turned('rot="5400000"')).box).to.deep.equal([74, 10, 20, 40, 'rot="5400000"']);
+    expect((await turned('rot="16200000" flipV="1"')).box).to.deep.equal([74, 10, 20, 40, 'rot="16200000" flipV="1"']);
+    expect((await turned('rot="0" flipH="0"')).box).to.deep.equal([64, 20, 40, 20]);
+    expect((await turned('rot="x" flipV="x"')).box).to.deep.equal([64, 20, 40, 20]);
+
+    const border = '<a:ln w="38100"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>';
+    const oval = '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>';
+    const {xml} = await looks(old =>
+      old
+        .replace('name="Picture 1"', 'name="Logo &amp; &quot;x&quot;" descr="Our logo" title="T" hidden="1"')
+        .replace('cstate="print"/>', 'cstate="print"><a:lum bright="70000"/><a:extLst><a:ext uri="x"/></a:extLst></a:blip><a:srcRect l="1000" r="-5"/>')
+        .replace(/<a:prstGeom.*?<\/a:prstGeom>/, `${oval}<a:noFill/>${border}<a:extLst><a:ext uri="y"/></a:extLst>`)
+    );
+    expect(xml).to.include('name="Logo &amp; &quot;x&quot;" descr="Our logo" hidden="1" title="T"');
+    expect(xml).to.include('cstate="print"><a:lum bright="70000"/></a:blip><a:srcRect l="1000" r="-5"/><a:stretch>');
+    expect(xml).to.include(`</a:xfrm>${oval}<a:noFill/>${border}</xdr:spPr>`);
+
+    // a border that shows another picture needs a rel
+    const other = await looks(old => old.replace('</a:prstGeom>', `</a:prstGeom><a:blipFill><a:blip xmlns:r="x" r:embed="rId7"/></a:blipFill>${border}`));
+    expect(other.xml).not.to.include('rId7');
+    expect(other.xml).to.include(border);
+    expect((await looks(old => old.replace(/<xdr:spPr>.*<\/xdr:spPr>/, '<xdr:spPr/>'))).xml).to.include('<a:prstGeom prst="rect">');
+  });
+
+  it('is nothing new in the model', async () => {
+    const {wb, ws, add} = create();
+    ws.addImage(add(PNG), {tl: {col: 1, row: 1}, ext: {width: 40, height: 20}});
+    const again = await load(await wb.xlsx.writeBuffer());
+    expect(Object.keys(again.model.worksheets[0].media[0])).to.deep.equal(['type', 'imageId', 'hyperlinks', 'range']);
+    expect(Object.keys(again.model.worksheets[0])).not.to.include('sizes');
+  });
+});
