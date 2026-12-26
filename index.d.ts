@@ -2328,6 +2328,8 @@ export class Workbook {
 	/**
 	 * Move the addresses in the formulas of all sheets when rows or columns are inserted, removed
 	 * or duplicated, as Excel does. Default: false. It is not written in the file.
+	 *
+	 * A new name of a sheet goes to the formulas at once too. Without this only the file has it there
 	 */
 	moveFormulas: boolean;
 
