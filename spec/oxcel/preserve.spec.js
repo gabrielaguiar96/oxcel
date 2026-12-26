@@ -218,6 +218,17 @@ describe('charts and shapes of a file', function() {
     expect(file.follow(name, 'image').map(image => file.parts[image].length)).to.have.members([PNG.length, PNG2.length]);
   });
 
+  it('are kept from a drawing that names everything at its start, as openpyxl does', async () => {
+    const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const CHART = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+    const xml = drawing(anchor([3, 1], chartFrame(2, 'rId1')))
+      .replace(/ xmlns:[cr]="[^"]*"/g, '')
+      .replace('xmlns:xdr=', `xmlns:c="${CHART}" xmlns:r="${REL}" xmlns=`)
+      .replace(/(<\/?)xdr:/g, '$1');
+    const file = await write(await load(await simple({parts: {'xl/drawings/drawing1.xml': [xml, types.drawing]}})));
+    expect(file.follow(file.drawingOf('Report'), 'chart')).to.have.length(1);
+  });
+
   it('do not go to another place when names collide', async () => {
     // the drawing of the second sheet of a file gets the name of the shapes of the chart
     const buffer = await full();

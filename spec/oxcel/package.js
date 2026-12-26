@@ -246,7 +246,10 @@ const check = async buffer => {
     if (isDrawing) {
       expect(new Set(ids).size, `ids of the shapes of ${name}: ${ids}`).to.equal(ids.length);
       top.forEach(tag => expect(['twoCellAnchor', 'oneCellAnchor', 'absoluteAnchor', 'AlternateContent']).to.include(tag));
-      each(found[name], ({uri}, depth) => depth === 1 && expect(uri).to.equal(DRAWING));
+      each(found[name], ({uri, local}, depth) => {
+        expect(uri, `the namespace of ${local} in ${name}`).not.to.equal('');
+        if (depth === 1 || (depth === 2 && local !== 'AlternateContent')) expect(uri).to.equal(DRAWING);
+      });
     }
     if (/^xl\/worksheets\//.test(name)) {
       expect(top).to.deep.equal(ORDER.filter(tag => top.includes(tag)).flatMap(tag => top.filter(t => t === tag)));
