@@ -40,7 +40,7 @@ const renamed = (parts, rename, style = STYLES.relative) => {
       if (tag.includes('TargetMode="External"')) return tag;
       return tag.replace(/Target="([^"]*)"/, (all, target) => {
         const old = path.posix.resolve(path.posix.dirname(`/${base}`), target).slice(1);
-        return parts[old] === undefined ? all : `Target="${style(newBase, nameOf(old))}"`;
+        return parts[old] === undefined ? all : `Target="${style(newBase, nameOf(old)).replace(/&/g, '&amp;')}"`;
       });
     });
     result[base ? newBase.replace(/[^/]*$/, '_rels/$&.rels') : name] = withText(parts[name], text);
@@ -75,10 +75,10 @@ const unpack = async buffer => {
 };
 
 // A name with no meaning, in a folder with no meaning. The kind of a part is not to be seen
-const strange = () => {
+const strange = (start = 'Datos/hoja') => {
   const names = new Map();
   return name => {
-    if (!names.has(name)) names.set(name, `Datos/hoja ${names.size + 1}é${path.posix.extname(name)}`.replace('é', '-x'));
+    if (!names.has(name)) names.set(name, `${start} ${names.size + 1}-x${path.posix.extname(name)}`);
     return names.get(name);
   };
 };
@@ -231,6 +231,51 @@ describe('the names of the parts of a file', function() {
     const start = Date.now();
     await load(await pack(other)).catch(() => {});
     expect(Date.now() - start).to.be.below(20000);
+  });
+
+  describe('of a file that another process reads', () => {
+    const {listSheets, readRows} = ExcelJS;
+    const options = {memoryMB: 400};
+    // [[name, id, state, rows]]
+    const rowsOf = async (file, sheets) => {
+      const all = new Map();
+      for await (const {sheet, rows} of readRows(file, {...options, sheets})) {
+        if (!all.has(sheet.name)) all.set(sheet.name, [sheet.name, sheet.id, sheet.state, []]);
+        all.get(sheet.name)[3].push(...rows.map(({number, values}) => [number, JSON.stringify(values)]));
+      }
+      return [...all.values()];
+    };
+    const files = {
+      'the usual ones': parts => parts,
+      ...Object.keys(STYLES).reduce((all, style) => ({...all, [`any, and the rels are ${style}`]: parts => renamed(parts, strange(), STYLES[style])}), {}),
+      'any with a &': parts => renamed(parts, strange('R&D')),
+      'any, with others that have the usual ones': parts => ({
+        ...renamed(parts, strange()),
+        'xl/workbook.xml': '<nothing/>',
+        'xl/_rels/workbook.xml.rels': '<nothing/>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>666</v></c></row></sheetData></worksheet>',
+      }),
+    };
+
+    Object.keys(files).forEach(kind => {
+      it(`may be ${kind}`, async () => {
+        const usual = everything();
+        const macros = '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="code.bin"/>';
+        const buffer = await pack(files[kind](usual));
+        const wb = await load(buffer);
+        const list = wb.worksheets.map(({id, name, state}) => ({id, name, state}));
+        expect(list).to.have.length(2);
+        const before = await rowsOf(await pack(usual));
+        expect((await listSheets(buffer, options)).sheets).to.deep.equal(list);
+        expect(await rowsOf(buffer)).to.deep.equal(before);
+        // the other sheets are taken out of the file before the read
+        for (const [i, {name}] of list.entries()) expect(await rowsOf(buffer, [name])).to.deep.equal([before[i]]);
+
+        const rels = 'xl/_rels/workbook.xml.rels';
+        const unsafe = {...usual, [rels]: withText(usual[rels], textOf(usual[rels]).replace('</Relationships>', `${macros}</Relationships>`))};
+        expect((await listSheets(await pack(files[kind](unsafe)), options)).hasMacros).to.equal(true);
+      });
+    });
   });
 
   describe('of a stream', () => {
