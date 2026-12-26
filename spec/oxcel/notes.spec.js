@@ -267,3 +267,61 @@ it('a streaming writer writes the note of a cell that has nothing else', async (
   const ws = (await load(buffer)).worksheets[0];
   expect([ws.getCell('B2').note, ws.getCell('C3').note]).to.deep.equal(['x', 'y']);
 });
+
+describe('the shapes of a sheet that are not notes', () => {
+  const HEADER_VML = 'xl/drawings/vmlDrawing2.vml';
+  const HEAD =
+    '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">';
+  const logo = '<v:shape id="LH" type="#_x0000_t75" style="position:absolute;width:15pt;height:15pt"><v:imagedata o:title="r"/></v:shape>';
+  const box =
+    '<v:shape id="_x0000_s1099" type="#_x0000_t201" style="width:33pt;height:33pt"><x:ClientData ObjectType="Checkbox"><x:Anchor>1, 1, 1, 1, 2, 2, 2, 2</x:Anchor><x:Locked>False</x:Locked></x:ClientData></v:shape>';
+  const rel =
+    '<Relationship Id="rId77" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing2.vml"/>';
+  const withoutCells = xml => xml.replace(/<x:(Row|Column)>\d+<\/x:\1>/g, '');
+
+  // as XlsxWriter does it, with the rel of the header first or last
+  const withHeader = async (change, isFirst) =>
+    patchFile(await file(), {
+      [VML]: change,
+      [HEADER_VML]: `${HEAD}${logo}${logo}</xml>`,
+      [SHEET_RELS]: xml =>
+        isFirst ? xml.replace('<Relationship ', `${rel}<Relationship `) : xml.replace('</Relationships>', `${rel}</Relationships>`),
+      'xl/worksheets/sheet1.xml': xml => xml.replace(/(<legacyDrawing [^>]*>)/, '$1<legacyDrawingHF r:id="rId77"/>'),
+    });
+
+  it('do not change the notes, as a picture in the header', async () => {
+    const before = await partsOf(await file());
+    for (const change of [xml => xml, withoutCells]) {
+      for (const isFirst of [false, true]) {
+        const wb = await load(await withHeader(change, isFirst));
+        const {note} = wb.worksheets[0].getCell('A1');
+        expect(note.margins).to.deep.equal(margins(0.1));
+        expect(note).not.to.have.property('size');
+        expect((await write(wb)).text(VML)).to.equal(before(VML));
+      }
+    }
+  });
+
+  it('do not change the notes, as a control', async () => {
+    const before = await partsOf(await file());
+    for (const change of [xml => xml, withoutCells]) {
+      const buffer = await patchFile(await file(), {[VML]: xml => change(xml).replace('<v:shape ', `${box}<v:shape `)});
+      expect((await write(await load(buffer))).text(VML)).to.equal(before(VML));
+    }
+  });
+});
+
+it('a note whose parts are null gets the usual ones', async () => {
+  const texts = [{text: 'a'}, {text: 'b'}];
+  const vmlOf = async note => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('S').getCell('A1').note = note;
+    const fromStream = await streamed(stream => {
+      stream.addWorksheet('S').getCell('A1').note = note;
+    });
+    return [(await write(wb)).text(VML), (await check(fromStream)).text(VML)];
+  };
+  const usual = await vmlOf({texts});
+  expect(await vmlOf({texts, protection: null, margins: null, editAs: null})).to.deep.equal(usual);
+  expect(await vmlOf({texts, protection: {locked: null}, margins: {inset: null}})).to.deep.equal(usual);
+});
