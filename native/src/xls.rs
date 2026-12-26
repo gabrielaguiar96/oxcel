@@ -960,6 +960,9 @@ fn sheet<'a>(
     let mut depth = 0;
     let mut chart = Chart::default();
     let mut charts = String::new();
+    // what the user drew in it
+    let mut inner = Drawing::default();
+    let mut media = Vec::new();
     let is_chart = bound.kind == 2;
     loop {
         let r = need(records.next(), "the end of a sheet is not there")?;
@@ -967,10 +970,19 @@ fn sheet<'a>(
             continue;
         }
         if depth > 0 {
-            if depth == 1 {
-                chart.add(&g.context, &r, budget)?;
-                // what the user drew in the chart
-                if r.kind == 0x005d {
+            if depth == 1 && !chart.add(&g.context, &r, budget)? {
+                let result = match r.kind {
+                    0x00ec => inner.add(&r, budget),
+                    0x005d if g.context.is_biff8 => inner.object(&g.context, &r, budget),
+                    0x01b6 => inner.text(&g.context, &r, budget),
+                    _ => Ok(()),
+                };
+                match result {
+                    // the rest of the file is good
+                    Err(Fail::Error(_)) => not_read.add("shapeParts", 1),
+                    other => other?,
+                }
+                if r.kind == 0x005d && !g.context.is_biff8 {
                     not_read.add("shapes", 1);
                 }
             }
@@ -985,7 +997,19 @@ fn sheet<'a>(
                             not_read.add("externalFormulas", chart.external);
                         }
                         separate(&mut charts);
-                        let _ = write!(charts, "{{\"object\":{},{}}}", drawing.last_object(), chart.json());
+                        let inner = std::mem::take(&mut inner);
+                        let shapes = inner.json(&mut media, budget)?;
+                        // what is about shapes that are not there
+                        if shapes == "[]" && inner.last_object() >= 0 {
+                            not_read.add("shapes", inner.last_object() as usize + 1);
+                        }
+                        let _ = write!(
+                            charts,
+                            "{{\"object\":{},{},\"shapes\":{shapes},\"connections\":{}}}",
+                            drawing.last_object(),
+                            chart.json(),
+                            inner.connections(budget)?
+                        );
                     }
                 }
                 _ => {}
@@ -1373,7 +1397,6 @@ fn sheet<'a>(
     }
     not_read.json(&mut meta);
     meta.push('}');
-    let mut media = Vec::new();
     let more = format!(
         "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
