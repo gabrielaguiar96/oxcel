@@ -236,6 +236,19 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
     });
 
+    it('the family of a font is one that an .xlsx can have', async () => {
+      const font = family => {
+        const bytes = X.font('Arial');
+        bytes[4 + 11] = family;
+        return bytes;
+      };
+      const families = [2, 0x12, 0x22, 6, 0xff, 0];
+      // there is no font with the number 4
+      const globals = [...families.map(font), ...families.map((_, i) => X.xf({font: i > 3 ? i + 1 : i}))];
+      const sheet = await sheetOf(families.map((_, i) => X.number(i, 0, 1, i)), {globals});
+      expect(families.map((_, i) => sheet.getCell(i + 1, 1).font.family)).to.deep.equal([2, 1, 2, undefined, undefined, undefined]);
+    });
+
     it('reads fonts with a size and a line of their own', async () => {
       const globals = [X.font('Arial', {height: 210, underline: 0x21}), X.font('Arial', {underline: 0x22, weight: 700, flags: 10, color: 10}), X.xf(), X.xf({font: 1})];
       const sheet = await sheetOf([X.number(0, 0, 1), X.number(1, 0, 1, 1)], {globals});
