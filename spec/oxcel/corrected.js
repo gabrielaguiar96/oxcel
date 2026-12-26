@@ -94,6 +94,25 @@ const correct = load => {
     return reconcile.call(this, model, options);
   });
 
+  // a new font for one of the cells with a style of the file
+  const ofFile = new WeakSet();
+  replace(Styles.prototype, 'getStyleModel', getStyleModel => function(id) {
+    const style = getStyleModel.call(this, id);
+    if (style) ofFile.add(style);
+    return style;
+  });
+  for (const name of ['cell', 'row', 'column']) {
+    const {prototype} = load(`doc/${name}`);
+    for (const key of ['numFmt', 'font', 'alignment', 'border', 'fill', 'protection']) {
+      const property = Object.getOwnPropertyDescriptor(prototype, key);
+      replace(property, 'set', set => function(value) {
+        if (ofFile.has(this.style)) this.style = {...this.style};
+        set.call(this, value);
+      });
+      Object.defineProperty(prototype, key, property);
+    }
+  }
+
   // number formats: what is a text, what is a date, and the ones of some languages
   Object.assign(load('utils/utils'), {isDateFmt: utils.isDateFmt, parseIsoDate: utils.parseIsoDate});
   const Format = load('xlsx/xform/style/numfmt-xform');

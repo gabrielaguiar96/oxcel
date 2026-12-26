@@ -31,6 +31,81 @@ describe('styles', () => {
     });
   });
 
+  describe('of a cell that came from a file', () => {
+    const RED = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFF0000'}};
+    const FONT = {name: 'Arial', size: 9};
+    // without the empty border and fill that a file has
+    const styleOf = ({style: {border, fill, ...style}}) => (fill && fill.pattern !== 'none' ? {...style, fill} : style);
+
+    // the cells, rows 5 and 6 and the columns E and F of this file have one style
+    const shared = () =>
+      fileOf(ws => {
+        for (const row of [1, 2]) for (const col of [1, 2, 3]) Object.assign(ws.getCell(row, col), {value: row * col, font: FONT});
+        for (const row of [5, 6]) {
+          ws.getRow(row).height = 20;
+          ws.getRow(row).font = FONT;
+        }
+        for (const col of [5, 6]) {
+          ws.getColumn(col).width = 20;
+          ws.getColumn(col).font = FONT;
+        }
+      });
+
+    it('changes without the others', async () => {
+      const wb = await load(await shared());
+      const [ws] = wb.worksheets;
+      expect(ws.getCell('A1').style).to.equal(ws.getCell('A2').style);
+      ws.getCell('A1').fill = RED;
+      ws.getCell('B1').fill = RED;
+      ws.getCell('C1').numFmt = '0.00';
+      ws.getRow(5).fill = RED;
+      ws.getColumn(5).fill = RED;
+      for (const sheet of [ws, (await load(await wb.xlsx.writeBuffer())).worksheets[0]]) {
+        expect(styleOf(sheet.getCell('A1'))).to.deep.equal({font: FONT, fill: RED});
+        expect(styleOf(sheet.getCell('B1'))).to.deep.equal({font: FONT, fill: RED});
+        expect(styleOf(sheet.getCell('C1'))).to.deep.equal({font: FONT, numFmt: '0.00'});
+        for (const address of ['A2', 'B2', 'C2']) expect(styleOf(sheet.getCell(address))).to.deep.equal({font: FONT});
+        expect(styleOf(sheet.getRow(5))).to.deep.equal({font: FONT, fill: RED});
+        expect(styleOf(sheet.getRow(6))).to.deep.equal({font: FONT});
+        expect(styleOf(sheet.getColumn(5))).to.deep.equal({font: FONT, fill: RED});
+        expect(styleOf(sheet.getColumn(6))).to.deep.equal({font: FONT});
+      }
+    });
+
+    it('changes without the others in a stream', async () => {
+      const [rows] = await stream(await shared());
+      rows[0].getCell(1).fill = RED;
+      expect(styleOf(rows[0].getCell(1))).to.deep.equal({font: FONT, fill: RED});
+      expect(styleOf(rows[0].getCell(2))).to.deep.equal({font: FONT});
+      expect(styleOf(rows[1].getCell(1))).to.deep.equal({font: FONT});
+      rows[2].fill = RED;
+      expect(styleOf(rows[2])).to.deep.equal({font: FONT, fill: RED});
+      expect(styleOf(rows[3])).to.deep.equal({font: FONT});
+    });
+
+    it('changes without the others when a row changes, also with the style of a cell', async () => {
+      const [ws] = (await load(await shared())).worksheets;
+      ws.getRow(5).style = ws.getCell('A1').style;
+      ws.getColumn(7).style = ws.getCell('A1').style;
+      ws.getRow(1).fill = RED;
+      ws.getRow(5).numFmt = '0.00';
+      ws.getColumn(7).numFmt = '0.00';
+      expect(styleOf(ws.getCell('A1'))).to.deep.equal({font: FONT, fill: RED});
+      expect(styleOf(ws.getCell('A2'))).to.deep.equal({font: FONT});
+    });
+
+    it('gets what was changed in the style that it shares', async () => {
+      const [ws] = (await load(await shared())).worksheets;
+      ws.getCell('A1').fill = RED;
+      ws.getCell('B1').fill = RED;
+      ws.getCell('A2').style.numFmt = '0.00';
+      ws.getCell('C1').fill = RED;
+      expect(styleOf(ws.getCell('B1'))).to.deep.equal({font: FONT, fill: RED});
+      expect(styleOf(ws.getCell('B2'))).to.deep.equal({font: FONT, numFmt: '0.00'});
+      expect(styleOf(ws.getCell('C1'))).to.deep.equal({font: FONT, fill: RED, numFmt: '0.00'});
+    });
+  });
+
   describe('and the theme', () => {
     const withoutTheme = async () =>
       patch(await fileOf(ws => ws.addRow([1])), {

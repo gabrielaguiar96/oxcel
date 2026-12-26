@@ -1512,6 +1512,8 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  This behaviour is intended to prioritize performance by reducing the number of JS objects created.
  If you want the style objects to be independent, you will need to clone them before assigning them.
  Also, by default, when a document is read from file (or stream) if spreadsheet entities share similar styles, then they will reference the same style object too.
+ A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
+ A change inside an object that they share (`cell.font.bold = true`, `cell.style.fill = {...}`) changes all of them. Write `cell.font = {...cell.font, bold: true}`.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
