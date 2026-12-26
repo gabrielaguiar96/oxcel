@@ -48,7 +48,7 @@
   },
   "overrides": [
     {
-      "files": ["lib/engine/*.js", "lib/xlsx/fast-*.js", "lib/doc/cell.js", "spec/oxcel/*.js", "scripts/*.js", "native/*.js", "bench/*.js"],
+      "files": ["lib/engine/*.js", "lib/xlsx/fast-*.js", "lib/xlsx/preserve-*.js", "lib/doc/cell.js", "spec/oxcel/*.js", "scripts/*.js", "native/*.js", "bench/*.js"],
       "rules": {
         "max-classes-per-file": ["off"],
         "no-await-in-loop": ["off"],

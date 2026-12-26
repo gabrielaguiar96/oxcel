@@ -99,11 +99,13 @@ const breakPart = async (bytes, next) => {
   return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
-// the order of the keys does not matter
-const sorted = (key, value) =>
-  value && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+// the order of the keys does not matter. ExcelJS has no `preserved`: it loses what is there
+const sorted = (key, value) => {
+  if (key === 'preserved') return undefined;
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
     : value;
+};
 
 const see = async (lib, bytes) => {
   let timer;
