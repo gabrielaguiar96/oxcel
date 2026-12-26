@@ -62,6 +62,8 @@ enum Place {
 
 pub enum Embedded {
     Data(Object),
+    /// the document is in another file
+    Link(Link),
     /// the cells that a picture shows as they are now: a range or a name, or nothing if it is not known
     Camera(Option<String>),
 }
@@ -78,6 +80,15 @@ pub struct Object {
     range: Option<Option<String>>,
     /// in the same way
     license: Option<Option<String>>,
+}
+
+pub struct Link {
+    flags: u16,
+    /// of the picture
+    format: u16,
+    /// the item as in a formula, `[1]!'name'`, and its number from 1 on among those of the same file
+    reference: String,
+    item: u32,
 }
 
 /// Nothing if the picture is only that, or if the object is not in this file
@@ -107,6 +118,19 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
     if flags & IS_CAMERA != 0 {
         let cells = if is_place(record, at + 2) { formula(context, record, at + 2, budget)? } else { None };
         return Ok(Some(Embedded::Camera(cells)));
+    }
+    if flags & (IS_CONTROL | IS_DDE) == IS_DDE && is_place(record, at + 2) {
+        // the token, the number of the sheets, and the number of the name
+        let item = record.u32(at + 11).filter(|_| record.u8(at + 8).is_some_and(|token| kind_of(token) == NAME_OUTSIDE));
+        let (Some(item), Some(reference)) = (item, formula(context, record, at + 2, budget)?) else {
+            return Ok(None);
+        };
+        return Ok(Some(Embedded::Link(Link {
+            flags,
+            format,
+            reference,
+            item,
+        })));
     }
     if record.u16(at + 2) != Some(5) || record.u8(at + 8) != Some(IS_HERE) {
         return Ok(None);
@@ -165,12 +189,19 @@ fn place(context: &Context, record: &Record, at: usize, (flags, format): (u16, u
     })))
 }
 
+const NAME_OUTSIDE: u8 = 0x39;
+
+/// The kind of a token, that has three classes
+fn kind_of(token: u8) -> u8 {
+    token & 0x9f | 0x20
+}
+
 /// If a formula is one cell, one range or one name, and nothing else
 fn is_place(record: &Record, at: usize) -> bool {
-    let size = match record.u8(at + 6).map(|token| token & 0x9f | 0x20) {
+    let size = match record.u8(at + 6).map(kind_of) {
         Some(0x23 | 0x24) => 5,
         Some(0x25) => 9,
-        Some(0x39 | 0x3a) => 7,
+        Some(NAME_OUTSIDE | 0x3a) => 7,
         Some(0x3b) => 11,
         _ => return false,
     };
@@ -197,6 +228,11 @@ impl Embedded {
     pub fn json(&self, stores: &Stores, out: &mut String, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         match self {
             Embedded::Data(object) => object.json(stores, out, media, budget)?,
+            Embedded::Link(link) => {
+                let _ = write!(out, ",\"data\":{{\"flags\":{},\"format\":{},\"link\":[", link.flags, link.format);
+                quote(&link.reference, out);
+                let _ = write!(out, ",{}]}}", link.item);
+            }
             Embedded::Camera(cells) => {
                 out.push_str(",\"camera\":");
                 match cells {

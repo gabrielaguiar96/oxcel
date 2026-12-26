@@ -55,9 +55,9 @@ const CHECK_BOX = '401dd28b42ecce119e0d00aa006002f3';
 const WORKBOOK = '2008020000000000c000000000000046';
 const png = (last = 5) => cat(Buffer.from('89504e470d0a1a0a', 'hex'), u8(1, 2, 3, 4, last));
 const pictures = X.pictures([5, 6].map(last => ({kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(16), u8(255), png(last))})));
-const fileOf = (shapes, streams = {}, programs = {}) => {
+const fileOf = (shapes, streams = {}, programs = {}, links = []) => {
   const sheets = [{name: 'Sheet1', records: [X.number(0, 0, 1), X.drawing(shapes)]}];
-  const bytes = X.container({Workbook: X.stream({sheets, globals: [X.font('Arial'), X.xf(), pictures]}), ...streams});
+  const bytes = X.container({Workbook: X.stream({sheets, globals: [X.font('Arial'), X.xf(), pictures, ...links]}), ...streams});
   Object.entries(programs).forEach(([name, program]) => {
     Buffer.from(program, 'hex').copy(bytes, bytes.lastIndexOf(cat(Buffer.from(name, 'utf16le'), u16(0))) + 80);
   });
@@ -393,6 +393,128 @@ const expectSame = (bytes, expected) => {
       expect(warningsOf(again)).to.deep.equal([]);
       expect(linksOf(parts)).to.deep.equal([]);
       expect(workbook.worksheets[0].getImages()).to.have.length(4);
+    });
+  });
+
+  describe('a document that is in another file', () => {
+    const book = place => X.record(0x1ae, u16(0), X.text16(place));
+    const item = (name, flags) => X.record(0x23, u16(flags), u32(7), X.text8(name));
+    const refs = X.record(0x17, u16(2, 0, 0xfffe, 0xfffe, 1, 0xfffe, 0xfffe));
+    const links = [
+      book('Word.Document.8\x03C:\\my docs\\a.doc'),
+      item('\'', 0x12),
+      item('!OLE_LINK1', 0x8010),
+      book('Other.App\x03b.dat'),
+      item('all', 0x12),
+      refs,
+    ];
+    const nameOf = (ref, number, token = 0x39) => formula(cat(u8(token), u16(ref), u32(number)));
+    const linkOf = (id, place, flags = 3, more = {}) => ({props, anchor, object: object(id, flags, place, more)});
+    const tagsOf = text => Array.from(text.matchAll(/<mc:Choice[^>]*><oleObject [^>]*><objectPr[^>]*>/g), ([tag]) => tag);
+    const externalOf = parts => Object.keys(parts).filter(name => /externalLinks\/externalLink/.test(name));
+
+    it('says which one it is and when to update it, with its picture and its place', async () => {
+      const shapes = [
+        linkOf(1, nameOf(0, 1)),
+        linkOf(2, nameOf(0, 2, 0x59), 0x20b, {format: 9}),
+        linkOf(3, nameOf(1, 1, 0x79)),
+      ];
+      const {workbook, parts, sheet, again, partsAgain} = await save(fileOf(shapes, {}, {}, links));
+      // what the link had the last time is not in an .xlsx
+      expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 2]]);
+      expect(warningsOf(again)).to.deep.equal([]);
+      expect(workbook.worksheets[0].getImages()).to.have.length(0);
+      for (const [all, text] of [[parts, sheet], [partsAgain, partsAgain[SHEET]]]) {
+        const tags = tagsOf(text);
+        expect(tags.map(tag => attributesOf(find(tag, 'oleObject')))).to.deep.equal([
+          {progId: 'Word.Document.8', link: '[1]!&apos;&apos;&apos;&apos;', oleUpdate: 'OLEUPDATE_ALWAYS', shapeId: '1025'},
+          {progId: 'Word.Document.8', dvAspect: 'DVASPECT_ICON', link: '[1]!&apos;!OLE_LINK1&apos;', oleUpdate: 'OLEUPDATE_ONCALL', autoLoad: '1', shapeId: '1026'},
+          {progId: 'Other.App', link: '[2]!all', oleUpdate: 'OLEUPDATE_ALWAYS', shapeId: '1027'},
+        ]);
+        tags.forEach(tag => {
+          const {'r:id': picture, ...about} = attributesOf(find(tag, 'objectPr'));
+          expect(about).to.deep.equal({defaultSize: '0', dde: '1'});
+          expect(all[follow(all, SHEET, picture).name].equals(png())).to.equal(true);
+        });
+        expect(text).to.contain('<mc:Fallback><oleObject progId="Other.App" link="[2]!all" oleUpdate="OLEUPDATE_ALWAYS" shapeId="1027"/></mc:Fallback>');
+        const vml = all[Object.keys(all).find(name => /\.vml$/.test(name))];
+        expect(vml.match(/<x:DDE\/>/g)).to.have.length(3);
+        expect(vml).to.contain('<x:CF>Pict</x:CF><x:AutoPict/><x:DDE/></x:ClientData>');
+        expect(all['xl/drawings/drawing1.xml']).to.contain('<a14:compatExt spid="_x0000_s1026"/>');
+        // nothing is in this file
+        expect(Object.keys(all).filter(name => /embeddings/.test(name))).to.deep.equal([]);
+        expect(all[`${SHEET.replace('sheet1', '_rels/sheet1')}.rels`]).to.not.contain('/oleObject"');
+        // the number is the place of the file in the workbook
+        const ids = Array.from(all['xl/workbook.xml'].matchAll(/<externalReference r:id="([^"]*)"/g), ([, id]) => id);
+        const [first, second] = ids.map(id => all[follow(all, 'xl/workbook.xml', id).name]);
+        expect(first).to.contain('progId="Word.Document.8"').and.to.contain('<oleItem name="&apos;" advise="1"/><oleItem name="!OLE_LINK1" icon="1"/>');
+        expect(second).to.contain('progId="Other.App"');
+      }
+    });
+
+    it('stays when the rows move and a sheet has a new name, and goes away with its sheet', async () => {
+      const bytes = fileOf([linkOf(1, nameOf(0, 1))], {}, {}, links);
+      const {sheet, partsAgain} = await save(bytes, ({worksheets: [first]}) => {
+        first.spliceRows(1, 0, [], []);
+        first.name = 'Other';
+      });
+      for (const text of [sheet, partsAgain[SHEET]]) {
+        const [tag] = tagsOf(text);
+        expect(attributesOf(find(tag, 'oleObject')).link).to.equal('[1]!&apos;&apos;&apos;&apos;');
+      }
+      const {parts} = await save(bytes, workbook => {
+        workbook.addWorksheet('Other');
+        workbook.removeWorksheet(1);
+      });
+      expect(Object.values(parts).filter(text => typeof text === 'string' && text.includes('<oleObject'))).to.have.length(0);
+    });
+
+    it('comes out of a group, with a warning', async () => {
+      const group = {
+        anchor: [2, 1, 0, 1, 0, 5, 0, 9, 0],
+        object: X.object(0, 1),
+        box: [0, 0, 1000, 1000],
+        children: [
+          {type: 1, child: [0, 0, 1000, 1000], object: X.object(2, 2)},
+          {props, child: [0, 0, 500, 500], object: object(3, 3, nameOf(0, 1))},
+        ],
+      };
+      const {workbook, sheet, again} = await save(fileOf([group], {}, {}, links));
+      expect(warningsOf(workbook)).to.have.deep.members([['controlParts', 1], ['externalDocuments', 2]]);
+      expect(warningsOf(again)).to.deep.equal([]);
+      expect(tagsOf(sheet)).to.have.length(1);
+    });
+
+    it('is only a picture if the link is not known, with a warning', async () => {
+      const program = [X.record(0x1ae, u16(0), X.text16('App\x03Topic')), item('Item', 2), refs];
+      const wrong = {
+        'a name that is not there': [nameOf(0, 9), links],
+        'the name zero': [nameOf(0, 0), links],
+        'no files': [nameOf(0, 1), []],
+        'a cell': [formula(cat(u8(0x24), u16(4, 0))), links],
+        'two names': [formula(cat(u8(0x39), u16(0), u32(1), u8(0x39), u16(0), u32(1), u8(3))), links],
+        'the data of a program': [nameOf(0, 1), program],
+      };
+      for (const [name, [place, globals]] of Object.entries(wrong)) {
+        const {workbook, sheet, again, parts} = await save(fileOf([linkOf(1, place)], {}, {}, globals));
+        expect(warningsOf(workbook), name).to.deep.include(['embeddedObjects', 1]);
+        expect(sheet, name).to.not.contain('oleObject');
+        expect(workbook.worksheets[0].getImages(), name).to.have.length(1);
+        expect(warningsOf(again), name).to.deep.equal([]);
+        // the file that it does not know stays
+        expect(externalOf(parts), name).to.have.length({[links.length]: 2, [program.length]: 1, 0: 0}[globals.length]);
+      }
+      // a control has its data here
+      const {workbook} = await save(fileOf([linkOf(1, nameOf(0, 1), 0x13)], {}, {}, links));
+      expect(warningsOf(workbook)).to.deep.include(['embeddedObjects', 1]);
+    });
+
+    it('a record that is cut anywhere does not stop the file', async () => {
+      const place = nameOf(0, 1);
+      for (let size = 0; size < place.length; size++) {
+        const {again} = await save(fileOf([linkOf(1, place.subarray(0, size))], {}, {}, links));
+        expect(warningsOf(again), `${size} bytes`).to.deep.equal([]);
+      }
     });
   });
 
