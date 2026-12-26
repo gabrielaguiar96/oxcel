@@ -11,7 +11,7 @@ const X = require('../spec/oxcel/xls-file');
 
 const FILE = path.join(__dirname, '../spec/oxcel/data/formats.xls');
 const FOLDER = path.join(__dirname, '../spec/oxcel/data/xls');
-const MORE = ['objects.xls', 'page.xls', 'rules.xls'];
+const MORE = ['macros.xls', 'objects.xls', 'page.xls', 'rules.xls'];
 const SLOW_MS = 4000;
 const MAX_MB = 64;
 
@@ -195,7 +195,7 @@ const fuzz = async (first, count, files = [], more = false) => {
       step = 'look';
       workbook.worksheets.forEach(sheet => sheet.eachRow(row => row.eachCell({includeEmpty: true}, cell => [cell.value, cell.formula, cell.style, cell.note])));
       step = 'save';
-      await workbook.xlsx.writeBuffer();
+      await workbook.xlsx.writeBuffer({macros: true});
       result.workbooks++;
     } catch (error) {
       // only the first step may refuse the file, in words for a person
