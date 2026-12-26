@@ -1,0 +1,2 @@
+# The same bytes on each system: Git for Windows would write CRLF, and tests read these files
+* -text
