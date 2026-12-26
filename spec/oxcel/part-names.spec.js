@@ -222,6 +222,23 @@ describe('the names of the parts of a file', function() {
     expect(wb.warnings).to.have.length.above(0);
   });
 
+  it('do not take away the limit of what comes out of the zip', async () => {
+    const before = process.env.OXCEL_MAX_UNPACKED_MB;
+    process.env.OXCEL_MAX_UNPACKED_MB = 16;
+    try {
+      const parts = everything();
+      const chart = Object.keys(parts).find(name => /^xl\/charts\/chart\d+\.xml$/.test(name));
+      parts[chart] = withText(parts[chart], `${textOf(parts[chart])}${' '.repeat(20 * 1024 * 1024)}`);
+      for (const all of [parts, renamed(parts, strange())]) {
+        const error = await load(await pack(all)).then(() => undefined, problem => problem);
+        expect(error && error.message).to.match(/OXCEL_MAX_UNPACKED_MB changes the limit/);
+      }
+    } finally {
+      if (before === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
+      else process.env.OXCEL_MAX_UNPACKED_MB = before;
+    }
+  });
+
   it('are found in a moment, however many there are', async () => {
     const parts = await unpack(await x.build(simple()));
     const other = renamed(parts, strange());
@@ -308,7 +325,9 @@ describe('the names of the parts of a file', function() {
       for (const name of [...names.filter(isFirst), ...names.filter(item => !isFirst(item))]) other.file(name, await zip.file(name).async('nodebuffer'));
       return other.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
     };
+    const isRoot = name => name === '_rels/.rels';
     const ORDERS = {
+      'the types come first and the first rels last': name => /^\[Content/.test(name) || (/\.rels$/.test(name) && !isRoot(name)),
       'what says it comes first': name => /^\[Content|^_rels\/|\.rels$/.test(name),
       'what says it comes last': name => !/^\[Content|\.rels$/.test(name),
       'the types come first': name => /^\[Content/.test(name),
@@ -324,6 +343,15 @@ describe('the names of the parts of a file', function() {
           expect(await readAll(await reordered(parts, ORDERS[order]))).to.deep.equal(usual);
         });
       });
+    });
+
+    // only the types say what the workbook and its rels are when these come
+    it('may be any if the first rels come last, or are not there', async () => {
+      const usual = await readAll(await pack(everything()));
+      const {'_rels/.rels': root, ...parts} = renamed(everything(), strange());
+      const isFirst = name => /^\[Content|\.rels$/.test(name);
+      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal(usual);
+      expect(await readAll(await reordered({...parts, '_rels/.rels': root}, name => !isRoot(name)))).to.deep.equal(usual);
     });
 
     it('may be the usual ones, with a list of the types that is damaged', async () => {
