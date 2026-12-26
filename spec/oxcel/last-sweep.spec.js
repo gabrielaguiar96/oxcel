@@ -289,6 +289,25 @@ describe('the last things that a file lost', () => {
       expect(cellOf(changed, 'B1')).to.include('<v>45306.5</v>');
     });
 
+    it('keeps parts of a millisecond, and not another last digit of the same time', async () => {
+      // the first two are 12:34:56.789 as other programs write it, the others are between two milliseconds
+      const cells = ['45306.5242683912', '45306.524268391213', '45306.52426839', '45306.5242683999'].map(
+        (number, i) => `<c r="${'ABCD'[i]}1" s="1"><v>${number}</v></c>`
+      );
+      const buffer = await file(cells.join(''), {styles: stylesWith(DATE)});
+      const wb = await load(buffer);
+      const {value} = wb.getWorksheet('S').getCell('D1');
+      expect(value).to.deep.equal(new Date(Date.UTC(2024, 0, 15, 12, 34, 56, 790)));
+      expect(Object.keys(value)).to.deep.equal([]);
+      const xml = sheetText(await write(wb), 'S');
+      const exact = `${Date.UTC(1899, 11, 30, 0) / -864e5 + Date.UTC(2024, 0, 15, 12, 34, 56, 789) / 864e5}`;
+      const numberOf = address => +/<v>([^<]*)/.exec(cellOf(xml, address))[1];
+      expect(Math.abs(numberOf('A1') - exact)).to.be.below(1e-11);
+      expect(numberOf('B1')).to.equal(numberOf('A1'));
+      expect(numberOf('C1')).to.equal(45306.52426839);
+      expect(numberOf('D1')).to.equal(45306.5242683999);
+    });
+
     it('writes a time as Excel does if the dates start in 1904', async () => {
       const buffer = await file('<c r="A1" s="1"><v>0.2916666666666667</v></c>', {styles: stylesWith(DATE)});
       const zip = await JSZip.loadAsync(buffer);
