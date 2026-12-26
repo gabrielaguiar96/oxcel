@@ -25,6 +25,23 @@ describe('pivot tables of a file', function() {
     expect(isRefreshed(await write(wb))).to.equal(true);
   });
 
+  it('have their number formats, that get other numbers in the new file', async () => {
+    const custom = parts => {
+      const own = '<numFmts count="3"><numFmt numFmtId="170" formatCode="0.0 &quot;kg&quot;"/><numFmt numFmtId="171" formatCode="yyyy/mm"/><numFmt numFmtId="172" formatCode="0.000"/></numFmts><fonts count="2">';
+      replace(parts, 'xl/styles.xml', '<fonts count="2">', own);
+      replace(parts, 'xl/styles.xml', '<xf numFmtId="14"', '<xf numFmtId="172"');
+      replace(parts, 'xl/pivotTables/pivotTable1.xml', 'name="Sum" fld="2"', 'name="Sum > 0" fld="2" numFmtId="170"');
+      replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', 'name="Day" numFmtId="14"', 'name="Day" numFmtId="171"');
+    };
+    for (const options of [undefined, {useStyles: false}]) {
+      const file = await write(await loadAll(custom), {...MACROS, ...options});
+      const codeOf = id => new RegExp(`<numFmt numFmtId="${id}" formatCode="([^"]*)"`).exec(file.text('xl/styles.xml'))[1];
+      const idOf = (type, name) => new RegExp(`name="${name}"[^>]*? numFmtId="(\\d+)"`).exec(only(file, type))[1];
+      expect(codeOf(idOf(PIVOT, 'Sum > 0'))).to.equal('0.0 &quot;kg&quot;');
+      expect(codeOf(idOf(CACHE, 'Day'))).to.equal('yyyy/mm');
+    }
+  });
+
   it('follow the new name of the sheet with their data', async () => {
     const wb = await loadAll();
     wb.getWorksheet('Data').name = 'It\'s & new';
