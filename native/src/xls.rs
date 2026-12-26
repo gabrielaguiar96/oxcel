@@ -926,6 +926,8 @@ fn sheet<'a>(
     let mut group_at: HashMap<(u16, u16), usize> = HashMap::new();
     let mut merges: Vec<[u16; 4]> = Vec::new();
     let mut links: Vec<([u16; 4], String, String)> = Vec::new();
+    // if the last one was read
+    let mut has_link = false;
     let mut cols = String::new();
     let mut selections = String::new();
     let mut margins = [None; 4];
@@ -1225,16 +1227,21 @@ fn sheet<'a>(
             0x0013 if r.u16(0).unwrap_or(0) != 0 => list(&mut meta, "password", words(&r, 1)),
             0x0867 if r.u16(12) == Some(2) => list(&mut meta, "allow", r.u32(19)),
 
-            0x01b8 => match link(&r) {
-                Some(link) => {
-                    budget.spend(LINK_SIZE + link.1.len())?;
-                    links.push((link.0, link.1, String::new()));
+            0x01b8 => {
+                // no sheet of an .xls has more columns
+                let known = link(&r).filter(|([top, left, bottom, right], _)| top <= bottom && left <= right && *right <= 0xff);
+                has_link = known.is_some();
+                match known {
+                    Some((range, target)) => {
+                        budget.spend(LINK_SIZE + target.len())?;
+                        links.push((range, target, String::new()));
+                    }
+                    None => not_read.add("hyperlinks", 1),
                 }
-                None => not_read.add("hyperlinks", 1),
-            },
+            }
 
             // the text that comes up over the last link
-            0x0800 => {
+            0x0800 if has_link => {
                 let mut text = String::new();
                 r.reader(10).wide(r.data.len().saturating_sub(10) / 2, true, &mut text);
                 if let Some(link) = links.last_mut() {

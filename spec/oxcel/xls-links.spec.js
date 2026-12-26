@@ -447,6 +447,12 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(workbook.warnings).to.deep.equal([]);
     });
 
+    it('of cells that cannot be is a warning', async () => {
+      const {workbook, sheet} = await save(X.file([X.label(0, 0, 'a'), link([0, 0, 0, 0xff00]), link([0, 0, 0xff00, 0xff00]), link([0xffff, 0xffff, 255, 255]), link([3, 2, 0, 0]), tip([3, 2, 0, 0], 'of no cell')]));
+      expect(warningsOf(workbook)).to.deep.equal([['hyperlinks', 3]]);
+      expect(listOf(sheet)).to.deep.equal([['IV65536', undefined]]);
+    });
+
     it('goes with the cells, and away with a new value', async () => {
       const workbook = await load(X.file([X.formula(4, 0, cat(u8(0x1e), u16(5))), X.label(5, 0, 'a'), X.label(5, 1, 'b'), link([4, 4, 0, 0]), link([5, 5, 0, 1]), link([9, 9, 0, 0])]));
       const [sheet] = workbook.worksheets;
