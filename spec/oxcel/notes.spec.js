@@ -96,3 +96,31 @@ describe('the parts of a note', () => {
     expect(ws.getCell('B9').note.margins).to.deep.equal(margins(0.2));
   });
 });
+
+it('reads the note of a cell that is not in the file', async () => {
+  const buffer = await patchFile(await file(), {
+    'xl/worksheets/sheet1.xml': xml => xml.replace(/<row r="9".*?<\/row>/, ''),
+    [COMMENTS]: xml => {
+      const [note] = xml.match(/<comment .*?<\/comment>/);
+      const at = ref => note.replace('ref="A1"', `ref="${ref}"`);
+      return xml.replace('</commentList>', `${['B1', 'C40', 'A0', 'A1048577', 'ZZZ1', '', 'A1:B2'].map(at).join('')}</commentList>`);
+    },
+  });
+  const wb = await load(buffer);
+  await write(wb);
+  const again = await load(await wb.xlsx.writeBuffer());
+  [wb, again].forEach(({worksheets: [ws]}) => {
+    const notes = [];
+    ws.eachRow({includeEmpty: true}, row => row.eachCell({includeEmpty: true}, cell => cell.note && notes.push(cell.address)));
+    expect(notes).to.deep.equal(['A1', 'B1', 'B9', 'C40']);
+    expect(ws.getCell('B9').value).to.equal(null);
+    expect(ws.getCell('B9').note.texts[0].text).to.equal('two');
+  });
+});
+
+it('reads the note of a cell that has nothing else', async () => {
+  const wb = new ExcelJS.Workbook();
+  wb.addWorksheet('S').getCell('C3').note = 'on nothing';
+  const ws = (await load(await write(wb).then(() => wb.xlsx.writeBuffer()))).worksheets[0];
+  expect(ws.getCell('C3').note).to.equal('on nothing');
+});

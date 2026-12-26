@@ -151,6 +151,8 @@ describe('reading', function() {
     const ws = wb.addWorksheet('a');
     ws.addRow([1, 'a', null, {text: 'link', hyperlink: 'http://a'}]);
     ws.getCell('A1').note = 'one';
+    // ExcelJS loses the note of a cell without a style too. See notes.spec.js
+    ws.getCell('C1').font = {bold: true};
     ws.getCell('C1').note = 'on nothing';
     ws.getCell('B1').value = {text: 'other', hyperlink: 'http://b', tooltip: 't'};
     ws.getCell('B1').note = 'two';
