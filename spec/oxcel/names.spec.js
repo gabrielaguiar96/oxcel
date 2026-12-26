@@ -231,4 +231,20 @@ describe('defined names', () => {
     expect(after).not.to.contain('OFFSET');
     expect(after.match(/Print_Area/g)).to.have.length(1);
   });
+
+  it('moves a name with few cells far apart as it moves any other', () => {
+    const names = new DefinedNames();
+    ['S!$A$3', 'S!$B$700', 'S!$A$701:$B$702', 'S!$C$1048576'].forEach(place => names.add(place, 'far'));
+    const {ranges} = names.getRanges('far');
+    expect(ranges).to.deep.equal(['S!$A$3', 'S!$B$700:$B$702', 'S!$A$701:$A$702', 'S!$C$1048576']);
+    names.spliceRows('S', 500, 1, 0);
+    expect(names.getRanges('far').ranges).to.deep.equal([
+      'S!$A$3', 'S!$B$699:$B$701', 'S!$A$700:$A$701', 'S!$C$1048575',
+    ]);
+    // the new row is a part of what is above and below it, and nothing goes over the end
+    names.spliceRows('S', 700, 0, 2);
+    expect(names.getRanges('far').ranges).to.deep.equal(['S!$A$3', 'S!$B$699:$B$703', 'S!$A$702:$A$703']);
+    names.spliceRows('S', 3, 1, 0);
+    expect(names.getRanges('far').ranges).to.deep.equal(['S!$B$698:$B$702', 'S!$A$701:$A$702']);
+  });
 });

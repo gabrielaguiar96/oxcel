@@ -263,6 +263,7 @@ describe('what an .xls has around its cells', () => {
       const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
       const {workbook, sheet} = await save([X.drawing([frame, embedded])], withPictures([png]));
       expect(warningsOf(workbook)).to.deep.equal([['formControls', 1], ['embeddedObjects', 1]]);
+      expect(workbook.warnings[1].message).to.match(/^Documents of other programs and ActiveX controls /);
       expect(sheet.getImages()).to.have.length(1);
     });
 
@@ -309,6 +310,20 @@ describe('what an .xls has around its cells', () => {
         // nothing says more about this one, and Excel 2003 stops at the first that is true
         ['expression', undefined, undefined, true],
       ]);
+    });
+
+    it('a conditional format with a number format of the program', async () => {
+      // their numbers are not those that a cell has
+      const records = [21, 30, 14, 0, 4].flatMap((id, i) => [
+        record(0x1b0, u16(1, (i + 1) << 1), u16(i, i, 0, 0), u16(1, i, i, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(0x0237ffff), u16(0), u8(0, id), u8(0x1d, 1)),
+      ]);
+      const {workbook} = await save(records);
+      const formatsOf = book => book.worksheets[0].conditionalFormattings.map(({rules}) => rules[0].style.numFmt);
+      const formats = ['d-mmm', '@', '0.00%', 'General', '#,##0.00'];
+      expect(formatsOf(workbook)).to.deep.equal(formats);
+      const saved = formatsOf(await load(await workbook.xlsx.writeBuffer()));
+      expect(saved.map(({formatCode}) => formatCode)).to.deep.equal(formats);
     });
 
     it('a conditional format that takes something away from a cell', async () => {

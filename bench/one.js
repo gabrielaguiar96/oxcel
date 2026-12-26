@@ -10,9 +10,12 @@ const memory = () => process.resourceUsage().maxRSS / 1024;
 
 (async () => {
   if (laps === '0') return before && before(require('exceljs'));
+  const now = () => Number(process.hrtime.bigint()) / 1e6;
+  const begin = now();
   let library;
   if (others[lib]) library = await others[lib].load();
   else library = lib === 'oxcel' ? require('..') : require('exceljs');
+  const loading = now() - begin;
   if (lib === 'oxcel' && require('../lib/engine').engine.name !== 'rust') throw new Error('no binary for this system');
   const work = others[lib] ? others[lib][name] : run;
   const input = await prepare();
@@ -22,14 +25,15 @@ const memory = () => process.resourceUsage().maxRSS / 1024;
   let output;
   let peak;
   for (let i = 0; i <= laps; i++) {
-    const start = process.hrtime.bigint();
+    const start = now();
     output = await work(library, input);
-    times.push(Number(process.hrtime.bigint() - start) / 1e6);
+    times.push(now() - start);
     // of one call: with more of them, it depends on when the garbage collector runs
     if (!i) peak = memory();
   }
   const [first, ...rest] = times;
-  console.log(JSON.stringify({first, warm: median(rest), base, peak, bytes: output && output.byteLength}));
+  // a library can load its parts at once or when it needs them, so the first call has both
+  console.log(JSON.stringify({first: loading + first, warm: median(rest), base, peak, bytes: output && output.byteLength}));
   return undefined;
 })().catch(error => {
   console.error(error);

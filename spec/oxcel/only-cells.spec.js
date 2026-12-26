@@ -1,4 +1,4 @@
-// A sheet with nothing but cells takes a short way when rows and columns come and go. All the rest must stop it
+// A sheet with nothing but cells and merges takes a short way when rows and columns come and go. All the rest must stop it
 const JSZip = require('jszip');
 const {PNG} = require('./package');
 
@@ -34,7 +34,6 @@ const list = {type: 'list', formulae: ['"a,b"']};
 const rule = formula => ({ref: 'A1:A9', rules: [{type: 'expression', formulae: [formula], style: {font: {bold: true}}}]});
 
 const THINGS = {
-  merge: sheet => sheet.mergeCells('A4:B5'),
   table: sheet =>
     sheet.addTable({name: 'Sales', ref: 'A4', headerRow: true, columns: [{name: 'a'}, {name: 'b'}], rows: [[1, 2], [3, 4]]}),
   name: (_sheet, workbook) => workbook.definedNames.add('S!$C$5', 'Total'),
@@ -63,8 +62,8 @@ describe('A sheet when rows and columns come and go', () => {
   Object.keys(CHANGES).forEach(name => {
     const change = CHANGES[name];
 
-    it(`is the same in the short way with only cells: ${name}`, async () => {
-      const dress = sheet => {
+    it(`is the same in the short way with only cells and merges: ${name}`, async () => {
+      const cells = sheet => {
         sheet.getRow(5).height = 30;
         sheet.getRow(6).hidden = true;
         sheet.getColumn(3).width = 20;
@@ -73,9 +72,19 @@ describe('A sheet when rows and columns come and go', () => {
         sheet.getCell('D6').value = {text: 'go', hyperlink: '#T!A1'};
         sheet.getCell('D7').value = {formula: 'A1', result: 1};
       };
-      const {wasShort, parts} = await run(dress, change);
-      expect(wasShort).to.equal(true);
-      expect(parts).to.deep.equal((await run(dress, change, false)).parts);
+      // one before the change, some after it, and some that it cuts
+      const merges = sheet => {
+        cells(sheet);
+        ['A1:B1', 'A2:B4', 'C2:C3', 'D8:E9', 'A7:C7'].forEach(ref => sheet.mergeCells(ref));
+      };
+      const all = {};
+      for (const dress of [cells, merges]) {
+        const {wasShort, parts} = await run(dress, change);
+        expect(wasShort).to.equal(true);
+        expect(parts).to.deep.equal((await run(dress, change, false)).parts);
+        all[dress.name] = JSON.stringify(parts);
+      }
+      expect(all.merges).to.include('mergeCell').and.not.equal(all.cells);
     });
   });
 

@@ -226,6 +226,77 @@ describe('splice', () => {
     expect(again.getCell('A3').value).to.equal('total');
   });
 
+  it('knows where all the merges are after they move', () => {
+    const worksheet = sheet(Array.from({length: 60}, (_, i) => [i, i, i, i]));
+    for (let row = 3; row < 60; row += 3) worksheet.mergeCells(row, 1, row + 1, 2);
+    worksheet.insertRow(2, ['new']);
+    worksheet.spliceRows(1, 1);
+    worksheet.insertRows(1, [['a'], ['b']]);
+    for (let row = 5; row < 62; row += 3) {
+      const at = address => worksheet.getCell(address);
+      expect(at(`B${row + 1}`).master).to.equal(at(`A${row}`));
+      expect(at(`B${row + 1}`).model.master).to.equal(`A${row}`);
+      expect(at(`B${row + 1}`).value).to.equal(row - 3);
+      expect(() => worksheet.mergeCells(row + 1, 2, row + 2, 3)).to.throw('already merged');
+    }
+    worksheet.unMergeCells('B6');
+    expect(worksheet.getCell('A5').isMerged).to.equal(false);
+    expect(worksheet.getCell('A8').isMerged).to.equal(true);
+    worksheet.mergeCells('B6:C6');
+    expect(worksheet.model.merges).to.include('B6:C6').and.not.include('A5:B6');
+  });
+
+  it('knows the merges that go over the end of a block, also with a very big one', () => {
+    const worksheet = sheet(Array.from({length: 70}, (_, i) => [i, i]));
+    worksheet.mergeCells('J1:Z1048576');
+    worksheet.mergeCells('A63:B63');
+    worksheet.mergeCells('D20:E70');
+    expect(() => worksheet.mergeCells('B63:C63')).to.throw('already merged');
+    const link = {text: 'x', hyperlink: 'http://a.b'};
+    worksheet.insertRow(30, [link, {richText: [{text: 'y'}]}, null, null, null, null, null, null, null, link]);
+    expect(worksheet.model.merges).to.have.members(['J1:Z1048576', 'A64:B64', 'D20:E71']);
+    expect(() => worksheet.mergeCells('B64:C64')).to.throw('already merged');
+    expect(() => worksheet.mergeCells('E71:F71')).to.throw('already merged');
+    worksheet.mergeCells('A63:B63');
+    worksheet.unMergeCells('A64');
+    expect(worksheet.model.merges).to.have.members(['J1:Z1048576', 'A63:B63', 'D20:E71']);
+    worksheet.spliceRows(1, 2);
+    expect(worksheet.model.merges).to.have.members(['J1:Z1048574', 'A61:B61', 'D18:E69']);
+    worksheet.unMergeCells('A61');
+    worksheet.mergeCells('A61:C61');
+  });
+
+  it('leaves nothing in the rows that somebody still has', () => {
+    const worksheet = sheet([['a'], ['b'], ['c'], ['d'], ['e']]);
+    const all = [1, 2, 3, 4, 5].map(row => worksheet.getRow(row));
+    worksheet.spliceRows(2, 2);
+    expect(all.map(row => row.getCell(1).value)).to.deep.equal(['a', 'd', 'e', null, null]);
+    all[3].getCell(1).value = 'x';
+    all[4].getCell(2).value = 'y';
+    expect(worksheet.getColumn(1).values.slice(1)).to.deep.equal(['a', 'd', 'e']);
+    // with a hole among them
+    const other = sheet([['a'], ['b']]);
+    other.getRow(5).getCell(1).value = 'e';
+    const [second, fifth] = [other.getRow(2), other.getRow(5)];
+    other.spliceRows(1, 1);
+    second.getCell(1).value = 'x';
+    fifth.getCell(1).value = 'y';
+    expect([1, 2, 3, 4].map(row => other.getCell(row, 1).value)).to.deep.equal(['b', null, null, 'e']);
+    other.insertRows(1, [['n'], ['m']]);
+    expect([1, 2, 3, 4, 5, 6].map(row => other.getCell(row, 1).value)).to.deep.equal(['n', 'm', 'b', null, null, 'e']);
+  });
+
+  it('leaves no height in the rows that come in', () => {
+    const worksheet = sheet([['a'], ['b'], ['c']]);
+    worksheet.getRow(1).height = 40;
+    worksheet.getRow(3).height = 0;
+    worksheet.insertRow(1, ['new']);
+    expect([1, 2, 3, 4].map(row => worksheet.getRow(row).height)).to.deep.equal([undefined, 40, undefined, 0]);
+    worksheet.spliceRows(2, 1);
+    expect([1, 2, 3, 4].map(row => worksheet.getRow(row).height)).to.deep.equal([undefined, undefined, 0, undefined]);
+    expect(worksheet.model.rows.map(({height}) => height)).to.deep.equal([undefined, undefined, 0]);
+  });
+
   it('gives the cells that come into a merge its style, and leaves that of the others', () => {
     const worksheet = sheet([['a'], ['b'], ['c']]);
     worksheet.mergeCells('A1:A3');
