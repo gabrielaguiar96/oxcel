@@ -544,7 +544,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       await load(await workbook.xlsx.writeBuffer());
     });
 
-    it('hidden names, and names of one sheet, are in the warnings', async () => {
+    it('hidden names, and names of one sheet', async () => {
       const name = (flags, sheet, text, tokens) => record(0x18, u16(flags), u8(0, text.length), u16(tokens.length, 0, sheet), u8(0, 0, 0, 0), X.characters(text), tokens);
       const place = cat(u8(0x3a), u16(0, 0, 0));
       const after = [
@@ -556,8 +556,13 @@ describe('the .xls of Excel 97 to 2003', () => {
         name(0, 0, 'all', place),
       ];
       const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
-      expect(workbook.definedNames.model.map(({name: text}) => text)).to.deep.equal(['here', 'all']);
-      expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['definedNames', 1], ['localNames', 1]]);
+      const ranges = ['Sheet1!$A$1'];
+      expect(workbook.model.definedNames).to.deep.equal([
+        {name: 'secret', ranges: [], formula: '5', attributes: {hidden: '1'}},
+        {name: 'here', ranges, localSheetId: 0},
+        {name: 'all', ranges},
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
     });
 
     it('merges with a wrong count, or without one', async () => {
@@ -603,6 +608,13 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(bad).to.deep.equal([]);
       expect(workbooks).to.be.above(100);
       expect(errors).to.be.above(100);
+    });
+
+    it('500 files with much around the cells, broken at random, give a workbook or a clear error', async () => {
+      const {workbooks, errors, bad} = await fuzz(1, 500, [], true);
+      expect(bad).to.deep.equal([]);
+      expect(workbooks).to.be.above(100);
+      expect(errors).to.be.above(50);
     });
 
     // a sheet name that is not possible, and a view that starts out of the sheet
@@ -714,8 +726,11 @@ describe('the .xls of Excel 97 to 2003', () => {
         name('far', cat(u8(0x3a), u16(0, 0, 0)), Buffer.alloc(0)),
       ];
       const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
-      expect(workbook.definedNames.model).to.deep.equal([]);
-      expect(workbook.warnings[0]).to.include({feature: 'definedNames', count: 2});
+      expect(workbook.model.definedNames).to.deep.equal([
+        {name: 'list', ranges: [], formula: '{1,2}'},
+        {name: 'far', ranges: [], formula: '#REF!$A$1'},
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
     });
 
     it('870: the number formats of Excel 5.0', async () => {
