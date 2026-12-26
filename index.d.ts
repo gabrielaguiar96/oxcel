@@ -348,6 +348,15 @@ export declare enum ErrorValue {
 
 export interface CellErrorValue {
 	error: '#N/A' | '#REF!' | '#NAME?' | '#DIV/0!' | '#NULL!' | '#VALUE!' | '#NUM!';
+	/**
+	 * The picture that Excel shows in the cell in place of the error, as an id for
+	 * `Workbook.getImage`. The streaming writer writes only the error
+	 */
+	imageId?: number;
+	/**
+	 * The alternative text of that picture
+	 */
+	altText?: string;
 }
 
 export interface RichText {

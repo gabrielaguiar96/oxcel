@@ -2156,6 +2156,22 @@ worksheet.addImage(imageId2, {
 });
 ```
 
+### Pictures in a cell
+
+A picture can also be the content of a cell ("Place in Cell" of Excel 365), so that it is as big as the cell and moves with it. Such a cell has an error, which older programs show, and `imageId`. These pictures are not in `getImages()`.
+
+```javascript
+const {value} = worksheet.getCell('B2');
+if (value && value.imageId !== undefined) {
+  const {buffer, extension} = workbook.getImage(value.imageId);
+}
+
+// a new one. The alternative text is optional
+worksheet.getCell('B3').value = {error: '#VALUE!', imageId: imageId2, altText: 'a red car'};
+```
+
+The streaming writer writes only the error.
+
 ### Add image with hyperlinks[⬆](#contents)<!-- Link generated with jump2header -->
 
 You can add an image with hyperlinks to a cell, and defines the hyperlinks in image range.
