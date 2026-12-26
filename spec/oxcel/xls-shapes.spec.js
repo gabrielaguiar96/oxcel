@@ -477,7 +477,8 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
     });
 
     it('those that are not read are in the warnings, and the others are there', async () => {
-      const words = {type: 136, anchor, props: [[192, wide('Big words')]], object: X.object(30, 2)};
+      // WordArt without words
+      const words = {type: 136, anchor, props: [[896, wide('Nothing')]], object: X.object(30, 2)};
       const solid = box([[703, 0x80008]], {object: X.object(2, 3)});
       const gone = box([], {flags: 0xa08, object: X.object(2, 4)});
       const {workbook, xml} = await save([X.drawing([box([]), words, solid, gone])]);
