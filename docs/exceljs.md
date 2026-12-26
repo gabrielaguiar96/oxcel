@@ -2763,6 +2763,18 @@ The fillFormula function can also be used to fill an array formula
 worksheet.fillFormula('A2:B3', 'A1', [1,1,1,1], 'array');
 ```
 
+oxcel: a dynamic array formula, that fills as many cells as it needs, has `isDynamic: true` too. The new functions of Excel need the prefix that they have in a file. `WorkbookWriter` writes it as a normal array formula.
+
+```javascript
+worksheet.getCell('D1').value = {
+  formula: '_xlfn._xlws.SORT(A1:A3)',
+  result: 1,
+  shareType: 'array',
+  ref: 'D1:D3',
+  isDynamic: true
+};
+```
+
 
 ## Rich Text Value[⬆](#contents)<!-- Link generated with jump2header -->
 
