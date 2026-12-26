@@ -83,8 +83,35 @@ const save = async (records, more) => {
     expect(help).to.include({Help: true});
     expect(vml).to.include('Log in').and.to.include('Stay');
     // the other places that a control has in a worksheet are not for such a sheet
-    expect(xml).to.not.include('<control');
-    expect(file.names.filter(one => /ctrlProp/.test(one))).to.deep.equal([]);
+    expect(xml).to.not.match(/<(control|drawing)\b/);
+    expect(file.names.filter(one => /ctrlProp|drawing\d+\.xml/.test(one))).to.deep.equal([]);
+  });
+
+  it('have their size, that comes from the cells that they do not have', async () => {
+    const {xml, vml, workbook} = await save([record(0x55, u16(3)), record(0x225, u16(0, 160)), ...dialog]);
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    expect(xml).to.match(/<sheetFormatPr [^>]*defaultRowHeight="8"/).and.to.match(/<sheetFormatPr [^>]*defaultColWidth="4\.5\d+"/);
+    const [, height] = /height:([\d.]+)pt/.exec(vml);
+    expect(Number(height)).to.equal(16);
+    const [, width] = /width:([\d.]+)pt/.exec(vml);
+    // three columns of 32 pixels: three characters and what is around them
+    expect(Number(width)).to.equal(72);
+    expect(vml).to.include('<x:Anchor>1, 0, 0, 0, 4, 0, 2, 0</x:Anchor>');
+  });
+
+  it('are the only ones with letters and buttons that close', async () => {
+    const {controls, workbook} = await save([OPTIONS], {sheets: [{name: 'Data', records: dialog.slice(1)}]});
+    expect(warningsOf(workbook)).to.deep.equal(['Data formControls 1']);
+    expect(controls).to.have.length(6);
+    controls.forEach(one => expect(one).to.not.have.any.keys('Default', 'Cancel', 'Dismiss', 'Help', 'Accel'));
+  });
+
+  it('alone in a file', async () => {
+    const {workbook, file} = await save(dialog, {sheets: []});
+    expect(workbook.worksheets).to.deep.equal([]);
+    expect(file.text('xl/workbook.xml')).to.match(/<sheets><sheet [^>]*name="Dialog1"[^>]*\/><\/sheets>/);
+    await workbook.xlsx.writeBuffer();
+    expect(warningsOf(workbook)).to.deep.equal(['sheets 1']);
   });
 
   it('are not in an .xlsx, and are still there in the next .xlsm', async () => {
@@ -127,6 +154,20 @@ const save = async (records, more) => {
     const {sheetsOf} = verquire('xls');
     const list = async records => (await sheetsOf(fileOf(records))).sheets.map(({name, kind}) => [name, kind]);
     expect(await list(dialog)).to.deep.equal([['Data', 0], ['Dialog1', 3]]);
+    // before the others, it does not take their number
+    const data = {name: 'Data', records: [X.number(0, 0, 5)]};
+    const bytes = X.container({Workbook: X.stream({globals: styles, sheets: [{name: 'Dialog1', records: dialog}, data]})});
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes);
+    const [{id}] = workbook.worksheets;
+    const listed = await ExcelJS.listSheets(bytes);
+    expect(listed.sheets.map(one => [one.id, one.name, one.type])).to.deep.equal([[2, 'Dialog1', 'dialogsheet'], [id, 'Data', 'worksheet']]);
+    for (const options of [{}, {sheets: ['Data']}]) {
+      const found = [];
+      // eslint-disable-next-line no-await-in-loop
+      for await (const {sheet, rows} of ExcelJS.readRows(bytes, options)) found.push([sheet.id, sheet.name, rows[0].values[1]]);
+      expect(found, JSON.stringify(options)).to.deep.equal([[id, 'Data', 5]]);
+    }
     expect(await list([])).to.deep.equal([['Data', 0], ['Dialog1', 0]]);
     expect(await list([record(0x81, u8(1))])).to.deep.equal([['Data', 0], ['Dialog1', 0]]);
   });

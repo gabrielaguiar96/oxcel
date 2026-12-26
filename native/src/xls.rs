@@ -347,7 +347,7 @@ fn workbook(
         }
         budget.spend(SHEET_SIZE)?;
         if only.is_some_and(|only| !only.contains(&(index as u32))) {
-            if bound.kind == 0 {
+            if bound.kind == 0 && !is_dialog(stream, bound) {
                 let mut records = Records { stream: &NO_SHEET, at: 0 };
                 sheets.push(sheet(&mut globals, &mut records, index, bound, limits, budget)?);
             }

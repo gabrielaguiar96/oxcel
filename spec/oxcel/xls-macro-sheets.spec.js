@@ -236,7 +236,7 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
       object: X.object(25, 7, {more: [u16(13, 22), Buffer.alloc(22)]}),
       text: X.boxText('look'),
     };
-    const button = {type: 201, id: 1026, anchor: [3, 5, 0, 1, 0, 7, 0, 3, 0], object: X.object(7, 8), text: X.boxText('Press')};
+    const button = {type: 201, id: 1026, anchor: [3, 5, 0, 1, 0, 7, 0, 3, 0], props: [[896, Buffer.from('My button\0', 'utf16le')]], object: X.object(7, 8), text: X.boxText('Press')};
     const numbers = cat(u16(0x0c, 20), u8(0, 0, 0, 0), u16(7, 1, 90, 2, 10, 0, 16, 0));
     const bar = {type: 201, id: 1027, anchor: [3, 5, 0, 5, 0, 7, 0, 9, 0], object: X.object(17, 9, {more: [numbers]})};
     const {workbook, file, macros: [macro]} = await save([
@@ -259,6 +259,8 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
     expect(vml).to.include('<x:Val>7</x:Val><x:Min>1</x:Min><x:Max>90</x:Max><x:Inc>2</x:Inc><x:Page>10</x:Page>');
     // the other places that a control has in a worksheet are not for such a sheet
     expect(macro.xml).to.not.include('<control');
+    expect(macro.xml).to.not.include('<drawing');
+    expect(vml).to.match(/<v:shape id="My_x0020_button" o:spid="_x0000_s\d+"/);
     expect(file.names.filter(one => /ctrlProp/.test(one))).to.deep.equal([]);
   });
 
