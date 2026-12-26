@@ -355,3 +355,44 @@ describe('the margins of a note', () => {
     expect((await write(wb)).text(VML)).to.include(' inset="1.3mm,1.3mm,2.5mm,3mm"');
   });
 });
+
+describe('a note that is only text', () => {
+  const REST = {margins: margins(0.4), protection: {locked: 'False', lockText: 'False'}, editAs: 'oneCells'};
+
+  it('keeps its margins, its lock and where it goes with the cells', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.getCell('A1').note = {texts: [{text: 'one'}], ...REST};
+    ws.getCell('B2').note = {texts: [{text: 'two'}]};
+    const vml = (await write(wb)).text(VML);
+    expect(vml).to.include('inset="4mm,4mm,4mm,4mm"');
+    expect(vml).to.include('<x:Locked>False</x:Locked>');
+
+    const again = await load(await wb.xlsx.writeBuffer());
+    const [sheet] = again.worksheets;
+    expect(['A1', 'B2'].map(address => sheet.getCell(address).note)).to.deep.equal(['one', 'two']);
+    expect((await write(again)).text(VML)).to.equal(vml);
+
+    const other = new ExcelJS.Workbook();
+    other.addWorksheet('S').model = sheet.model;
+    expect((await write(other)).text(VML)).to.equal(vml);
+
+    // a new note has nothing of the old one
+    sheet.getCell('A1').note = 'new';
+    expect((await write(again)).text(VML)).not.to.include('4mm');
+  });
+
+  it('does not get the lock of the note before it', async () => {
+    const texts = [{text: 'a'}, {text: 'b'}];
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('S');
+    ws.getCell('A1').note = {texts, ...REST};
+    ws.getCell('B2').note = {texts};
+    const buffer = await patchFile(await wb.xlsx.writeBuffer(), {
+      [VML]: xml => xml.replace(/<x:(Locked|LockText)>True<\/x:\1>/g, ''),
+    });
+    const [sheet] = (await load(buffer)).worksheets;
+    expect(sheet.getCell('A1').note.protection).to.deep.equal(REST.protection);
+    expect(Object.values(sheet.getCell('B2').note.protection).filter(Boolean)).to.deep.equal([]);
+  });
+});
