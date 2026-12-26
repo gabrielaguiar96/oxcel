@@ -656,6 +656,9 @@ describe('Reading in another process', () => {
       }
       expect((await read(Buffer.from('sep=,\n10,5;20\n11,5;30\n'))).warnings).to.deep.equal([]);
       expect((await read(Buffer.from('Vendas\nNome;Total\na;1\n'), parser({skipLines: 1}))).warnings).to.deep.equal([]);
+      // a line that is only in part in the piece that it looks at does not count
+      const wide = ['id,text,end', ...[1, 2, 3, 4, 5, 6].map(i => `${i},${i < 3 ? 'a; b' : 'a'}${'x'.repeat(250000)},c`)].join('\n');
+      expect((await read(Buffer.from(wide))).warnings).to.deep.equal([]);
       // only the first lines count
       expect((await read(Buffer.from(`${'x\n'.repeat(20)}a;b\na;b\n`))).warnings).to.deep.equal([]);
     });
