@@ -43,8 +43,8 @@ const SECTOR = 512;
 const FREE = 0xffffffff;
 const END = 0xfffffffe;
 
+// `{name: its bytes, or null for an empty folder, or an object like this one for a folder}`
 const container = streams => {
-  const names = Object.keys(streams);
   const fat = [];
   const sectors = [];
   // a stream that is shorter would be in another place
@@ -59,6 +59,16 @@ const container = streams => {
     fat[fat.length - 1] = END;
     return start;
   };
+  // those in a folder have their size, and are in small sectors if they are short
+  const small = [];
+  const smallFat = [];
+  const addSmall = data => {
+    const start = smallFat.length;
+    const count = Math.ceil(data.length / 64);
+    for (let i = 1; i <= count; i++) smallFat.push(i < count ? start + i : END);
+    small.push(data, Buffer.alloc(count * 64 - data.length));
+    return count ? start : END;
+  };
   const entry = (name, kind, {child = FREE, right = FREE, start = 0, size = 0}) => {
     const bytes = Buffer.alloc(128);
     bytes.write(name, 'utf16le');
@@ -68,20 +78,34 @@ const container = streams => {
     u32(start, size).copy(bytes, 116);
     return bytes;
   };
-  const entries = names.map((name, i) => {
-    const data = streams[name];
-    const right = i + 1 < names.length ? i + 2 : FREE;
-    if (!data) return entry(name, 1, {right});
-    return entry(name, 2, {right, start: add(data, 4096), size: Math.max(data.length, 4096)});
-  });
-  const directory = add(cat(entry('Root Entry', 5, {child: 1, start: END}), ...entries), 0);
+  const entries = [null];
+  const addFolder = (folder, isRoot) => {
+    const names = Object.keys(folder);
+    const first = entries.length;
+    entries.length += names.length;
+    names.forEach((name, i) => {
+      const data = folder[name];
+      const right = i + 1 < names.length ? first + i + 1 : FREE;
+      const isFolder = !Buffer.isBuffer(data);
+      const child = isFolder && data && Object.keys(data).length ? entries.length : FREE;
+      if (child !== FREE) addFolder(data);
+      if (isFolder) entries[first + i] = entry(name, 1, {right, child});
+      else if (isRoot) entries[first + i] = entry(name, 2, {right, start: add(data, 4096), size: Math.max(data.length, 4096)});
+      else entries[first + i] = entry(name, 2, {right, start: data.length < 4096 ? addSmall(data) : add(data, 0), size: data.length});
+    });
+  };
+  addFolder(streams, true);
+  const smallSize = cat(...small).length;
+  entries[0] = entry('Root Entry', 5, {child: 1, start: smallSize ? add(cat(...small), 0) : END, size: smallSize});
+  const smallTable = smallSize ? add(u32(...smallFat, ...Array(-smallFat.length & 127).fill(FREE)), 0) : END;
+  const directory = add(cat(...entries), 0);
   const tables = [];
   while (tables.length * 128 < fat.length + tables.length) tables.push(fat.length + tables.length);
   tables.forEach(() => fat.push(0xfffffffd));
   while (fat.length % 128) fat.push(FREE);
   const head = Buffer.alloc(SECTOR, 255);
   cat(Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(16), u16(0x3e, 3, 0xfffe, 9, 6), Buffer.alloc(10)).copy(head);
-  u32(tables.length, directory, 0, 4096, END, 0, END, 0, ...tables).copy(head, 44);
+  u32(tables.length, directory, 0, 4096, smallTable, Math.ceil(smallFat.length / 128), END, 0, ...tables).copy(head, 44);
   return cat(head, ...sectors, u32(...fat));
 };
 

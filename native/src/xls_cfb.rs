@@ -2,6 +2,7 @@
 //! number in it may be a lie, so a chain has no more sectors than the file, and a table has no more
 //! entries than the file has sectors.
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 pub const MAGIC: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
@@ -29,6 +30,8 @@ pub struct Entry {
     child: u32,
     start: u32,
     size: usize,
+    /// the program it belongs to, what that says of it, and two dates
+    pub about: [u8; 36],
 }
 
 pub struct Container<'a> {
@@ -41,7 +44,8 @@ pub struct Container<'a> {
     mini_cutoff: usize,
     /// what is in the root: not what is in the folders, because a document in a cell has a
     /// workbook of its own
-    pub entries: Vec<Entry>,
+    pub entries: Vec<usize>,
+    all: Vec<Entry>,
 }
 
 impl Entry {
@@ -140,25 +144,12 @@ impl<'a> Container<'a> {
         let mini_fat = numbers(&chain(bytes, sector, shift, &fat, u32_at(head, 60)?, whole)).collect();
         let mini_stream = chain(bytes, sector, shift, &fat, root.start, root.size);
 
-        // the names in a folder are a tree
-        let mut seen = vec![false; all.len()];
-        let mut waiting = vec![root.child];
-        while let Some(id) = waiting.pop() {
-            let Some(entry) = all.get(id as usize) else {
-                continue;
-            };
-            if !std::mem::replace(&mut seen[id as usize], true) {
-                waiting.extend([entry.left, entry.right]);
-            }
-        }
+        let mut entries = inside(&all, root);
         // some programs write a wrong tree, and then the order of the list is what is left
-        let is_ok = seen.iter().skip(1).any(|seen| *seen);
-        let mut seen = seen.into_iter();
-        let entries = all
-            .into_iter()
-            .filter(|_| seen.next().unwrap_or(false) || !is_ok)
-            .filter(|entry| entry.kind == STORAGE || entry.kind == STREAM)
-            .collect();
+        if entries.is_empty() {
+            entries = (0..all.len()).collect();
+        }
+        entries.retain(|id| all[*id].kind == STORAGE || all[*id].kind == STREAM);
         Some(Container {
             bytes,
             shift,
@@ -168,11 +159,20 @@ impl<'a> Container<'a> {
             mini_stream,
             mini_cutoff: u32_at(head, 56)? as usize,
             entries,
+            all,
         })
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
-        self.entries.iter().find(|entry| entry.name.eq_ignore_ascii_case(name))
+        let mut entries = self.entries.iter().map(|id| &self.all[*id]);
+        entries.find(|entry| entry.name.eq_ignore_ascii_case(name))
+    }
+
+    /// what is in a folder
+    pub fn folder(&self, folder: &Entry) -> impl Iterator<Item = &Entry> {
+        let ids = inside(&self.all, folder);
+        let entries = ids.into_iter().map(|id| &self.all[id]);
+        entries.filter(|entry| entry.kind == STORAGE || entry.kind == STREAM)
     }
 
     pub fn read(&self, entry: &Entry) -> Cow<'_, [u8]> {
@@ -182,6 +182,22 @@ impl<'a> Container<'a> {
         let size = entry.size.min(self.count << self.shift);
         chain(self.bytes, 1 << self.shift, self.shift, &self.fat, entry.start, size)
     }
+}
+
+/// The names in a folder are a tree. In the order of the file
+fn inside(all: &[Entry], folder: &Entry) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let mut waiting = vec![folder.child];
+    while let Some(id) = waiting.pop() {
+        if let Some(entry) = all.get(id as usize) {
+            if seen.insert(id as usize) {
+                waiting.extend([entry.left, entry.right]);
+            }
+        }
+    }
+    let mut ids: Vec<usize> = seen.into_iter().collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// one of 128 bytes in the directory
@@ -199,6 +215,7 @@ fn entry(e: &[u8], shift: u32) -> Option<Entry> {
         child: u32_at(e, 76)?,
         start: u32_at(e, 116)?,
         // the other half has nothing in small sectors, or some rubbish
+        about: e.get(80..116)?.try_into().ok()?,
         size: if high > 0 { usize::MAX } else { u32_at(e, 120)? as usize },
     })
 }
