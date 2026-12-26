@@ -1078,6 +1078,9 @@ worksheet.getCell('A1').dataValidation = {
   formulae: ['$D$5:$F$5']
 };
 
+// The $ is needed when more than one cell has the rule. As in Excel, a range without it belongs to
+// the first cell of the rule and moves with the others: with 'D5:F5' for A1, A2 gets 'D6:F6'.
+
 // A list without the arrow. The name is the one of the file, and it says the opposite
 worksheet.getCell('A1').dataValidation = {
   type: 'list',
