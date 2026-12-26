@@ -557,7 +557,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       ];
       const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
       const ranges = ['Sheet1!$A$1'];
-      expect(workbook.definedNames.model).to.deep.equal([
+      expect(workbook.model.definedNames).to.deep.equal([
         {name: 'secret', ranges: [], formula: '5', attributes: {hidden: '1'}},
         {name: 'here', ranges, localSheetId: 0},
         {name: 'all', ranges},
@@ -726,8 +726,11 @@ describe('the .xls of Excel 97 to 2003', () => {
         name('far', cat(u8(0x3a), u16(0, 0, 0)), Buffer.alloc(0)),
       ];
       const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
-      expect(workbook.definedNames.model).to.deep.equal([]);
-      expect(workbook.warnings[0]).to.include({feature: 'definedNames', count: 2});
+      expect(workbook.model.definedNames).to.deep.equal([
+        {name: 'list', ranges: [], formula: '{1,2}'},
+        {name: 'far', ranges: [], formula: '#REF!$A$1'},
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
     });
 
     it('870: the number formats of Excel 5.0', async () => {
