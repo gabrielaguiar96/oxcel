@@ -81,7 +81,7 @@ oxcel is a fork, not a rewrite: the whole API is there, and what the engine does
 
 ## Charts and macros
 
-oxcel has no API for charts or macros, but it does not lose those of a file: read it, change cells, write it, and they are there. It keeps their parts as they are, and never runs or opens them.
+oxcel has no API for charts or macros, but it does not lose those of a file: read it, change cells, write it, and they are there. It keeps their parts as they are, and never runs or opens them. Excel may ask to update the links to other workbooks, as it does with the first file.
 
 ```js
 await workbook.xlsx.readFile('report.xlsm');
@@ -93,7 +93,7 @@ await workbook.xlsx.writeBuffer({macros: true}); // send it as .xlsm
 
 - **Macros.** Excel does not open a `.xlsx` with a macro in it, so the name of the file decides. A buffer or a stream has no name: without `macros: true` it is a `.xlsx` without macros, as with ExcelJS. `writeFile('new.xlsx', {macros: true})` is an error.
 - **What is kept:** charts of all types with their styles, colors, pictures and data, text boxes, shapes, lines, groups, SmartArt, chart sheets, macros with their signature, and links to other workbooks. The pictures of `getImages()` and `addImage()` live in the same drawing. A picture inside a group is in `getImages()` too, and the group writes it.
-- **Sheets.** What is in a sheet goes where the sheet goes: away with `removeWorksheet`, and to a copy with `sheet.model = otherSheet.model`. If a sheet has a new name, the charts follow it. If it is gone, they say `#REF!`, as in Excel. A chart in a copy is about the cells of the copy if it was about its own sheet.
+- **Sheets.** What is in a sheet goes where the sheet goes: away with `removeWorksheet`, and to a copy with `sheet.model = otherSheet.model`. If a sheet has a new name, the charts follow it. If it is gone, they say `#REF!`, as in Excel. A chart in a copy is about the cells of the copy if it was about its own sheet. A link of a shape to a place in the workbook does not follow a new name.
 - **Rows and columns.** The charts do not move. After `spliceRows`, `insertRow` or `spliceColumns` they are in the same place and are about the same addresses, and Excel shows the new values of those cells when it opens the file.
 - **What is still lost:** slicers, form controls and ActiveX (the buttons of the Developer tab; a shape or a picture with a macro stays), the pivot tables of a file (a pivot chart becomes a normal chart of the same cells), printer settings, custom XML, custom properties, the ribbon of a macro file and Excel 4 macro sheets. A shape that needs something that is missing in the file is lost too.
 - The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this.

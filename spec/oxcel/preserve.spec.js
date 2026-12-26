@@ -153,6 +153,32 @@ describe('charts and shapes of a file', function() {
     expect(ids.map(data => data.length)).to.deep.equal([PNG, PNG2, PNG, PNG].map(data => data.length));
   });
 
+  it('do not give a picture the place of another', async () => {
+    const parts = {
+      'xl/drawings/drawing1.xml': [
+        drawing(
+          anchor([3, 1], picture(2, 'rId2')) +
+            anchor([3, 5], picture(3, 'rId1')) +
+            anchor([3, 9], group(4, picture(5, 'rId3'))) +
+            anchor([3, 13], picture(6, 'rId1'))
+        ),
+        types.drawing,
+      ],
+      'xl/drawings/_rels/drawing1.xml.rels': rels({
+        rId1: ['image', '../media/image1.png'],
+        rId2: ['image', '../media/image2.png'],
+        rId3: ['image', '../media/image3.png'],
+      }),
+      'xl/media/image1.png': PNG,
+      'xl/media/image2.png': PNG2,
+      'xl/media/image3.png': PNG3,
+    };
+    const file = await write(await load(await simple({parts})));
+    const name = file.drawingOf('Report');
+    const pictures = [...file.text(name).matchAll(/r:embed="(\w+)"/g)].map(match => file.parts[file.rels[name][match[1]].part]);
+    expect(pictures.map(data => data.toString('hex'))).to.deep.equal([PNG2, PNG, PNG3, PNG].map(data => data.toString('hex')));
+  });
+
   it('give the same file when they are written again', async () => {
     const wb = await load(await full());
     const first = await write(wb);
