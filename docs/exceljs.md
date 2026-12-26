@@ -2752,7 +2752,7 @@ Please refer to the [dayjs CustomParseFormat plugin](https://github.com/iamkun/d
 This is new in oxcel. `readRows` reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and its time. A file that is too big, that never ends or that breaks the reader gives an error, and the server goes on. It is only for a server, in Node and in Bun.
 
 ```javascript
-const {readRows} = require('@oxcel/exceljs');
+const {readRows, listSheets} = require('@oxcel/exceljs');
 
 try {
   // a path, a Buffer, a Uint8Array or an ArrayBuffer
@@ -2765,6 +2765,8 @@ try {
   console.log(error.code); // OXCEL_MEMORY, OXCEL_TIMEOUT, OXCEL_LIMIT, OXCEL_PASSWORD, OXCEL_INVALID_FILE...
 }
 ```
+
+`await listSheets(filename)` gives `{sheets: [{id, name, state}], hasMacros}` without reading the cells, and `readRows(filename, {sheets: ['Data', 2]})` reads only some of them, by name or by place.
 
 Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
 
