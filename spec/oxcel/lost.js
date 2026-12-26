@@ -37,7 +37,7 @@ const ALLOWED = [
   [/^sharedStrings sst@uniqueCount=/, 'counted again'],
   [/^worksheet worksheet\/dimension@ref=/, 'counted again'],
   [/^worksheet .*(@dxfId=)/, 'the list of the formats may be a new one'],
-  [/^worksheet .*\/phoneticPr@fontId=/, 'the list of the fonts is a new one'],
+  [/^(worksheet|sharedStrings) .*\/phoneticPr@fontId=/, 'the list of the fonts is a new one'],
   [/^worksheet .*\/(conditionalFormatting|dataValidations|conditionalFormattings)\b/, 'in the model, and tested elsewhere'],
   [/^worksheet .*\/ext@uri=\{(78C0D931|CCE6A557)/i, 'the same'],
   [/^worksheet .*\/pivotSelection/, 'a place in a pivot table may be gone'],
