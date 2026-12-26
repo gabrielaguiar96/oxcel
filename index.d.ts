@@ -878,6 +878,11 @@ export interface PageSetup {
 	firstPageNumber: number;
 
 	/**
+	 * Whether `firstPageNumber` is in use. In a new sheet it is, if there is one
+	 */
+	useFirstPageNumber?: boolean;
+
+	/**
 	 * 	Whether to center the sheet data horizontally, `false` by default
 	 */
 	horizontalCentered: boolean;

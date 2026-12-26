@@ -467,6 +467,7 @@ worksheet.pageSetup.printTitlesColumn = 'A:C';
 | showRowColHeaders     | false         | Whether to show the row numbers and column letters |
 | showGridLines         | false         | Whether to show grid lines |
 | firstPageNumber       |               | Which number to use for the first page |
+| useFirstPageNumber    |               | Whether `firstPageNumber` is in use. In a new sheet it is, if there is one |
 | horizontalCentered    | false         | Whether to center the sheet data horizontally |
 | verticalCentered      | false         | Whether to center the sheet data vertically |
 

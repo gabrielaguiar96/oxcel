@@ -12,28 +12,36 @@ const drawing = xml =>
 // `'S'!$A1:$C9` in ExcelJS, and one name for each area. It has no name for a filter
 const areas = xml => xml.replace(/<definedName name="_xlnm._FilterDatabase"[^>]*>[^<]*<\/definedName>/g, '').replace('<definedNames></definedNames>', '').replace(/<definedName name="_xlnm.Print_Area"[^>]*>[^<]*<\/definedName>/g, all => all.replace(/\$(?=\d)/g, ''));
 
+// ExcelJS writes the defaults that a file does not say, leaves out some that it says, uses the first number
+// of a page always, and does not know `true`
+const USUAL = / (orientation="portrait"|(horizontal|vertical)Dpi="4294967295"|scale="100"|(fitToWidth|fitToHeight|firstPageNumber|copies)="1"|useFirstPageNumber="\w+"|pageOrder="downThenOver"|(blackAndWhite|draft|usePrinterDefaults)="(0|false)"|cellComments="[Nn]one"|errors="displayed")/g;
+const pageSetup = xml => xml.replace(/<pageSetup [^>]*>/, all => all.replace(USUAL, '')).replace('<pageSetup/>', '');
+
 const CHANGES = [
+  [/^xl\/worksheets\/sheet\d+\.xml$/, pageSetup],
   [/^xl\/workbook\.xml$/, areas],
   // Row.addPageBreak gives another max
   [/^xl\/worksheets\/sheet\d+\.xml$/, xml => xml.replace(/<(row|col)Breaks [^>]*><brk [^>]*max="(16383|1048575)".*?<\/\1Breaks>/g, '').replace(/ alignWithMargins="0"/, '')],
   [/^\[Content_Types\]/, xml => xml.replace(/image\/x-(emf|wmf)/g, 'image/$1')],
   [/^xl\/drawings\/drawing\d+\.xml$/, drawing],
   [/^xl\/drawings\/_rels\//, () => ''],
-  // ExcelJS gives all notes the same size, and the same author
+  // ExcelJS gives all notes the same size, and the same author, and some have NaN for a margin
   [/^xl\/comments\d+\.xml$/, xml => xml.replace(/<authors>.*?<\/authors>/, '').replace(/authorId="\d+"/g, '')],
-  [/^xl\/drawings\/vmlDrawing\d+\.vml$/, xml => xml.replace(/width:[\d.]+pt;height:[\d.]+pt/g, '').replace(/<x:Anchor>[^<]*/g, '')],
+  [/^xl\/drawings\/vmlDrawing\d+\.vml$/, xml => xml.replace(/width:[\d.]+pt;height:[\d.]+pt/g, '').replace(/<x:Anchor>[^<]*/g, '').replace(/NaNmm/g, '1.3mm')],
 ];
 
 // The same for the models, as the second argument of JSON.stringify: what ExcelJS loses when it reads a file
 const LOST = ['preserved', 'rowBreaks', 'colBreaks', 'alignWithMargins', 'scaleWithDoc', 'author', 'workbookProtection'];
 // what it reads in another way: the header and the filters of a table. See tables.spec.js. It also has no
 // tooltip of a link, and forgets the results that are 0, false or ''
-const OTHERS = ['headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip'];
+const OTHERS = ['headerRow', 'filterButton', 'filter', 'customFilters', 'tooltip', 'useFirstPageNumber'];
 const known = (key, value) => {
   if (LOST.includes(key) || OTHERS.includes(key) || (key === 'result' && !value)) return undefined;
   const isObject = value && typeof value === 'object' && !Array.isArray(value);
   // of a picture and of a note. A font has a size too
   if ((key === 'look' || key === 'size') && isObject) return undefined;
+  // ExcelJS has NaN for the margins of a note without them
+  if (key === 'inset' && Array.isArray(value) && !(value[0] >= 0)) return [0.13, ...value.slice(1)];
   // a sheet of a file without one has an empty one
   if (key === 'headerFooter' && isObject && !Object.values(value).some(Boolean)) return null;
   return value;
