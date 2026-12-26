@@ -544,6 +544,42 @@ describe('the name of a sheet in formulas', function() {
     }
   });
 
+  it('with the names of others in it is not one of them', async () => {
+    for (const name of ['Jan!Feb', 'Jan,Feb', 'Jan Feb', 'Jan\'Feb', 'Jan;Feb', 'Janu']) {
+      for (const isTurned of [false, true]) {
+        const workbook = new ExcelJS.Workbook();
+        const [jan, feb, both, totals] = ['Jan', 'Feb', name, 'Totals'].map(one => workbook.addWorksheet(one));
+        const quoted = `'${name.replace(/'/g, '\'\'')}'`;
+        const formulas = ['Jan!A1+Feb!A1', `${quoted}!A1`, `Jan!A1+${quoted}!A1+Feb!A1`];
+        const right = ['January!A1+February!A1', 'Combined!A1', 'January!A1+Combined!A1+February!A1'];
+        if (isTurned) [formulas, right].forEach(list => list.reverse());
+        formulas.forEach((formula, i) => {
+          totals.getCell(i + 1, 1).value = {formula, result: 0};
+          totals.getCell(i + 1, 3).dataValidation = {type: 'custom', formulae: [formula]};
+        });
+        both.getCell('A3').name = 'one';
+        jan.getCell('A4').name = 'one';
+        jan.name = 'January';
+        feb.name = 'February';
+        both.name = 'Combined';
+        both.insertRow(1, ['new']);
+        jan.getCell('A9').name = 'one';
+        // eslint-disable-next-line no-await-in-loop
+        const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+        // eslint-disable-next-line no-await-in-loop
+        const [xml, book] = await Promise.all(['worksheets/sheet4', 'workbook'].map(part => zip.files[`xl/${part}.xml`].async('string')));
+        expect(formulasOf(xml), name).to.deep.equal(right);
+        expect(formulasOf(xml, 'formula1').map(text => text.replace('Combined!A2', 'Combined!A1')), name).to.deep.equal(right);
+        const [list] = allOf(book, /<definedName name="one"[^>]*>([^<]*)/g);
+        expect(list.replace(/'/g, '').split(',').sort(), name).to.deep.equal(['Combined!$A$4', 'January!$A$4', 'January!$A$9']);
+        expect(unsureOf(workbook)).to.deep.equal([]);
+      }
+    }
+    // Excel has no such name, and other programs do
+    const names = new SheetNames([{name: 'A:B', now: 'New'}, {name: 'A', now: 'First'}], ['New', 'First', 'B']);
+    expect(names.formula('\'A:B\'!A1+A!A1')).to.equal('New!A1+First!A1');
+  });
+
   it('counts each formula once in the warning', async () => {
     const workbook = new ExcelJS.Workbook();
     const [jan, feb, other] = ['Jan', 'Feb', 'Other'].map(name => workbook.addWorksheet(name));
@@ -569,10 +605,19 @@ describe('the name of a sheet in formulas', function() {
       seed = (seed * 48271) % 2147483647;
       return seed % n;
     };
-    const pool = ['A1', 'Bb', 'C c', 'Dd', 'É\'e'];
-    const quoted = name => (/^\w+$/.test(name) && name !== 'A1' ? name : `'${name.replace(/'/g, '\'\'')}'`);
+    const pools = [
+      ['A1', 'Bb', 'C c', 'Dd', 'É\'e'],
+      // names that are others together, or the start of others
+      ['Jan', 'Feb', 'Jan!Feb', 'Feb!Jan', 'Jan!Feb!Jan'],
+      ['Jan,Feb', 'Jan', 'Feb', 'Jan!A1', 'January'],
+      ['O\'B', 'O\'\'B', 'B', 'O', 'O B'],
+      ['Jan Feb', 'Jan', 'Feb', '"Jan","Feb"', 'Jan;Feb'],
+      ['true!Jan', 'Jan', 'false', 'Jan!', '!Jan'],
+    ];
+    const quoted = name => (/^\w+$/.test(name) && !['A1', 'false'].includes(name) ? name : `'${name.replace(/'/g, '\'\'')}'`);
     const counts = {right: 0, unsure: 0, taken: 0, changed: 0};
     for (let round = 0; round < 1500; round++) {
+      const pool = pools[Math.floor(round / 6) % pools.length];
       const workbook = new ExcelJS.Workbook();
       workbook.moveFormulas = round % 3 === 0;
       const cells = workbook.addWorksheet('Cells');
@@ -591,7 +636,7 @@ describe('the name of a sheet in formulas', function() {
         if (!all.length) return;
         const sheets = Array.from({length: 1 + random(3)}, () => all[random(all.length)]);
         const formula = sheets.map(({name}, i) => `${quoted(name)}!A${i + 1}`).join('+');
-        cells.getCell(written.length + 1, 1).value = {formula: `"${pool[random(5)]}!A1"&${formula}`, result: 1};
+        cells.getCell(written.length + 1, 1).value = {formula: `"${pool[random(5)].replace(/"/g, '""')}!A1"&${formula}`, result: 1};
         written.push(sheets);
         since.push([states.length, sheets.map(({name}) => quoted(name))]);
       };
