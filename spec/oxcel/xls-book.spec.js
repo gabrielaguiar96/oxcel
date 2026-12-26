@@ -1,4 +1,6 @@
 // What an .xls has besides its cells and drawings: about the file, its printer, its styles and its texts.
+const fs = require('fs');
+const path = require('path');
 const JSZip = require('jszip');
 const X = require('./xls-file');
 
@@ -7,6 +9,9 @@ const {engine} = verquire('engine');
 
 const {u8, u16, u32, cat, record} = X;
 
+const {NAMED} = verquire('doc/cell');
+
+const DATA = path.join(__dirname, 'data/xls');
 const load = async bytes => {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes);
@@ -43,5 +48,103 @@ const CELL = X.number(0, 0, 1);
     expect(warningsOf(workbook)).to.deep.equal([['template', 1], ['webOptions', 1], ['sharedWorkbook', 1]]);
     expect(workbook.worksheets[0].getCell('A1').value).to.equal(1);
     workbook.warnings.forEach(({message}) => expect(message).to.be.a('string'));
+  });
+
+  describe('its styles with a name', () => {
+    // the name of the style of each cell
+    const stylesOf = async bytes => {
+      const workbook = await load(bytes);
+      const {xfs, names} = workbook.model.fileStyles;
+      const cells = {};
+      workbook.eachSheet(sheet =>
+        sheet.eachRow(row =>
+          row.eachCell(cell => {
+            const named = cell.style[NAMED];
+            const id = named ? xfs.indexOf(named.xf) : 0;
+            cells[cell.address] = names.find(({xfId}) => Number(xfId) === id).name;
+          })
+        )
+      );
+      return {workbook, cells, names: names.map(({name, builtinId}) => [name, builtinId && Number(builtinId)])};
+    };
+
+    it('are those of the same file as an .xlsx, also after it is saved', async () => {
+      const [old, twin] = await Promise.all(['xls', 'xlsx'].map(end => stylesOf(fs.readFileSync(path.join(DATA, `names.${end}`)))));
+      expect(old.workbook.warnings).to.deep.equal([]);
+      const again = await stylesOf(await old.workbook.xlsx.writeBuffer());
+      const byName = list => list.slice().sort(([a], [b]) => (a < b ? -1 : 1));
+      for (const {cells, names} of [old, again]) {
+        expect(cells).to.deep.equal({A1: 'Normal', B1: 'Total geral', C1: 'Aviso ç', A2: 'Total geral'});
+        expect(cells).to.deep.equal(twin.cells);
+        expect(byName(names)).to.deep.equal(byName(twin.names));
+      }
+      expect(again.workbook.getWorksheet('Names').getCell('A2').font.color.argb).to.equal('FF0000FF');
+    });
+
+    const parent = (id, more) => X.xf({...more, flags: 1 | (id << 4)});
+    const look = (used, more) => {
+      const bytes = X.xf({...more, flags: 0xfff5});
+      bytes[4 + 9] = used << 2;
+      return bytes;
+    };
+    const style = (format, name) => record(0x293, u16(format), X.text16(name));
+    const builtIn = (format, id, level = 255) => record(0x293, u16(format | 0x8000), u8(id, level));
+    const more = (flags, id, level = 255) => record(0x892, u16(0x892), Buffer.alloc(10), u8(flags, 1, id, level), u16(0));
+    const save = async globals => {
+      const records = [0, 1, 2, 3].map(col => X.number(0, col, col, col + 5));
+      const workbook = await load(X.file(records, {globals: [X.font('Arial'), X.font('Arial', {weight: 700}), ...globals]}));
+      return {workbook, xml: (await partsOf(workbook))['xl/styles.xml']};
+    };
+    const list = (xml, tag, item) => new RegExp(`<${tag}[^]*?</${tag}>`).exec(xml)[0].match(new RegExp(`<${item} [^>]*>`, 'g'));
+
+    it('say what counts, and those that only Excel 2007 has are there if somebody uses them', async () => {
+      const {workbook, xml} = await save([
+        look(0),
+        // only its font counts, and then all but its font
+        look(0b111101, {font: 1}),
+        look(0b000010, {format: 9}),
+        look(0),
+        look(0),
+        parent(1, {font: 1}),
+        parent(2, {format: 9}),
+        parent(0),
+        parent(2, {format: 10}),
+        builtIn(0, 0),
+        style(1, 'Strong'),
+        more(1, 26),
+        builtIn(2, 5),
+        style(3, 'Not in use'),
+        more(1, 27),
+        builtIn(4, 1, 2),
+        more(7, 1, 2),
+        // damaged, or once more
+        style(1, 'STRONG'),
+        style(77, 'Nowhere'),
+        style(5, 'Of a cell'),
+        record(0x293, u16(1)),
+      ]);
+      expect(workbook.warnings).to.deep.equal([]);
+      expect(list(xml, 'cellStyles', 'cellStyle')).to.deep.equal([
+        '<cellStyle name="Normal" xfId="0" builtinId="0"/>',
+        '<cellStyle name="Strong" xfId="1" builtinId="26"/>',
+        '<cellStyle name="Percent" xfId="2" builtinId="5"/>',
+        '<cellStyle name="RowLevel_3" xfId="3" builtinId="1" iLevel="2" hidden="1" customBuiltin="1"/>',
+      ]);
+      const [normal, strong, percent] = list(xml, 'cellStyleXfs', 'xf');
+      expect(normal).to.equal('<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>');
+      expect(strong).to.match(/fontId="[1-9]\d*" .* applyNumberFormat="0" applyFill="0" applyBorder="0" applyAlignment="0" applyProtection="0"/);
+      expect(percent).to.match(/numFmtId="9" .* applyFont="0"/);
+      const cells = list(xml, 'cellXfs', 'xf');
+      const own = cells.filter(xf => !xf.includes('xfId="0"'));
+      expect(own.map(xf => /xfId="(\d)"/.exec(xf)[1])).to.deep.equal(['1', '2', '2']);
+      // what is not as in its style is of the cell, also if the file does not say it
+      expect(own.map(xf => xf.includes('applyNumberFormat="1"'))).to.deep.equal([false, false, true]);
+    });
+
+    it('that are not there change nothing', async () => {
+      const {xml} = await save([look(0), look(0), look(0), look(0), look(0), parent(1), parent(0), parent(9), parent(0)]);
+      expect(list(xml, 'cellStyles', 'cellStyle')).to.deep.equal(['<cellStyle name="Normal" xfId="0" builtinId="0"/>']);
+      expect(list(xml, 'cellStyleXfs', 'xf')).to.have.length(1);
+    });
   });
 });

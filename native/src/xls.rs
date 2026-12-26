@@ -429,6 +429,7 @@ fn globals<'a>(
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
     let mut looks = Looks::default();
+    let mut names = Vec::new();
     if is_bare {
         // there is only a sheet
         g.context.sheets.push("Sheet1".to_string());
@@ -493,6 +494,19 @@ fn globals<'a>(
                 need(style(is_biff8, &r, &mut styles), "a cell format is cut")?;
                 g.styles += 1;
                 looks.format(&r);
+            }
+            0x0293 => {
+                budget.spend(100)?;
+                names.push(style_name(&g.context, &r));
+            }
+            // what Excel 2007 says about the last one
+            0x0892 => {
+                if let (Some(Some(last)), Some(flags), Some(id), Some(level)) = (names.last_mut(), r.u8(12), r.u8(14), r.u8(15)) {
+                    last.flags = Some(flags);
+                    if flags & 1 != 0 {
+                        last.built_in = Some((id, level));
+                    }
+                }
             }
             0x087c => looks.check(&r),
             0x087d => looks.add(&r, budget)?,
@@ -605,7 +619,62 @@ fn globals<'a>(
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
+    style_names(&names, &mut g.meta);
     Ok(g)
+}
+
+/// The name of a style that the user sees in a list
+struct StyleName {
+    /// the cell format that has its looks
+    format: u16,
+    /// which one of the program, and the level if it is about an outline
+    built_in: Option<(u8, u8)>,
+    name: String,
+    /// 1 for one of the program, 2 if it is hidden, 4 if the user changed it. Only Excel 2007 says it
+    flags: Option<u8>,
+}
+
+/// Nothing if it is damaged: the looks of the cells do not need it
+fn style_name(context: &Context, r: &Record) -> Option<StyleName> {
+    let format = r.u16(0)?;
+    let mut name = String::new();
+    let mut built_in = None;
+    if format & 0x8000 != 0 {
+        built_in = Some((r.u8(2)?, r.u8(3)?));
+    } else {
+        name = context.string(&mut r.reader(2), !context.is_biff8).ok()?;
+    }
+    Some(StyleName {
+        format: format & 0xfff,
+        built_in,
+        name,
+        flags: None,
+    })
+}
+
+/// `[format,[id,level],"name",flags]`
+fn style_names(names: &[Option<StyleName>], out: &mut String) {
+    out.push_str(",\"styleNames\":[");
+    for (i, style) in names.iter().flatten().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "[{},", style.format);
+        match style.built_in {
+            Some((id, level)) => {
+                let _ = write!(out, "[{id},{level}],");
+            }
+            None => out.push_str("null,"),
+        }
+        quote(&style.name, out);
+        match style.flags {
+            Some(flags) => {
+                let _ = write!(out, ",{flags}]");
+            }
+            None => out.push_str(",null]"),
+        }
+    }
+    out.push(']');
 }
 
 /// name, height, flags, color, weight, position, underline, family, character set
@@ -623,11 +692,11 @@ fn font(context: &Context, r: &Record, out: &mut String) -> Result<()> {
 
 /// A cell format, with all the numbers apart: font, number format, flags, horizontal, wrap,
 /// vertical, rotation, indent, shrink, reading order, line styles (left, right, top, bottom,
-/// diagonal), their colors, which diagonals, pattern, its two colors, and the last line of a text
-/// that fills its lines
+/// diagonal), their colors, which diagonals, pattern, its two colors, the last line of a text
+/// that fills its lines, and which parts are not those of the style with a name
 fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     let (font, format, flags) = (r.u16(0)?, r.u16(2)?, r.u16(4)?);
-    let numbers: [u32; 22] = if is_biff8 {
+    let numbers: [u32; 23] = if is_biff8 {
         let (align, more) = (u32::from(r.u16(6)?), u32::from(r.u8(8)?));
         let (a, b, c) = (r.u32(10)?, r.u32(14)?, u32::from(r.u16(18)?));
         [
@@ -653,6 +722,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             c & 127,
             c >> 7 & 127,
             align >> 7 & 1,
+            u32::from(r.u8(9)?) >> 2,
         ]
     } else {
         let align = u32::from(r.u16(6)?);
@@ -680,6 +750,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             a & 127,
             a >> 7 & 127,
             align >> 7 & 1,
+            align >> 10 & 63,
         ]
     };
     let _ = write!(out, "[{font},{format},{flags}");
