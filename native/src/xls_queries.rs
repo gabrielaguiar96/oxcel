@@ -77,9 +77,11 @@ struct Query {
     /// where the source is: the page to change it, its data, and the file of the connection
     places: [String; 3],
     last_place: Option<usize>,
-    /// `[flags,id,"name"]`
+    /// how the last answer was, and its columns: `[flags,id,"name"]`
+    refresh: Option<String>,
     fields: List,
-    has_fields: bool,
+    /// how long the start of a column is
+    field_size: u16,
     is_bad: bool,
     parts: usize,
 }
@@ -114,9 +116,7 @@ impl Queries {
             return Ok(());
         };
         budget.spend(PART_SIZE + r.data.len() * 3)?;
-        if query.add(context, r).is_none() {
-            query.is_bad = true;
-        }
+        query.add(context, r);
         Ok(())
     }
 
@@ -125,12 +125,12 @@ impl Queries {
         let Some(query) = self.open.take() else {
             return Ok(());
         };
-        if query.is_bad || !query.has_source || query.name.is_empty() {
+        if query.is_bad || !query.has_source || !query.waits.is_empty() || query.name.is_empty() {
             self.lost += 1;
             self.json.add("null");
             return Ok(());
         }
-        self.parts += query.parts;
+        self.parts += query.parts + usize::from(query.params_left > 0);
         let text = query.finish();
         budget.spend(text.len())?;
         self.json.add(&text);
@@ -157,14 +157,31 @@ impl Query {
             ole.0,
             quoted_all(&self.places)
         ));
-        if self.has_fields {
-            out.add(&format!("\"fields\":[{}]", self.fields.0));
+        if let Some(refresh) = self.refresh {
+            out.add(&format!("\"refresh\":{refresh},\"fields\":[{}]", self.fields.0));
         }
         format!("{{{}}}", out.0)
     }
 
-    /// None if the query is damaged
-    fn add(&mut self, context: &Context, r: &Record) -> Option<()> {
+    /// The query is there if its source is, and the rest is worth less
+    fn add(&mut self, context: &Context, r: &Record) {
+        let is_source = r.kind == 0x00cd || r.kind == 0x00dc && !self.has_source;
+        if self.read(context, r).is_some() {
+            return;
+        }
+        match r.kind {
+            _ if is_source => self.is_bad = true,
+            0x0807 if self.refresh.is_none() => {}
+            0x0806 | 0x0807 => {
+                self.refresh = None;
+                self.parts += 1;
+            }
+            _ => self.parts += 1,
+        }
+    }
+
+    /// None if the record is damaged
+    fn read(&mut self, context: &Context, r: &Record) -> Option<()> {
         // after a header of four bytes
         let mut bytes = Bytes(r.data.get(4..).unwrap_or(b""));
         match r.kind {
@@ -193,17 +210,19 @@ impl Query {
                 self.ole_left = bytes.u16()?;
             }
             0x0806 => {
-                let mut whole = Bytes(r.data.get(4..)?);
-                let refresh = refresh(&mut whole)?;
-                let _ = write!(self.json.0, ",\"refresh\":{refresh}");
-                self.has_fields = true;
+                self.field_size = r.u16(14)?;
+                self.refresh = Some(refresh(&mut bytes)?);
             }
             0x0807 => {
-                let flags = bytes.u32()?;
-                let id = bytes.u32()?;
-                self.fields.add(&format!("[{flags},{id},{}]", quoted(&last_text(bytes)?)));
+                self.refresh.as_ref()?;
+                let (flags, id) = (bytes.u32()?, bytes.u32()?);
+                // only a file of Excel 2003 and later has the table
+                if self.field_size >= 12 {
+                    bytes.take(4)?;
+                }
+                self.fields.add(&format!("[{flags},{id},{}]", quoted(&bytes.text()?)));
             }
-            0x0864 => self.place(&mut bytes),
+            0x0864 => self.place(&mut bytes)?,
             _ => {}
         }
         Some(())
@@ -251,30 +270,14 @@ impl Query {
         Some(())
     }
 
-    /// `["name",type in SQL,flags,kind of value,value]`. MS-XLS 2.4.190
+    /// `["name",type in SQL,flags,kind of value,value]`, with null for a value that is not known
     fn param(&mut self, context: &Context, r: &Record) -> Option<()> {
         let name = self.param_name.take()?;
         self.params_left -= 1;
-        let (sql, flags, kind) = (r.u16(0)? as i16, r.u16(2)?, r.u16(4)?);
-        let value = match (flags & 3, kind) {
-            (0, _) | (1, 2) => {
-                let mut text = String::new();
-                sx_text(context, r, 8, &mut text)?;
-                quoted(&text)
-            }
-            (1, 1) => r.f64(8).filter(|value| value.is_finite())?.to_string(),
-            (1, 4) => (r.u16(6)? & 1).to_string(),
-            (1, 0x800) => (r.u32(8)? as i32).to_string(),
-            (2, _) => match reference(context, r.data.get(8..)?) {
-                Some(text) => quoted(&text),
-                None => {
-                    self.parts += 1;
-                    "null".to_string()
-                }
-            },
-            _ => return None,
-        };
-        self.params.add(&format!("[{},{sql},{flags},{kind},{value}]", quoted(&name)));
+        let value = param_value(context, r);
+        self.parts += usize::from(value.is_none());
+        let value = value.as_deref().unwrap_or("0,0,0,null");
+        self.params.add(&format!("[{},{value}]", quoted(&name)));
         Some(())
     }
 
@@ -299,41 +302,52 @@ impl Query {
     }
 
     /// SXAddl, that Excel 2002 and later have for a query. It is about how to connect once more
-    fn place(&mut self, bytes: &mut Bytes) {
-        let (Some(class), Some(kind)) = (bytes.u8(), bytes.u8()) else {
-            return;
-        };
+    fn place(&mut self, bytes: &mut Bytes) -> Option<()> {
+        let (class, kind) = (bytes.u8()?, bytes.u8()?);
         if class == 5 {
             self.is_more = kind == 0;
         }
         if class != 6 || !self.is_more {
-            return;
+            return Some(());
         }
         if kind == 7 {
-            if let Some(reconnect) = bytes.u32() {
-                let _ = write!(self.json.0, ",\"reconnect\":{reconnect}");
-            }
-            return;
+            let _ = write!(self.json.0, ",\"reconnect\":{}", bytes.u32()?);
+            return Some(());
         }
         let Some(at) = usize::from(kind).checked_sub(4).filter(|at| *at < self.places.len()) else {
-            return;
+            return Some(());
         };
-        let mut read = || {
-            let total = bytes.u32()?;
-            bytes.take(2)?;
-            Some((total, bytes.text()?))
-        };
-        if let Some((total, text)) = read() {
-            // a long one goes on, and then it has no length
-            if total > 0 {
-                self.places[at].clear();
-                self.last_place = Some(at);
-            }
-            if self.last_place == Some(at) {
-                self.places[at].push_str(&text);
-            }
+        let total = bytes.u32()?;
+        bytes.take(2)?;
+        let text = bytes.text()?;
+        // a long one goes on, and then it has no length
+        if total > 0 {
+            self.places[at].clear();
+            self.last_place = Some(at);
         }
+        if self.last_place == Some(at) {
+            self.places[at].push_str(&text);
+        }
+        Some(())
     }
+}
+
+/// MS-XLS 2.4.190
+fn param_value(context: &Context, r: &Record) -> Option<String> {
+    let (sql, flags, kind) = (r.u16(0)? as i16, r.u16(2)?, r.u16(4)?);
+    let value = match (flags & 3, kind) {
+        (0, _) | (1, 2) => {
+            let mut text = String::new();
+            sx_text(context, r, 8, &mut text)?;
+            quoted(&text)
+        }
+        (1, 1) => r.f64(8).filter(|value| value.is_finite())?.to_string(),
+        (1, 4) => (r.u16(6)? & 1).to_string(),
+        (1, 0x800) => (r.u32(8)? as i32).to_string(),
+        (2, _) => quoted(&reference(context, r.data.get(8..)?)?),
+        _ => return None,
+    };
+    Some(format!("{sql},{flags},{kind},{value}"))
 }
 
 /// a text of a record that is only a part of another
@@ -389,7 +403,8 @@ fn refresh(bytes: &mut Bytes) -> Option<String> {
     for _ in 0..4 {
         range.add(&bytes.u16()?.to_string());
     }
-    bytes.take(4)?;
+    let size = bytes.u16()?;
+    bytes.take(2)?;
     let flags = bytes.u32()?;
     let custom = bytes.u32()?;
     bytes.take(4)?;
@@ -399,22 +414,16 @@ fn refresh(bytes: &mut Bytes) -> Option<String> {
         for _ in 0..deleted {
             names.add(&quoted(&bytes.text()?));
         }
-        bytes.0.is_empty().then_some(names.0)
+        Some(names.0)
     };
     // only a file of Excel 2003 and later has the table
     let mut rest = Bytes(bytes.0);
-    let (table, names) = match rest.u32().and_then(|id| Some((id, names(rest)?))) {
+    let table = rest.u32().filter(|_| size >= 28);
+    let (table, names) = match table.and_then(|id| Some((id, names(rest)?))) {
         Some(read) => read,
         None => (0, names(Bytes(bytes.0))?),
     };
     Some(format!("[[{}],{flags},{custom},{next},{left},{right},{table},[{names}]]", range.0))
-}
-
-/// The text at the end, that may have a number before it
-fn last_text(bytes: Bytes) -> Option<String> {
-    let read = |mut bytes: Bytes| bytes.text().filter(|_| bytes.0.is_empty());
-    let mut rest = Bytes(bytes.0);
-    rest.take(4).and_then(|_| read(rest)).or_else(|| read(bytes))
 }
 
 /// The texts of a connection have parts too

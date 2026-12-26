@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
+const {SaxesParser} = require('saxes');
 const X = require('./xls-file');
 
 const ExcelJS = verquire('exceljs');
@@ -259,6 +260,23 @@ const database = (name = 'Sales', options = {}) => cat(qsi(name), source(1, {...
     );
   });
 
+  it('the ends of the lines of a text, and what looks like the number of a character', async () => {
+    const command = 'SELECT a\r\nFROM b\tWHERE c = \'_x0020_\' AND d > "e"';
+    const {parts, warnings} = await open(book([database('Sales', {command: [command]})]));
+    expect(warnings).to.deep.equal([]);
+    let known;
+    const parser = new SaxesParser();
+    parser.on('opentag', ({name, attributes}) => name === 'dbPr' && (known = attributes.command));
+    parser.write(parts['xl/connections.xml']).close();
+    expect(known).to.equal(command.replace('_x0020_', '_x005F_x0020_'));
+  });
+
+  it('a text file with characters that only Excel knows', async () => {
+    const text = flags => cat(qsi('Sales'), source(6, {}), tag('Sales'), extra(6, {has: 1}), old(0x805, file({flags, row: 1, delimiters: 1, name: 'a'})));
+    expect((await open(book([text(0x88e7)]))).warnings).to.deep.equal([['queryParts', 1]]);
+    expect((await open(book([text(0x8027)]))).warnings).to.deep.equal([]);
+  });
+
   it('a text file', async () => {
     const columns = [[0, 0], [1, 5], [2, 9], [3, 12], [4, 20], [5, 21], [6, 22], [7, 23], [8, 24], [9, 25]];
     const text = {flags: 0x11, row: 4, delimiters: 0x7c7a, decimal: ',', thousands: '.', columns, name: 'C:\\a & b.txt'};
@@ -447,19 +465,58 @@ const database = (name = 'Sales', options = {}) => cat(qsi(name), source(1, {...
       return parts;
     };
 
-    it('one without a source, or that is cut', async () => {
+    it('one without a source, or with a source that is cut', async () => {
       await isLost([qsi('Sales')], [['queryTables', 1]]);
       const cut = bytes => {
         const size = Math.min(5, bytes.readUInt16LE(2) - 1);
         return cat(bytes.subarray(0, 2), u16(size), bytes.subarray(4, 4 + size));
       };
-      const parts = [qsi('Sales'), record(0xdc, u16(1 | 8 | 16, 1, 1, 0, 0, 1)), sx('SELECT 1'), sx('DSN=x'), sx('p'), record(0xdc, u16(0, 1, 1, 0), f64(1)), tag('Sales'), extra(1), answer({range: [0, 2, 0, 2]}, [[0, 1, 'a']])];
-      const {warnings} = await open(book(parts));
+      const parts = [
+        qsi('Sales'),
+        record(0xdc, u16(1 | 8 | 16, 1, 1, 0, 0, 1)),
+        sx('SELECT 1'),
+        sx('DSN=x'),
+        sx('p'),
+        record(0xdc, u16(0, 1, 1, 0), f64(1)),
+        tag('Sales'),
+        extra(1),
+        answer({range: [0, 2, 0, 2]}, []),
+        old(0x807, u32(0, 1, 0), text16('a')),
+        old(0x807, u32(0, 2, 0), text16('b')),
+      ];
+      const {warnings, parts: all} = await open(book(parts));
       expect(warnings).to.deep.equal([]);
+      expect(all['xl/queryTables/queryTable1.xml']).to.include('name="b"');
       for (let i = 0; i < parts.length; i++) {
         const now = parts.map((part, k) => (k === i ? cut(part) : part));
-        await isLost(now, [['queryTables', 1]]);
+        const saved = await isLost(now, [[i < 5 ? 'queryTables' : 'queryParts', 1]]);
+        // the rest is worth less than the source
+        if (i > 4) expect(saved['xl/connections.xml']).to.include('<dbPr connection="DSN=x" command="SELECT 1"/>');
+        if (i > 7) expect(saved['xl/queryTables/queryTable1.xml']).not.to.include('queryTableRefresh');
       }
+    });
+
+    it('a text that is not complete', async () => {
+      await isLost([qsi('Sales'), record(0xdc, u16(1 | 8 | 16, 0, 2, 0, 0, 1)), sx('SELECT 1'), sx('DSN=x')], [['queryTables', 1]]);
+    });
+
+    it('bytes that nobody knows, after those of the last answer', async () => {
+      const longerBy = bytes => cat(bytes.subarray(0, 2), u16(bytes.length - 2), bytes.subarray(4), u16(7));
+      const last = [answer({range: [0, 2, 0, 2]}, []), answer({range: [0, 2, 0, 2], deleted: ['z']}, [])];
+      for (const start of last) {
+        const parts = await isLost([database(), longerBy(start), longerBy(old(0x807, u32(0, 1, 0), text16('a')))], []);
+        expect(parts['xl/queryTables/queryTable1.xml']).to.include('<queryTableField id="1" name="a"/>');
+      }
+    });
+
+    it('what Excel 2002 says of the source', async () => {
+      const wrong = cat(more([5, 0], u32(5), u16(0), text16('Sales')), more([6, 6], u32(8), u16(0), u16(8)));
+      await isLost([database(), wrong], [['queryParts', 1]]);
+    });
+
+    it('those of Excel 5.0 and 95', async () => {
+      const {warnings} = await open(X.file([qsi('Sales')], {version: 0x500, globals: []}));
+      expect(warnings).to.deep.equal([['queryTables', 1]]);
     });
 
     it('its range has no name', async () => {
@@ -482,9 +539,9 @@ const database = (name = 'Sales', options = {}) => cat(qsi(name), source(1, {...
       const big = record(0xdc, u16(1 | 8 | 16 | 32, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff));
       await isLost([qsi('Sales'), big, sx('SELECT 1'), tag('Sales'), old(0x803, Buffer.alloc(22), u16(0xffff))], [['queryTables', 1]]);
       const text = cat(qsi('Sales'), source(6, {}), extra(6, {has: 1}), old(0x805, u16(0, 0), u32(1, 1, 0xffffffff), u8(46, 44)));
-      await isLost([text], [['queryTables', 1]]);
+      await isLost([text], [['queryParts', 1]]);
       const last = record(0x806, u16(0x806, 1, 0, 2, 0, 2, 28, 12), u32(0, 0, 0xffffffff, 0xffffffff, 1), u16(0, 0));
-      await isLost([database(), last], [['queryTables', 1]]);
+      await isLost([database(), last], [['queryParts', 1]]);
       const connections = [old(0x876, u16(1, 0, 0xffff, 0, 0, 0), Buffer.alloc(13), u32(0, 0, 0, 0, 0), u32(0x7fffffff), u16(0), u8(0))];
       await isLost([], [['connections', 1]], {connections});
     });
