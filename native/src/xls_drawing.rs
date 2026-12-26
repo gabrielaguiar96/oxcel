@@ -7,6 +7,7 @@ use crate::kinds::*;
 use crate::xls::{link_target, need, Budget};
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_formula::{decode, Context};
+use crate::xls_parts;
 use crate::xls_records::Record;
 use crate::xls_text::{hex, quote, utf16};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -21,6 +22,9 @@ const NUMBER_SIZE: usize = 256;
 /// the same for a line of its text, and for a part of the text with a font of its own
 const LINE_SIZE: usize = 1400;
 const RUN_SIZE: usize = 2500;
+
+/// the property with what Excel 2007 says about the shape
+const PACKAGE: u16 = 0x03a9;
 
 const CONTAINER: u16 = 15;
 
@@ -354,14 +358,14 @@ impl Drawing {
         self.go_on(&record.more()[used..], budget)
     }
 
-    /// The shapes as JSON
-    pub fn json(&self, budget: &mut Budget) -> Result<String> {
+    /// The shapes as JSON. The pictures in what Excel 2007 says about them go to `media`
+    pub fn json(&self, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
         let mut out = String::from("[");
         for sheet in Atoms::of(&self.bytes).filter(|atom| atom.kind == 0xf002) {
             for group in Atoms::inside(&sheet).filter(|atom| atom.kind == 0xf003) {
                 // the first one is the sheet itself
                 for atom in Atoms::inside(&group).skip(1) {
-                    self.shape(&atom, 0, &mut out, budget)?;
+                    self.shape(&atom, 0, &mut out, media, budget)?;
                 }
             }
         }
@@ -396,7 +400,14 @@ impl Drawing {
         Ok(out)
     }
 
-    fn shape(&self, atom: &Atom, depth: usize, out: &mut String, budget: &mut Budget) -> Result<()> {
+    fn shape(
+        &self,
+        atom: &Atom,
+        depth: usize,
+        out: &mut String,
+        media: &mut Vec<Medium>,
+        budget: &mut Budget,
+    ) -> Result<()> {
         if atom.version != CONTAINER || !matches!(atom.kind, 0xf003 | 0xf004) {
             return Ok(());
         }
@@ -406,19 +417,19 @@ impl Drawing {
         }
         out.push('{');
         if atom.kind == 0xf004 {
-            self.parts(atom, out, budget)?;
+            self.parts(atom, out, media, budget)?;
             out.push('}');
             return Ok(());
         }
         let mut children = Atoms::inside(atom);
         if let Some(own) = children.next().filter(|own| own.kind == 0xf004) {
-            self.parts(&own, out, budget)?;
+            self.parts(&own, out, media, budget)?;
             out.push(',');
         }
         out.push_str("\"children\":[");
         if depth < MAX_DEPTH {
             for child in children {
-                self.shape(&child, depth + 1, out, budget)?;
+                self.shape(&child, depth + 1, out, media, budget)?;
             }
             out.push_str("]}");
         } else {
@@ -427,8 +438,9 @@ impl Drawing {
         Ok(())
     }
 
-    fn parts(&self, atom: &Atom, out: &mut String, budget: &mut Budget) -> Result<()> {
+    fn parts(&self, atom: &Atom, out: &mut String, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         let from = out.len();
+        let mut kind = None;
         out.push_str("\"props\":[");
         for atom in Atoms::inside(atom).filter(|atom| is_properties(atom.kind)) {
             // a point of a shape is a few bytes here, and some lines of XML in the new file
@@ -446,25 +458,37 @@ impl Drawing {
                 }
                 0xf00f => add(out, "child", numbers().take(4)),
                 0xf010 => add(out, "anchor", words().take(9)),
-                0xf011 => self.object_at(part.end, out),
+                0xf011 => kind = self.object_at(part.end, out),
                 0xf00d => self.text_at(part.end, out),
                 _ => {}
             }
             budget.spend(8)?;
         }
-        budget.spend(out.len() - from)
-    }
-
-    fn object_at(&self, end: usize, out: &mut String) {
-        if let Ok(at) = self.objects.binary_search_by_key(&end, |object| object.0) {
-            let object = &self.objects[at].1;
-            let _ = write!(out, ",\"object\":{at},\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
-            add(out, "has", object.has.iter());
-            if let Some(action) = &object.action {
-                out.push_str(",\"action\":");
-                quote(action, out);
+        budget.spend(out.len() - from)?;
+        // a chart, a control and a comment have more in other places
+        if !matches!(kind, Some(5 | 7 | 0x0b..=0x14 | 0x19)) {
+            let more = Atoms::inside(atom)
+                .filter(|atom| is_properties(atom.kind))
+                .find_map(|atom| Properties::of(&atom).find(|one| one.id == PACKAGE).and_then(|one| one.data));
+            let start = out.len();
+            out.push_str(",\"package\":");
+            if !more.map_or(Ok(false), |bytes| xls_parts::package(bytes, out, media, budget))? {
+                out.truncate(start);
             }
         }
+        Ok(())
+    }
+
+    fn object_at(&self, end: usize, out: &mut String) -> Option<u16> {
+        let at = self.objects.binary_search_by_key(&end, |object| object.0).ok()?;
+        let object = &self.objects[at].1;
+        let _ = write!(out, ",\"object\":{at},\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
+        add(out, "has", object.has.iter());
+        if let Some(action) = &object.action {
+            out.push_str(",\"action\":");
+            quote(action, out);
+        }
+        Some(object.kind)
     }
 
     fn text_at(&self, end: usize, out: &mut String) {
