@@ -25,8 +25,14 @@ const tableOf = (rows, columns) =>
 
 const cutTable = (table, start, removed, added) => {
   const width = table.length ? table[0].cells.length : 0;
-  const rows = added.map(values => ({
-    cells: Array.from({length: width}, (_c, c) => ({value: values[c] === undefined ? null : values[c]})),
+  // a cell that gets another value has its name still
+  const nameOf = (r, c) => (r < removed && table[start - 1 + r] ? table[start - 1 + r].cells[c].name : undefined);
+  const rows = added.map((values, r) => ({
+    cells: Array.from({length: width}, (_c, c) => {
+      const cell = {value: values[c] === undefined ? null : values[c]};
+      if (nameOf(r, c)) cell.name = nameOf(r, c);
+      return cell;
+    }),
   }));
   table.splice(start - 1, removed, ...rows);
 };

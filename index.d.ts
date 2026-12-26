@@ -1321,7 +1321,8 @@ export interface Worksheet {
 	 *
 	 * If column properties have been definde, they will be cut or moved accordingly
 	 *
-	 * Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
+	 * Merges, names, rules, tables, pictures, the filter and the print area follow, and the formulas with
+	 * `workbook.moveFormulas`. If only empty cells move, all but the names stays where it is
 	 *
 	 * Also: If the worksheet has more rows than values in the colulmn inserts,
 	 * the rows will still be shifted as if the values existed
@@ -1365,7 +1366,8 @@ export interface Worksheet {
 	 * Cut one or more rows (rows below are shifted up)
 	 * and optionally insert more
 	 *
-	 * Known Issue: If a splice causes any merged cells to move, the results may be unpredictable
+	 * Merges, names, rules, tables, pictures, the filter and the print area follow, and the formulas with
+	 * `workbook.moveFormulas`. If only empty cells move, all but the names stays where it is
 	 */
 	spliceRows(start: number, count: number, ...insert: any[][]): void;
 
@@ -1915,6 +1917,12 @@ export class Workbook {
 	 * Workbook calculation Properties
 	 */
 	calcProperties: CalculationProperties;
+
+	/**
+	 * Move the addresses in the formulas of all sheets when rows or columns are inserted, removed
+	 * or duplicated, as Excel does. Default: false. It is not written in the file.
+	 */
+	moveFormulas: boolean;
 
 	/**
 	 * the font of the cells without one. After a file is read, the one of that file.
