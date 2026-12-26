@@ -1,5 +1,16 @@
 declare interface Buffer extends ArrayBuffer { }
 
+/**
+ * The content of a file: a Buffer of Node, a Uint8Array or an ArrayBuffer
+ */
+export type BinaryData = Buffer | ArrayBuffer | Uint8Array;
+
+// A project for the browser has no types of Node. There these two are `any`, and not an error
+// @ts-ignore
+type NodeStream = import('stream').Stream;
+// @ts-ignore
+type NodeEventEmitter = import('events').EventEmitter;
+
 export declare enum RelationshipType {
 	None = 0,
 	OfficeDocument = 1,
@@ -18,6 +29,7 @@ export declare enum DocumentType {
 export const enum PaperSize {
 	Legal = 5,
 	Executive = 7,
+	A3 = 8,
 	A4 = 9,
 	A5 = 11,
 	B5 = 13,
@@ -533,7 +545,10 @@ export interface RowModel {
 export interface Row extends Style {
 	readonly worksheet: Worksheet;
 	readonly hasValues: boolean;
-	readonly dimensions: number;
+	/**
+	 * The numbers of the first and the last column that have a value, or null if none has
+	 */
+	readonly dimensions: { min: number; max: number } | null;
 	model: Partial<RowModel> | null;
 	/**
 	 * Set a specific row height
@@ -577,10 +592,13 @@ export interface Row extends Style {
 	readonly actualCellCount: number;
 
 	/**
-	 * Get cell by number, column letter or column key
+	 * Get cell by column number (the first is 1), column letter or column key
 	 */
-	getCell(indexOrKey: number | string): Cell;
+	getCell(colNumberOrKey: number | string): Cell;
 
+	/**
+	 * The cell of a column number (the first is 1), or undefined if there is none
+	 */
 	findCell(colNumber: number): Cell | undefined;
 
 	getCellEx(address: Address): Cell;
@@ -783,6 +801,7 @@ export interface PageSetup {
 	 * | Letter                        | `undefined` |
 	 * | Legal                         |  `5`        |
 	 * | Executive                     |  `7`        |
+	 * | A3                            |  `8`        |
 	 * | A4                            |  `9`        |
 	 * | A5                            |  `11`       |
 	 * | B5 (JIS)                      |  `13`       |
@@ -928,8 +947,16 @@ export interface ImageRange {
 	br: Anchor;
 }
 
+/**
+ * A point of the sheet. Columns and rows start at 0, and 1.5 is the middle of the second. In the
+ * native form, the offsets are from the start of the cell, in EMU (9525 for each pixel)
+ */
+export type ImageAnchor =
+	| { col: number; row: number }
+	| { nativeCol: number; nativeRow: number; nativeColOff?: number; nativeRowOff?: number };
+
 export interface ImagePosition {
-	tl: { col: number; row: number };
+	tl: ImageAnchor;
 	ext: { width: number; height: number };
 }
 
@@ -977,6 +1004,11 @@ export interface Range extends Location {
 	intersects(other: Range): boolean;
 
 	contains(addressStr: string): boolean;
+
+	/**
+	 * Calls back for each cell, one column after the other
+	 */
+	forEachAddress(callback: (address: string, row: number, col: number) => void): void;
 
 	containsEx(address: Partial<{
 		sheetName: string;
@@ -1131,6 +1163,19 @@ export interface ConditionalFormattingOptions {
 	rules: ConditionalFormattingRule[];
 }
 
+/**
+ * The data validations of a worksheet. An address is that of a cell, or a range like `'A2:A9999'`
+ */
+export interface DataValidations {
+	/**
+	 * The validation of each address
+	 */
+	model: { [address: string]: DataValidation | undefined };
+	add(address: string, validation: DataValidation): DataValidation;
+	find(address: string): DataValidation | undefined;
+	remove(address: string): void;
+}
+
 export interface Worksheet {
 	readonly id: number;
 	name: string;
@@ -1162,6 +1207,11 @@ export interface Worksheet {
 	 * Open panes representing the sheet
 	 */
 	views: Array<Partial<WorksheetView>>;
+
+	/**
+	 * The data validations, for a range at once too
+	 */
+	readonly dataValidations: DataValidations;
 
 	/**
 	 * Apply an auto filter to your worksheet.
@@ -1201,7 +1251,7 @@ export interface Worksheet {
 	/**
 	 * Access an individual columns by key, letter and 1-based column number
 	 */
-	getColumn(indexOrKey: number | string): Column;
+	getColumn(colNumberOrKey: number | string): Column;
 
 	/**
 	 * Cut one or more columns (columns to the right are shifted left)
@@ -1288,7 +1338,7 @@ export interface Worksheet {
 	/**
 	 * Get or create row by 1-based index
 	 */
-	getRow(index: number): Row;
+	getRow(rowNumber: number): Row;
 
 	/**
 	 * Get or create rows by 1-based index
@@ -1377,7 +1427,7 @@ export interface Worksheet {
 	 * Using the image id from `Workbook.addImage`,
 	 * embed an image within the worksheet to cover a range
 	 */
-	addImage(imageId: number, range: string | { editAs?: string; } & ImageRange & { hyperlinks?: ImageHyperlinkValue } | { editAs?: string; } & ImagePosition & { hyperlinks?: ImageHyperlinkValue }): void;
+	addImage(imageId: number, range: string | { editAs?: string; } & { tl: ImageAnchor; br: ImageAnchor } & { hyperlinks?: ImageHyperlinkValue } | { editAs?: string; } & ImagePosition & { hyperlinks?: ImageHyperlinkValue }): void;
 
 	getImages(): Array<{
 		type: 'image',
@@ -1530,13 +1580,13 @@ export interface Xlsx {
 	 * read from a stream
 	 * @param stream
 	 */
-	read(stream: import('stream').Stream, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
+	read(stream: NodeStream, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
 	/**
 	 * load from an array buffer. It takes an old .xls too, like `readFile`
 	 * @param buffer
 	 */
-	load(buffer: Buffer, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
+	load(buffer: BinaryData, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
 	/**
 	 * write to a buffer
@@ -1551,7 +1601,7 @@ export interface Xlsx {
 	/**
 	 * write to a stream
 	 */
-	write(stream: import('stream').Stream, options?: Partial<XlsxWriteOptions>): Promise<void>;
+	write(stream: NodeStream, options?: Partial<XlsxWriteOptions>): Promise<void>;
 }
 
 // https://c2fo.github.io/fast-csv/docs/parsing/options
@@ -1638,12 +1688,12 @@ export interface Csv {
 	/**
 	 * read from a stream
 	 */
-	read(stream: import('stream').Stream, options?: Partial<CsvReadOptions>): Promise<Worksheet>;
+	read(stream: NodeStream, options?: Partial<CsvReadOptions>): Promise<Worksheet>;
 
 	/**
 	 * Create input stream for reading
 	 */
-	createInputStream(options?: Partial<CsvReadOptions>): import('events').EventEmitter;
+	createInputStream(options?: Partial<CsvReadOptions>): NodeEventEmitter;
 
 	/**
 	 * write to a buffer
@@ -1658,7 +1708,7 @@ export interface Csv {
 	/**
 	 * write to a stream
 	 */
-	write(stream: import('stream').Stream, options?: Partial<CsvWriteOptions>): Promise<void>;
+	write(stream: NodeStream, options?: Partial<CsvWriteOptions>): Promise<void>;
 }
 
 export interface Media {
@@ -1833,12 +1883,16 @@ export class Workbook {
 	addWorksheet(name?: string, options?: Partial<AddWorksheetOptions>): Worksheet;
 
 	removeWorksheetEx(worksheet: Worksheet): void;
-	removeWorksheet(indexOrName: number | string): void;
+	/**
+	 * remove a sheet by name or id
+	 */
+	removeWorksheet(idOrName: number | string): void;
 
 	/**
-	 * fetch sheet by name or id
+	 * fetch sheet by name or id. The id is that of `Worksheet.id`, and not the position of the
+	 * sheet: for the first sheet, use `workbook.worksheets[0]`
 	 */
-	getWorksheet(indexOrName?: number | string): Worksheet | undefined;
+	getWorksheet(idOrName?: number | string): Worksheet | undefined;
 
 	/**
 	 * Iterate over all sheets.
@@ -1852,17 +1906,17 @@ export class Workbook {
 	/**
 	 * Add Image to Workbook and return the id
 	 */
-	addImage(img: Image): number;
+	addImage(img: Omit<Image, 'buffer'> & { buffer?: BinaryData }): number;
 
 	getImage(id: number): Image;
 }
 
 export interface TableStyleProperties {
 	/**
-	 * The colour theme of the table
+	 * The colour theme of the table, or null for none
 	 * @default 'TableStyleMedium2'
 	 */
-	theme?: 'TableStyleDark1' | 'TableStyleDark10' | 'TableStyleDark11' | 'TableStyleDark2' | 'TableStyleDark3' | 'TableStyleDark4' | 'TableStyleDark5' | 'TableStyleDark6' | 'TableStyleDark7' | 'TableStyleDark8' | 'TableStyleDark9' | 'TableStyleLight1' | 'TableStyleLight10' | 'TableStyleLight11' | 'TableStyleLight12' | 'TableStyleLight13' | 'TableStyleLight14' | 'TableStyleLight15' | 'TableStyleLight16' | 'TableStyleLight17' | 'TableStyleLight18' | 'TableStyleLight19' | 'TableStyleLight2' | 'TableStyleLight20' | 'TableStyleLight21' | 'TableStyleLight3' | 'TableStyleLight4' | 'TableStyleLight5' | 'TableStyleLight6' | 'TableStyleLight7' | 'TableStyleLight8' | 'TableStyleLight9' | 'TableStyleMedium1' | 'TableStyleMedium10' | 'TableStyleMedium11' | 'TableStyleMedium12' | 'TableStyleMedium13' | 'TableStyleMedium14' | 'TableStyleMedium15' | 'TableStyleMedium16' | 'TableStyleMedium17' | 'TableStyleMedium18' | 'TableStyleMedium19' | 'TableStyleMedium2' | 'TableStyleMedium20' | 'TableStyleMedium21' | 'TableStyleMedium22' | 'TableStyleMedium23' | 'TableStyleMedium24' | 'TableStyleMedium25' | 'TableStyleMedium26' | 'TableStyleMedium27' | 'TableStyleMedium28' | 'TableStyleMedium3' | 'TableStyleMedium4' | 'TableStyleMedium5' | 'TableStyleMedium6' | 'TableStyleMedium7' | 'TableStyleMedium8' | 'TableStyleMedium9';
+	theme?: null | 'TableStyleDark1' | 'TableStyleDark10' | 'TableStyleDark11' | 'TableStyleDark2' | 'TableStyleDark3' | 'TableStyleDark4' | 'TableStyleDark5' | 'TableStyleDark6' | 'TableStyleDark7' | 'TableStyleDark8' | 'TableStyleDark9' | 'TableStyleLight1' | 'TableStyleLight10' | 'TableStyleLight11' | 'TableStyleLight12' | 'TableStyleLight13' | 'TableStyleLight14' | 'TableStyleLight15' | 'TableStyleLight16' | 'TableStyleLight17' | 'TableStyleLight18' | 'TableStyleLight19' | 'TableStyleLight2' | 'TableStyleLight20' | 'TableStyleLight21' | 'TableStyleLight3' | 'TableStyleLight4' | 'TableStyleLight5' | 'TableStyleLight6' | 'TableStyleLight7' | 'TableStyleLight8' | 'TableStyleLight9' | 'TableStyleMedium1' | 'TableStyleMedium10' | 'TableStyleMedium11' | 'TableStyleMedium12' | 'TableStyleMedium13' | 'TableStyleMedium14' | 'TableStyleMedium15' | 'TableStyleMedium16' | 'TableStyleMedium17' | 'TableStyleMedium18' | 'TableStyleMedium19' | 'TableStyleMedium2' | 'TableStyleMedium20' | 'TableStyleMedium21' | 'TableStyleMedium22' | 'TableStyleMedium23' | 'TableStyleMedium24' | 'TableStyleMedium25' | 'TableStyleMedium26' | 'TableStyleMedium27' | 'TableStyleMedium28' | 'TableStyleMedium3' | 'TableStyleMedium4' | 'TableStyleMedium5' | 'TableStyleMedium6' | 'TableStyleMedium7' | 'TableStyleMedium8' | 'TableStyleMedium9';
 	/**
 	  * Highlight the first column (bold)
 	  * @default false
@@ -2006,7 +2060,7 @@ export namespace stream {
 			/**
 			 * Specifies a writable stream to write the XLSX workbook to.
 			 */
-			stream: import('stream').Stream;
+			stream: NodeStream;
 
 			/**
 			 * 	If stream not specified, this field specifies the path to a file to write the XLSX workbook to.
@@ -2051,7 +2105,7 @@ export namespace stream {
 			level: number; // compression only
 			memLevel: number; // compression only
 			strategy: number; // compression only
-			dictionary: Buffer | NodeJS.TypedArray | DataView | ArrayBuffer; // deflate/inflate only, empty dictionary by default
+			dictionary: Buffer | ArrayBufferView | ArrayBuffer; // deflate/inflate only, empty dictionary by default
 		}
 
 		interface WorkbookStreamWriterOptions extends WorkbookWriterOptions {
@@ -2065,6 +2119,10 @@ export namespace stream {
 
 		class WorkbookWriter extends Workbook {
 			constructor(options: Partial<WorkbookStreamWriterOptions>);
+			/**
+			 * Where the file goes: the `stream` of the options, that of `filename`, or one in memory
+			 */
+			readonly stream: NodeStream;
 			// commit all worksheets, then add suplimentary files
 			commit(): Promise<void>;
 			/**
@@ -2108,23 +2166,32 @@ export namespace stream {
 		}
 
 		class WorkbookReader extends Workbook {
-			constructor(input: string | import('stream').Stream, options: Partial<WorkbookStreamReaderOptions>);
+			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
+			// These need `es2018` in the `lib` of the project. Without it the rest works
+			// @ts-ignore
 			[Symbol.asyncIterator](): AsyncGenerator<WorksheetReader>;
+			// @ts-ignore
 			parse(): AsyncIterator<any>;
 		}
 
 		interface WorksheetReaderOptions {
 			workbook: Workbook;
 			id: number;
-			entry: import('stream').Stream;
+			entry: NodeStream;
 			options: WorkbookStreamReaderOptions;
 		}
 
 		class WorksheetReader {
 			constructor(options: WorksheetReaderOptions);
+			/**
+			 * The name of the worksheet
+			 */
+			readonly name: string;
 			read(): Promise<void>;
+			// @ts-ignore
 			[Symbol.asyncIterator](): AsyncGenerator<Row>;
+			// @ts-ignore
 			parse(): AsyncIterator<Array<any>>;
 			dimensions(): number;
 			columns(): number;
