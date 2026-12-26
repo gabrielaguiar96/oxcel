@@ -990,10 +990,12 @@ describe('Reading in another process', () => {
 
   describe('an error says what happened', () => {
     it('for files that nobody can read', async () => {
-      const junk = await errorOf(Buffer.from('this is no zip'));
+      // a text has a message of its own
+      const bytes = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+      const junk = await errorOf(bytes);
       expect(junk).to.be.an.instanceof(ExcelJS.IsolatedReadError);
       expect(junk).to.be.an.instanceof(Error);
-      const ordinary = await load(Buffer.from('this is no zip')).catch(error => error);
+      const ordinary = await load(bytes).catch(error => error);
       expect([junk.code, junk.message]).to.deep.equal(['OXCEL_INVALID_FILE', ordinary.message]);
       expect(await codeOf(Buffer.alloc(0))).to.equal('OXCEL_INVALID_FILE');
       const JSZip = require('jszip');
