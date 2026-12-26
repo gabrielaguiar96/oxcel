@@ -1318,7 +1318,16 @@ fn sheet<'a>(
                 meta.push_str(",\"codeName\":");
                 quote(&g.context.string(&mut r.reader(0), false)?, &mut meta);
             }
-            0x0050 => not_read.add("consolidation", 1),
+            // a chart has it too, but it has no cells for the result
+            0x0050 if !is_chart => {
+                list(&mut meta, "consolidation", words(&r, 4));
+                extras.consolidates = true;
+            }
+            0x0051 | 0x0052 | 0x01b5 => {
+                if !extras.source(&g.context, &r, budget)? {
+                    not_read.add("consolidation", 1);
+                }
+            }
             0x00b0 if g.context.is_biff8 => {
                 queries.finish(budget)?;
                 pivots.start(&r, budget)?;
@@ -1438,7 +1447,7 @@ fn sheet<'a>(
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"queries\":[{}],\"pivots\":[{}],\"charts\":[{}]}}",
+        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"sources\":[{}],\"tables\":[{}],\"queries\":[{}],\"pivots\":[{}],\"charts\":[{}]}}",
         drawing.json(&mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
@@ -1450,6 +1459,7 @@ fn sheet<'a>(
         extras.features,
         extras.watches,
         extras.sorts,
+        extras.sources,
         tables.json,
         queries.json(),
         pivots.json,

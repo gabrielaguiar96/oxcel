@@ -3,7 +3,8 @@
 //! of the file as JSON for lib/xls
 use crate::kinds::*;
 use crate::xls::Budget;
-use crate::xls_formula::Context;
+use crate::xls_formula::{built_in_name, Context};
+use crate::xls_pivots::place_of;
 use crate::xls_records::{Reader, Record};
 use crate::xls_text::{hex, quote};
 use std::fmt::Write;
@@ -61,16 +62,43 @@ impl Looks {
     }
 }
 
+/// `place_of` in Excel 5.0, that has other texts
+fn old_place(context: &Context, r: &Record) -> Option<String> {
+    let mut reader = r.reader(0);
+    let mut place = String::from(if r.kind == 0x0051 { "[\"ref\"," } else { "[\"name\"," });
+    match r.kind {
+        0x0051 => {
+            let (top, bottom, left, right) = (reader.u16()?, reader.u16()?, reader.u8()?, reader.u8()?);
+            let _ = write!(place, "[{top},{bottom},{left},{right}]");
+        }
+        0x0052 => quote(&context.string(&mut reader, true).ok()?, &mut place),
+        _ => {
+            let name = built_in_name(&char::from(reader.u8()?).to_string())?;
+            reader.skip(3)?;
+            quote(&format!("_xlnm.{name}"), &mut place);
+        }
+    }
+    let file = context.string(&mut reader, true).ok()?;
+    place.push(',');
+    // a sheet of the same workbook has another byte before it
+    quote(&file.strip_prefix('\u{3}').map_or(file.clone(), |sheet| format!("\u{2}{sheet}")), &mut place);
+    place.push(']');
+    Some(place)
+}
+
 /// The same for one sheet. All are lists with commas, but without the brackets around them
 #[derive(Default)]
 pub struct Extras {
-    /// `["protected",password,has users,name,[range...]]`, `["ignored",flags,[range...]]`
+    /// `["protected",password,has users,name,"bytes about the users",[range...]]`, `["ignored",flags,[range...]]`
     pub features: String,
     /// `[row,column]`
     pub watches: String,
     /// `[flags,parent,range,[flags,range,icon set,icon,"list"]...]`, with a range as its first and last row
     /// and its first and last column. The parent is the number of a table, if the flags say so
     pub sorts: String,
+    /// where the data comes from that the sheet consolidates, as in xls_pivots.rs
+    pub sources: String,
+    pub consolidates: bool,
     /// how many records come with the conditions of the last one
     left: u32,
 }
@@ -97,12 +125,20 @@ impl Extras {
             }
             Some(match kind {
                 2 => {
+                    // who changes it without the password
                     let (flags, password, size) = (reader.u32()?, reader.u32()?, reader.u16()?);
                     let mut title = String::new();
                     context.characters(&mut reader, usize::from(size), &mut title).ok()?;
                     let mut name = String::new();
                     quote(&title, &mut name);
-                    format!("[\"protected\",{password},{},{name},[{ranges}]]", flags & 1)
+                    let mut users = String::new();
+                    if flags & 1 != 0 {
+                        // the size may be a wrong one, and then the text is not whole
+                        let size = reader.u32().unwrap_or(0) as usize;
+                        let bytes: Vec<u8> = (0..size).map_while(|_| reader.u8()).collect();
+                        hex(&bytes, &mut users);
+                    }
+                    format!("[\"protected\",{password},{},{name},\"{users}\",[{ranges}]]", flags & 1)
                 }
                 3 => format!("[\"ignored\",{},[{ranges}]]", reader.u32()?),
                 _ => return None,
@@ -114,6 +150,20 @@ impl Extras {
         separate(&mut self.features);
         self.features.push_str(&out);
         Ok(true)
+    }
+
+    /// Where the data comes from that a sheet consolidates. False if it is not known, or if it is damaged
+    pub fn source(&mut self, context: &Context, r: &Record, budget: &mut Budget) -> Result<bool> {
+        budget.spend(RECORD_SIZE + r.data.len() * 8)?;
+        if !self.consolidates {
+            return Ok(false);
+        }
+        let place = if context.is_biff8 { place_of(r) } else { old_place(context, r) };
+        if let Some(place) = &place {
+            separate(&mut self.sources);
+            self.sources.push_str(place);
+        }
+        Ok(place.is_some())
     }
 
     pub fn watch(&mut self, r: &Record, budget: &mut Budget) -> Result<()> {

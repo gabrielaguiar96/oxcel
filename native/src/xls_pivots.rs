@@ -207,7 +207,7 @@ impl<'a> Sources<'a> {
 }
 
 /// `["ref",[top,bottom,left,right],"file"]` or `["name","name","file"]`
-fn place_of(r: &Record) -> Option<String> {
+pub fn place_of(r: &Record) -> Option<String> {
     let data = r.whole(0);
     let mut bytes = Bytes(&data);
     let place = match r.kind {
