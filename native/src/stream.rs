@@ -9,6 +9,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 /// how much XML one block may have, if a single row does not have more
 const FULL: usize = 1 << 22;
 
+/// XML that may wait for the end of a row or string. A longer one goes to the parser of ExcelJS
+const MOST: usize = 1 << 25;
+
 #[derive(Default)]
 pub struct Block {
     pub used: usize,
@@ -76,6 +79,9 @@ impl Reader {
         }
         if self.place == Place::Items {
             self.items(&mut block);
+        }
+        if self.xml.len() > MOST {
+            self.place = Place::Text;
         }
         if self.place == Place::Text || block.is_end {
             block.after.append(&mut self.xml);

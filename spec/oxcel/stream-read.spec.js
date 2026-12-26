@@ -390,6 +390,47 @@ describe('WorkbookReader, the same as ExcelJS', function() {
     }
   });
 
+  describe('a small file that gets very big', () => {
+    const before = process.env.OXCEL_MAX_UNPACKED_MB;
+    const setLimit = value => {
+      if (value === undefined) delete process.env.OXCEL_MAX_UNPACKED_MB;
+      else process.env.OXCEL_MAX_UNPACKED_MB = value;
+    };
+    beforeEach(() => setLimit('4'));
+    afterEach(() => setLimit(before));
+
+    const MANY = 40e6; // more than what an engine keeps, too
+    const start = `<worksheet ${MAIN}><sheetData><row r="1">`;
+    const bombs = {
+      'a text': {sheet: `${start}<c r="A1" t="str"><v>${'a'.repeat(MANY)}`},
+      'cells without the end of the row': {sheet: start + '<c r="A1"/>'.repeat(MANY / 11)},
+      'a tag': {sheet: `${start}<c r="${'a'.repeat(MANY)}`},
+      'nothing before the rows': {sheet: `<worksheet ${MAIN}>${'a'.repeat(MANY)}`},
+      'a shared string': {strings: `<sst ${MAIN}><si><t>${'a'.repeat(MANY)}`},
+    };
+    Object.keys(bombs).forEach(name => {
+      it(name, async () => {
+        const {sheet = sheetWith(''), strings} = bombs[name];
+        const buffer = await withXml(sheet, {strings});
+        expect(buffer.length).to.be.below(1e6);
+        for (const input of [toFile(buffer), Readable.from([buffer], {objectMode: false})]) {
+          const {error} = await eventsOf(WorkbookReader, input);
+          expect(error && error.message).to.match(/OXCEL_MAX_UNPACKED_MB/);
+        }
+      });
+    });
+
+    it('but not many rows, or a long row', async () => {
+      const many = Array.from({length: 150000}, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${i}</v></c></row>`);
+      expect((await eventsOf(WorkbookReader, toFile(await withXml(sheetWith(many.join('')))))).list.length).to.be.above(150000);
+      setLimit('64');
+      const row = `<row r="1">${`<c r="A1" t="str"><v>${'a'.repeat(30000)}</v></c>`.repeat(1200)}</row><row r="2"><c r="A2"><v>1</v></c></row>`;
+      const {list, error} = await eventsOf(WorkbookReader, toFile(await withXml(sheetWith(row))));
+      if (error) throw error;
+      expect(list.filter(event => event.startsWith('["row"')).length).to.equal(2);
+    });
+  });
+
   it('more long texts than one string can have', async () => {
     const out = new StreamBuf();
     const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream: out});
