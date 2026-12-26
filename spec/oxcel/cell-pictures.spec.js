@@ -181,12 +181,48 @@ describe('pictures in cells', () => {
     }
   });
 
-  it('do not become others in another workbook', async () => {
+  it('go to another workbook with the sheet, or with the value', async () => {
     const wb = await load(await withPictures());
+    const [ws] = wb.worksheets;
+    ws.getCell('E5').value = {error: '#VALUE!', imageId: wb.addImage({buffer: PNG2, extension: 'png'}), altText: 'new'};
+    const picturesOf = (book, sheet) =>
+      ['B1', 'A5', 'E5'].map(address => {
+        const {imageId, altText} = sheet.getCell(address).value;
+        return [book.getImage(imageId).buffer.toString('base64'), altText];
+      });
+    const expected = picturesOf(wb, ws);
+
     const other = new ExcelJS.Workbook();
     other.addImage({buffer: Buffer.concat([PNG, Buffer.from('x')]), extension: 'png'});
-    other.addWorksheet('b').model = Object.assign(wb.worksheets[0].model, {name: 'b'});
-    expect((await check(await other.xlsx.writeBuffer())).text('xl/worksheets/sheet1.xml')).not.to.include(' vm=');
+    const copy = other.addWorksheet('b');
+    copy.model = Object.assign(ws.model, {name: 'b'});
+    const cells = other.addWorksheet('c');
+    ['B1', 'A5', 'E5'].forEach(address => {
+      cells.getCell(address).value = ws.getCell(address).value;
+    });
+    // each picture once, and the first workbook is as before
+    expect(other.model.media).to.have.length(4);
+    expect(wb.model.media).to.have.length(3);
+    expect(picturesOf(wb, ws)).to.deep.equal(expected);
+
+    await check(await other.xlsx.writeBuffer());
+    const again = await load(await other.xlsx.writeBuffer());
+    [other, again].forEach(book =>
+      book.worksheets.forEach(sheet => expect(picturesOf(book, sheet)).to.deep.equal(expected))
+    );
+    expect(copy.getCell('C5').value).to.deep.equal({error: '#VALUE!'});
+  });
+
+  it('are what `imageId` says when it changes', async () => {
+    const wb = await load(await withPictures());
+    const [ws] = wb.worksheets;
+    ws.getCell('B1').value.imageId = 1;
+    ws.getCell('A5').value = {...ws.getCell('A5').value, imageId: 0};
+    const [again] = (await load(await wb.xlsx.writeBuffer())).worksheets;
+    expect(['B1', 'A5'].map(address => again.getCell(address).value.imageId)).to.deep.equal(
+      // the media are in the order of the file
+      ['B1', 'A5'].map(address => ws.getCell(address).value.imageId)
+    );
   });
 
   it('are errors for the streaming writer', async () => {
