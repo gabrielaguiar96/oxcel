@@ -313,6 +313,8 @@ export interface Style {
 	protection: Partial<Protection>;
 	border: Partial<Borders>;
 	fill: Fill;
+	/** The cell shows the arrow of a field of a pivot table, as it did in the file */
+	pivotButton?: boolean;
 	/** The text was typed with an apostrophe before it, so Excel does not make a number or a formula of it */
 	quotePrefix?: boolean;
 }
@@ -470,6 +472,10 @@ export type CellValue =
 		 * the size of the box, in pixels at 96 dpi
 		 */
 		size?: { width?: number; height?: number };
+		/**
+		 * whether the box is always there, and not only when the pointer is on the cell
+		 */
+		visible?: boolean;
 	}
 
 export interface CellModel {
@@ -1871,11 +1877,11 @@ export interface WorkbookModel {
 }
 
 /**
- * Something that a file has and that is not in the workbook
+ * Something that a file has and that is not in the workbook, or not in the file that was written
  */
 export interface WorkbookWarning {
 	/**
-	 * What it is, like `charts`, `comments` or `externalFormulas`
+	 * What it is, like `charts`, `comments`, `signatures` or `macros`
 	 */
 	feature: string;
 	/**
@@ -1941,8 +1947,8 @@ export class Workbook {
 	model: WorkbookModel;
 
 	/**
-	 * What the last file had and is not in this workbook. For now only an old .xls gives
-	 * warnings: it is empty after an .xlsx
+	 * What the last file that was read had and is not in this workbook, and what is not in the
+	 * file that was written, like the macros in an .xlsx
 	 */
 	warnings: WorkbookWarning[];
 

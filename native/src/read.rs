@@ -452,7 +452,9 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
                         number = to_integer(value);
                         digits = value;
                     }
-                    b"ht" | b"hidden" | b"s" | b"outlineLevel" => keep = true,
+                    b"ht" | b"hidden" | b"s" | b"outlineLevel" | b"collapsed" => keep = true,
+                    // not in the model. See lib/xlsx/keep/cells.js
+                    b"ph" | b"thickTop" | b"thickBot" => keep = true,
                     _ => {}
                 }
                 Ok(())

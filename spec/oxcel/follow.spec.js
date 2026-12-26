@@ -464,12 +464,15 @@ describe('what follows the cells', () => {
     sheet.insertRow(3, ['x']);
     sheet.spliceColumns(1, 0, []);
     const again = await load(await read.xlsx.writeBuffer());
+    const texts = {S: await partOf(read, SHEET), Copy: await partOf(read, `xl/worksheets/sheet${copy.id}.xml`)};
     const check = (name, [noteAt, pictureAt, row, column, area, titles]) => {
       const now = again.getWorksheet(name);
       expect(now.getCell(noteAt).note, name).to.deep.equal(note);
       expect(now.getCell(pictureAt).value, name).to.deep.include({error: '#VALUE!'});
       expect(now.getCell(pictureAt).value.imageId, name).to.be.a('number');
-      expect([now.rowBreaks.map(({id}) => id), now.model.colBreaks.map(({id}) => id)], name).to.deep.equal([[row], [column]]);
+      expect(now.rowBreaks.map(({id}) => id), name).to.deep.equal([row]);
+      // these are kept, and not in the model
+      expect(texts[name], name).to.contain(xml.replace('"3"', `"${column}"`));
       expect(now.pageSetup.printArea, name).to.equal(area);
       expect(now.pageSetup.printTitlesColumn, name).to.equal(titles);
     };

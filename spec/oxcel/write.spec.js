@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const Original = require('exceljs-original');
 const {operations, apply} = require('./random-sheet');
-const {parts, expectSameParts, corpus} = require('./oracle');
+const {parts, expectSameParts, corpus, forget} = require('./oracle');
 
 const ExcelJS = verquire('exceljs');
 const engines = verquire('engine');
@@ -276,12 +276,12 @@ describe('writing', function() {
     }
   });
 
-  // files with shapes or a chart sheet, that ExcelJS loses, and the parts that say so. And files
-  // with tables that lose the header, the filters or the buttons
-  const PRESERVED = {
+  // ExcelJS loses the header, the filters or the buttons of tables, and the formula of a cell with a link
+  const DIFFERENT = {
+    'formulas.xlsx': /^xl\/(worksheets\/sheet1|sharedStrings)\.xml$/,
+    // and how a picture looks
     '1519293514-KRISHNAPATNAM_LINE_UP.xlsx': /^xl\/drawings\//,
     'test-issue-880.xlsx': /^xl\/drawings\/(_rels\/)?drawing/,
-    'chart-sheet.xlsx': /^xl\/(charts|chartsheets|drawings|workbook|_rels)|Content_Types/,
     'test-issue-988.xlsx': /^xl\/tables\//,
     'test-issue-1669.xlsx': /^xl\/tables\//,
   };
@@ -300,8 +300,21 @@ describe('writing', function() {
       // the original loses the default font and the styles with a name. See styles.spec.js
       actual.defaultFont = undefined;
       actual._fileStyles = undefined;
-      await compare(actual, expected, undefined, PRESERVED[name]);
+      await compare(forget(actual), expected, undefined, DIFFERENT[name]);
     });
+  });
+
+  it('gives the same parts for its own file, with nothing to keep', async () => {
+    const buffer = await everything(ExcelJS, {conditional: false}).xlsx.writeBuffer();
+    const [actual, expected] = [new ExcelJS.Workbook(), new Original.Workbook()];
+    await actual.xlsx.load(buffer);
+    await expected.xlsx.load(buffer);
+    // ExcelJS does not read the note of a cell that has nothing else
+    expected.worksheets[0].getCell('Z1').note = actual.worksheets[0].getCell('Z1').note;
+    // and not the tooltip
+    const cell = expected.worksheets[0].getCell('A42');
+    cell.value = {...cell.value, tooltip: 'dica'};
+    await compare(actual, expected);
   });
 
   it('writes the edits made after the first write', async () => {

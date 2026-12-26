@@ -998,12 +998,13 @@ row.splice(4, 1, 'new value 1', 'new value 2');
 
 `spliceRows`, `insertRow`, `insertRows`, `duplicateRow` and `spliceColumns` take with them all that is about the
  cells of the sheet: merges, notes, heights, page breaks, names, data validations, conditional formats, the auto
- filter, the print area and titles, tables and pictures. A range gets bigger with what is new in the middle of it, smaller with what
+ filter, the print area and titles, tables, pictures, and what is kept from a file, as its charts and sparklines and
+ the cells that they show. A range gets bigger with what is new in the middle of it, smaller with what
  goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
  replaced: they have other values, and keep their names and rules.
 
 If only empty cells move, all that is around the cells stays where it is, as in ExcelJS: page breaks, validations,
- formats, the filter, what is printed, tables and pictures. That is so if nothing comes in the place of what you remove, and
+ formats, the filter, what is printed, tables, pictures and charts. That is so if nothing comes in the place of what you remove, and
  if what you insert pushes nothing. So you can empty a sheet and fill it again:
 
 ```javascript
@@ -1255,6 +1256,7 @@ The following table defines the properties supported by cell comments.
 | editAs   | N        | 'absolute' | Use the 'editAs' attribute to specify how the annotation is anchored to the cell  |
 | author   | N        | 'Author' | Who wrote the comment |
 | size     | N        | {width: 124, height: 82} | The size of the box of the comment, in pixels at 96 dpi |
+| visible  | N        | false | Whether the box is always there, and not only when the pointer is on the cell |
 
 ### Cell Comments Size
 
@@ -2325,6 +2327,8 @@ faster or more resilient.
 Options supported when reading XLSX files.
 
 oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as shapes or pivot tables: `{feature, worksheet, count, message}`. Its charts are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+
+oxcel keeps what it has no API for, such as charts, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros)). What it cannot keep is in `workbook.warnings` too. With `ignoreNodes`, what is in those nodes is not kept.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
