@@ -31,4 +31,45 @@ describe('styles', () => {
     });
   });
 
+  describe('and the theme', () => {
+    const withoutTheme = async () =>
+      patch(await fileOf(ws => ws.addRow([1])), {
+        [THEME]: null,
+        [RELS]: xml => xml.replace(/<Relationship [^>]*theme[^>]*>/, ''),
+        [TYPES]: xml => xml.replace(/<Override [^>]*theme[^>]*>/, ''),
+      });
+
+    it('a file without a theme gives a file that is whole', async () => {
+      const buffer = await again(await withoutTheme());
+      const {parts} = await check(buffer);
+      expect(Object.keys(parts)).to.include(THEME);
+      await check(await again(buffer));
+    });
+
+    it('clearThemes() gives the theme of a new file', async () => {
+      const wb = await load(await fileOf());
+      wb.clearThemes();
+      expect((await texts(await wb.xlsx.writeBuffer()))[THEME]).to.equal((await texts(await fileOf()))[THEME]);
+    });
+
+    it('a theme with another name stays the theme', async () => {
+      const mine = (await texts(await fileOf()))[THEME].replace('name="Office Theme"', 'name="Mine"');
+      const buffer = await patch(await fileOf(ws => ws.addRow([1])), {
+        [THEME]: null,
+        'xl/theme/theme7.xml': mine,
+        [RELS]: xml => xml.replace('theme1.xml', 'theme7.xml'),
+        [TYPES]: xml => xml.replace('theme1.xml', 'theme7.xml'),
+      });
+      const {parts} = await check(await again(buffer));
+      expect(parts[THEME].toString()).to.equal(mine);
+      expect(Object.keys(parts)).not.to.include('xl/theme/theme7.xml');
+    });
+
+    it('a workbook takes the themes of another', async () => {
+      const one = await load(await withoutTheme());
+      const two = new ExcelJS.Workbook();
+      two.model = one.model;
+      await check(await two.xlsx.writeBuffer());
+    });
+  });
 });
