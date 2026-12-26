@@ -77,6 +77,7 @@ const factsOf = (xml, rels) => {
   let text = '';
   let hasCells = false;
   let address;
+  const places = {}; // of the addresses of the last cell and the last row
   const flush = () => {
     // 'Sheet'!A1 and Sheet!A1 are the same name
     const plain = path[path.length - 1] === 'definedName' ? text.replace(/'([^']+)'!/g, '$1!') : text;
@@ -96,6 +97,7 @@ const factsOf = (xml, rels) => {
     Object.values(attributes).forEach(({name, local: own, uri, value}) => {
       if (uri === XMLNS || name === 'xmlns') return;
       hasAny = true;
+      if (own === 'r') places[local] = facts.length;
       const rel = (uri === REL || name === 'o:relid') && rels[value];
       facts.push(`${path.join('/')}@${own}=${rel ? `rel ${rel.Type}` : numberOf(value)}`);
     });
@@ -112,8 +114,7 @@ const factsOf = (xml, rels) => {
     // a cell with only a format, or a row with only these
     if (local === 'c' && !isSelfClosing) hasCells = true;
     if ((local === 'c' && isSelfClosing) || (local === 'row' && !hasCells)) {
-      let i = facts.length - 1;
-      while (i > 0 && !facts[i].includes(`/${local}@r=`)) i--;
+      const i = places[local];
       if (facts[i]) facts[i] = facts[i].replace(`/${local}@r=`, `/${local}@empty=`);
     }
     if (local === 'row') hasCells = false;

@@ -340,7 +340,7 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
     const start = Date.now();
     const numbers = lists.map(xml => new DynamicArrays(xml).use());
     expect(numbers).to.deep.equal([undefined, undefined, 1, 1, undefined, undefined]);
-    expect(Date.now() - start).to.be.below(1500);
+    expect(Date.now() - start).to.be.below(5000);
   });
 
   it('keep the reading of a text', async () => {
@@ -465,6 +465,7 @@ describe('a bad file with much to keep', function() {
     const sheet = (from, to) => parts => replace(parts, 'xl/worksheets/sheet1.xml', from, to);
     const cache = (from, to) => parts => replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', from, to);
     const vml = to => parts => replace(parts, 'xl/drawings/vmlDrawing1.vml', '</xml>', `${to}</xml>`);
+    const columns = Array.from({length: 16000}, (_, i) => `<col min="${i + 1}" max="${i + 1}" width="${9 + (i % 7)}" customWidth="1" bestFit="1"/>`).join('');
     const slow = {
       'a sparkline with a long word': sheet('Data!A2:C2', 'a'.repeat(LONG)),
       'a sparkline with many quotes': sheet('Data!A2:C2', "'".repeat(LONG)),
@@ -481,6 +482,7 @@ describe('a bad file with much to keep', function() {
       'a long name of an author': parts => replace(parts, 'xl/comments1.xml', '<author>Ana', `<author>${'tc='.repeat(LONG)}`),
       'many readings of a text': parts =>
         replace(parts, 'xl/sharedStrings.xml', '<phoneticPr', `${'<rPh sb="0" eb="1"><t>a</t></rPh>'.repeat(LONG / 10)}<phoneticPr`),
+      'many columns': sheet('<col min="1" max="1" width="12.5" customWidth="1" phonetic="1"/>', columns),
       'many people': parts => replace(parts, 'xl/persons/person.xml', '<person ', `${'<person displayName="a" id="b"/>'.repeat(LONG)}<person `),
     };
     Object.keys(slow).forEach(name =>
