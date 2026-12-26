@@ -27,8 +27,8 @@ const EOF = record(0x0a);
 const font = (name, {height = 200, flags = 0, color = 0x7fff, weight = 400, underline = 0} = {}) =>
   record(0x31, u16(height, flags, color, weight, 0), u8(underline, 0, 0, 0), text8(name));
 const format = (id, text) => record(0x41e, u16(id), text16(text));
-const xf = ({font: id = 0, format: number = 0, align = 0x20, indent = 0, lines = [0, 0, 0]} = {}) =>
-  record(0xe0, u16(id, number, 1), u16(align), u8(indent, 0), u32(lines[0], lines[1]), u16(lines[2]));
+const xf = ({font: id = 0, format: number = 0, flags = 1, align = 0x20, indent = 0, lines = [0, 0, 0]} = {}) =>
+  record(0xe0, u16(id, number, flags), u16(align), u8(indent, 0), u32(lines[0], lines[1]), u16(lines[2]));
 
 const cell = (row, col, style = 0) => u16(row, col, style);
 const number = (row, col, value, style) => record(0x203, cell(row, col, style), f64(value));
