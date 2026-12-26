@@ -163,7 +163,6 @@ struct Bound {
 }
 
 struct Name<'a> {
-    text: String,
     is_hidden: bool,
     is_built_in: bool,
     /// a macro has this name
@@ -351,6 +350,18 @@ fn workbook(
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
+    if !globals.context.renamed.is_empty() {
+        meta.push_str(",\"renamed\":[");
+        for (i, (old, new)) in globals.context.renamed.iter().enumerate() {
+            budget.spend(old.len() + new.len())?;
+            meta.push_str(if i > 0 { ",[" } else { "[" });
+            quote(old, &mut meta);
+            meta.push(',');
+            quote(new, &mut meta);
+            meta.push(']');
+        }
+        meta.push(']');
+    }
     meta.push_str(",\"usualShape\":");
     meta.push_str(&drawing::usual(&globals.drawings, budget)?);
     meta.push_str(",\"props\":");
@@ -413,6 +424,7 @@ fn globals<'a>(
             names: Vec::new(),
             books: Vec::new(),
             sheet_refs: Vec::new(),
+            renamed: HashMap::new(),
         },
         bounds: Vec::new(),
         names: Vec::new(),
@@ -589,6 +601,9 @@ fn globals<'a>(
         // the text of the numbers is up to three times as long
         budget.spend(r.data.len() * 3)?;
     }
+    let names = &g.names;
+    // the name of a macro of VBA is in its code
+    g.context.rename(|i| names.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
@@ -737,9 +752,8 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     }
     // only a formula of many thousands of tokens goes on in another record
     let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
-    g.context.names.push(text.clone());
+    g.context.names.push(text);
     g.names.push(Name {
-        text,
         is_hidden: flags & 1 != 0,
         is_built_in,
         is_macro: flags & 14 != 0,
@@ -760,9 +774,10 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
             meta.push(',');
         }
         let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0));
-        budget.spend(name.text.len() + text.as_ref().map_or(0, String::len) + 64)?;
+        let own = &g.context.names[i];
+        budget.spend(own.len() + text.as_ref().map_or(0, String::len) + 64)?;
         meta.push('[');
-        quote(&name.text, meta);
+        quote(own, meta);
         let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
         match text {
             _ if name.is_vba => meta.push('0'),
@@ -1254,7 +1269,7 @@ fn sheet<'a>(
             0x0013 if r.u16(0).unwrap_or(0) != 0 => list(&mut meta, "password", words(&r, 1)),
             0x0867 if r.u16(12) == Some(2) => list(&mut meta, "allow", r.u32(19)),
 
-            0x01b8 => match link(&r) {
+            0x01b8 => match link(&g.context, &r) {
                 Some(link) => {
                     budget.spend(LINK_SIZE + link.1.len())?;
                     links.push((link.0, link.1, String::new()));
@@ -1667,9 +1682,9 @@ fn separate_merges(mut merges: Vec<[u16; 4]>, not_read: &mut NotRead, budget: &m
 }
 
 /// Where a link goes. MS-XLS 2.4.140 and MS-OSHARED 2.3.7.1
-fn link(r: &Record) -> Option<([u16; 4], String)> {
+fn link(context: &Context, r: &Record) -> Option<([u16; 4], String)> {
     let range = [r.u16(0)?, r.u16(4)?, r.u16(2)?, r.u16(6)?];
-    link_target(&mut r.reader(28)).map(|target| (range, target))
+    link_target(&mut r.reader(28)).map(|target| (range, context.renamed_link(target)))
 }
 
 pub fn link_target(reader: &mut Reader) -> Option<String> {
