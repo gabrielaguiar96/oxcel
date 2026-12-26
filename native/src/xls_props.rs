@@ -50,6 +50,26 @@ pub fn read(container: &Container, out: &mut String) {
     out.push('}');
 }
 
+/// The signature of the macros. An .xlsm has it as `vbaProjectSignature.bin`, without the two numbers
+/// before it. MS-OSHARED 2.3.2.2
+pub fn signature(container: &Container) -> Option<Vec<u8>> {
+    let bytes = container.read(container.find(MORE)?);
+    let set = bytes.get(u32_at(&bytes, 44)? as usize..)?;
+    let count = u32_at(set, 4)?.min(256) as usize;
+    let at = (0..count).find(|i| u32_at(set, 8 + i * 8) == Some(0x18))?;
+    let value = set.get(u32_at(set, 12 + at * 8)? as usize..)?;
+    if u16_at(value, 0)? != 0x41 || u32_at(value, 12)? != 8 {
+        return None;
+    }
+    let blob = value.get(16..)?.get(..u32_at(value, 8)? as usize)?;
+    // it has the places of a signature and of the certificates, and those count from the two numbers
+    let has = |at: usize| {
+        let (size, from) = (u32_at(blob, at)? as usize, u32_at(blob, at + 4)? as usize);
+        blob.get(from.checked_sub(8)?..)?.get(..size)
+    };
+    (!has(0)?.is_empty() && has(8).is_some()).then(|| blob.to_vec())
+}
+
 /// Those of the user are in a second list, with their names in the value zero:
 /// `[name,kind of its value,value]`
 fn custom_properties(bytes: &[u8]) -> Option<String> {
