@@ -326,6 +326,23 @@ describe('dynamic arrays, pictures in cells and other marks of a cell', function
     expect(again.getWorksheet('Data').getCell('P2').value.isDynamic).to.equal(true);
   });
 
+  it('takes no time to add one to a list that is broken or hostile', () => {
+    const {DynamicArrays} = verquire('xlsx/dynamic-arrays');
+    const many = '<metadataTypes count="1">'.repeat(20000);
+    const lists = [
+      many,
+      `<metadata>${many}</metadata>`,
+      `<metadata><metadataTypes${' count="1"'.repeat(20000)}><metadataType/></metadataTypes></metadata>`,
+      `<metadata><metadataTypes x='${' count="1"'.repeat(20000)}'><metadataType/></metadataTypes></metadata>`,
+      `<metadata>${'<futureMetadata name="x"><bk/></futureMetadata>'.repeat(5000)}</metadata>`,
+      '',
+    ];
+    const start = Date.now();
+    const numbers = lists.map(xml => new DynamicArrays(xml).use());
+    expect(numbers).to.deep.equal([undefined, undefined, 1, 1, undefined, undefined]);
+    expect(Date.now() - start).to.be.below(1500);
+  });
+
   it('keep the reading of a text', async () => {
     const wb = await loadAll();
     wb.getWorksheet('Data').getCell('A9').value = '東京';
