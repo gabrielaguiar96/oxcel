@@ -1,6 +1,8 @@
 //! Author, title, dates... of an .xls: two streams with a list of numbered values. MS-OLEPS
 use crate::xls_cfb::{u16_at, u32_at, Container};
 use crate::xls_text::{quote, utf16, CodePage};
+use std::collections::HashMap;
+use std::fmt::Write;
 
 const SUMMARY: &str = "\u{5}SummaryInformation";
 const MORE: &str = "\u{5}DocumentSummaryInformation";
@@ -19,17 +21,93 @@ const IN_SUMMARY: [(u32, &str); 10] = [
     (12, "created"),
     (13, "modified"),
 ];
-const IN_MORE: [(u32, &str); 3] = [(2, "category"), (14, "manager"), (15, "company")];
+const IN_MORE: [(u32, &str); 5] = [
+    (2, "category"),
+    (14, "manager"),
+    (15, "company"),
+    (27, "contentStatus"),
+    (28, "language"),
+];
+/// all the properties that the user made
+const MAX_CUSTOM: usize = 1 << 20;
 
 /// What is wrong here is left out: the data of the sheets is somewhere else
 pub fn read(container: &Container, out: &mut String) {
     out.push('{');
+    let mut custom = String::new();
     for (name, wanted) in [(SUMMARY, &IN_SUMMARY[..]), (MORE, &IN_MORE[..])] {
         if let Some(entry) = container.find(name) {
             let _ = properties(&container.read(entry), wanted, out);
+            custom.push_str(&custom_properties(&container.read(entry)).unwrap_or_default());
         }
     }
+    if !custom.is_empty() {
+        if !out.ends_with('{') {
+            out.push(',');
+        }
+        let _ = write!(out, "\"custom\":[{custom}]");
+    }
     out.push('}');
+}
+
+/// Those of the user are in a second list, with their names in the value zero:
+/// `[name,kind of its value,value]`
+fn custom_properties(bytes: &[u8]) -> Option<String> {
+    const USER: [u8; 4] = [0x05, 0xd5, 0xcd, 0xd5];
+    if u32_at(bytes, 24)? < 2 || bytes.get(48..52)? != USER {
+        return None;
+    }
+    let set = bytes.get(u32_at(bytes, 64)? as usize..)?;
+    let count = u32_at(set, 4)?.min(4096) as usize;
+    let values = || (0..count).filter_map(|i| Some((u32_at(set, 8 + i * 8)?, set.get(u32_at(set, 12 + i * 8)? as usize..)?)));
+    let page = values().find(|(id, _)| *id == 1).and_then(|(_, value)| u16_at(value, 4));
+    let page = page.unwrap_or(1252);
+    let values: HashMap<u32, &[u8]> = values().collect();
+
+    let list = values.get(&0)?;
+    let mut out = String::new();
+    let mut at = 4;
+    for _ in 0..u32_at(list, 0)?.min(4096) {
+        let (id, size) = (u32_at(list, at)?, u32_at(list, at + 4)? as usize);
+        let mut name = String::new();
+        let bytes = if page == 1200 { size.checked_mul(2)? } else { size };
+        let raw = list.get(at + 8..(at + 8).checked_add(bytes)?)?;
+        if page == 1200 {
+            utf16(raw, &mut name);
+        } else {
+            name = CodePage::new(page).decode(raw)?;
+        }
+        at += 8 + if page == 1200 { bytes.next_multiple_of(4) } else { bytes };
+        let name = name.split('\0').next().unwrap_or("");
+        // Office has some for itself there
+        let (Some(value), false) = (values.get(&id), name.starts_with("_PID_")) else {
+            continue;
+        };
+        let kind = u32_at(value, 0)?;
+        let json = match kind {
+            2 => u16_at(value, 4).map(|n| (n as i16).to_string()),
+            3 => u32_at(value, 4).map(|n| (n as i32).to_string()),
+            5 => {
+                let number = u64::from(u32_at(value, 8)?) << 32 | u64::from(u32_at(value, 4)?);
+                Some(f64::from_bits(number)).filter(|n| n.is_finite()).map(|n| n.to_string())
+            }
+            11 => u16_at(value, 4).map(|n| (n != 0).to_string()),
+            _ => json_of(value, page),
+        };
+        let Some(json) = json else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push('[');
+        quote(name, &mut out);
+        let _ = write!(out, ",{kind},{json}]");
+        if out.len() > MAX_CUSTOM {
+            break;
+        }
+    }
+    Some(out)
 }
 
 fn properties(bytes: &[u8], wanted: &[(u32, &str)], out: &mut String) -> Option<()> {

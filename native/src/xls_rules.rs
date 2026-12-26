@@ -142,9 +142,7 @@ fn text(context: &Context, tokens: &[u8], first: (u16, u16), out: &mut String) -
 fn hex(bytes: &[u8], out: &mut String) {
     comma(out);
     out.push('"');
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
+    crate::xls_text::hex(bytes, out);
     out.push('"');
 }
 

@@ -13,6 +13,7 @@ use crate::kinds::*;
 use crate::read::{self, Limits, Share, Texts};
 use crate::xls_cfb::{u16_at, Container, MAGIC};
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
+use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_props;
@@ -42,6 +43,8 @@ pub struct Workbook {
     pub sheets: Vec<Sheet>,
     /// the pictures that the shapes use
     pub media: Vec<Medium>,
+    /// a package, as in MS-XLS 2.4.326, or nothing
+    pub theme: Vec<u8>,
 }
 
 pub struct Sheet {
@@ -153,6 +156,7 @@ struct Name<'a> {
     is_built_in: bool,
     /// a macro has this name
     is_macro: bool,
+    comment: String,
     /// from 1. Zero is the whole workbook
     sheet: u16,
     tokens: &'a [u8],
@@ -168,6 +172,8 @@ struct Globals<'a> {
     not_read: NotRead,
     styles: u32,
     drawings: Vec<u8>,
+    /// a package with the theme of Excel 2007
+    theme: Vec<u8>,
     meta: String,
 }
 
@@ -278,6 +284,7 @@ fn workbook(stream: &[u8], container: Option<&Container>, limits: Limits, budget
         runs: globals.runs,
         sheets,
         media: drawing::media(&globals.drawings, budget)?,
+        theme: globals.theme,
     })
 }
 
@@ -325,9 +332,11 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
         not_read: NotRead::default(),
         styles: 0,
         drawings: Vec::new(),
+        theme: Vec::new(),
         meta: format!("{{\"biff8\":{is_biff8}"),
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
+    let mut looks = Looks::default();
     if is_bare {
         // there is only a sheet
         g.context.sheets.push("Sheet1".to_string());
@@ -387,6 +396,46 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
                 separate(&mut styles);
                 need(style(is_biff8, &r, &mut styles), "a cell format is cut")?;
                 g.styles += 1;
+                looks.format(&r);
+            }
+            0x087c => looks.check(&r),
+            0x087d => looks.add(&r, budget)?,
+            0x0896 | 0x087f => {
+                let bytes = r.data.get(if r.kind == 0x0896 { 16 } else { 12 }..).unwrap_or(&[]);
+                if r.kind == 0x0896 {
+                    g.theme.clear();
+                }
+                budget.spend(bytes.len())?;
+                // what goes on may be of something else
+                if r.kind == 0x0896 || !g.theme.is_empty() {
+                    g.theme.extend_from_slice(bytes);
+                }
+                continue;
+            }
+            // the comment of the last name
+            0x0894 => {
+                if let (Some(name), Some(first), Some(count)) = (g.names.last_mut(), r.u16(12), r.u16(14)) {
+                    let mut reader = r.reader(16);
+                    let mut text = String::new();
+                    g.context.characters(&mut reader, usize::from(first), &mut text)?;
+                    text.clear();
+                    g.context.characters(&mut reader, usize::from(count), &mut text)?;
+                    name.comment = text;
+                }
+            }
+            0x000e | 0x0040 | 0x008d | 0x01af | 0x01bc => {
+                let name = match r.kind {
+                    0x000e => "fullPrecision",
+                    0x0040 => "backup",
+                    0x008d => "hideObjects",
+                    0x01af => "protectRevisions",
+                    _ => "revisionsPassword",
+                };
+                list(&mut g.meta, name, words(&r, 1));
+            }
+            0x01ba => {
+                g.meta.push_str(",\"codeName\":");
+                quote(&g.context.string(&mut r.reader(0), false)?, &mut g.meta);
             }
             0x0085 => {
                 let at = need(r.u32(0), "the list of sheets is cut")? as usize;
@@ -449,7 +498,7 @@ fn globals<'a>(stream: &'a [u8], may_be_bare: bool, budget: &mut Budget) -> Resu
     }
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
-    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}]");
+    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
     Ok(g)
 }
 
@@ -598,6 +647,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
         is_hidden: flags & 1 != 0,
         is_built_in,
         is_macro: flags & 14 != 0,
+        comment: String::new(),
         sheet,
         tokens,
         extra,
@@ -621,6 +671,11 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
             _ if name.is_macro => meta.push_str("null"),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
+        }
+        if !name.comment.is_empty() {
+            budget.spend(name.comment.len())?;
+            meta.push(',');
+            quote(&name.comment, meta);
         }
         meta.push(']');
     }
@@ -796,7 +851,7 @@ fn sheet<'a>(
     let mut groups: Vec<Group> = Vec::new();
     let mut group_at: HashMap<(u16, u16), usize> = HashMap::new();
     let mut merges: Vec<[u16; 4]> = Vec::new();
-    let mut links: Vec<([u16; 4], String)> = Vec::new();
+    let mut links: Vec<([u16; 4], String, String)> = Vec::new();
     let mut cols = String::new();
     let mut selections = String::new();
     let mut margins = [None; 4];
@@ -807,6 +862,7 @@ fn sheet<'a>(
     let mut notes = Notes::default();
     let mut rules = Rules::default();
     let mut filters = Filters::default();
+    let mut extras = Extras::default();
     let mut is_other_view = false;
     // a chart in the sheet has records of its own
     let mut depth = 0;
@@ -1001,7 +1057,15 @@ fn sheet<'a>(
                 let (pane, row, col) = (r.u8(0).unwrap_or(3), r.u16(1).unwrap_or(0), r.u16(3).unwrap_or(0));
                 let _ = write!(selections, "[{pane},{row},{col}]");
             }
-            0x0862 => list(&mut meta, "tab", r.u8(16).map(|color| color & 127)),
+            0x0862 => {
+                list(&mut meta, "tab", r.u8(16).map(|color| color & 127));
+                // the kind of its exact color, the color and the tint
+                if let (Some(kind @ 1..=3), Some(color), Some(tint)) = (r.u32(24), r.u32(28), r.f64(32)) {
+                    if tint.is_finite() {
+                        list(&mut meta, "tabColor", [f64::from(kind), f64::from(color), tint]);
+                    }
+                }
+            }
             0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
             0x00a1 => {
                 let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
@@ -1049,12 +1113,21 @@ fn sheet<'a>(
             0x01b8 => match link(&r) {
                 Some(link) => {
                     budget.spend(LINK_SIZE + link.1.len())?;
-                    links.push(link);
+                    links.push((link.0, link.1, String::new()));
                 }
                 None => not_read.add("hyperlinks", 1),
             },
 
-            // what lib/xls does not know yet
+            // the text that comes up over the last link
+            0x0800 => {
+                let mut text = String::new();
+                r.reader(10).wide(r.data.len().saturating_sub(10) / 2, true, &mut text);
+                if let Some(link) = links.last_mut() {
+                    budget.spend(text.len())?;
+                    link.2 = text.split('\0').next().unwrap_or("").to_string();
+                }
+            }
+
             0x009d => meta.push_str(",\"hasFilter\":1"),
             0x009e => {
                 if !filters.old(&g.context, &r, budget)? {
@@ -1062,7 +1135,37 @@ fn sheet<'a>(
                 }
             }
             0x087e => filters.new_one(&r, budget)?,
-            0x087f => filters.go_on(&g.context, &r, budget)?,
+            0x087f => {
+                if !extras.go_on(&g.context, &r, budget)? {
+                    filters.go_on(&g.context, &r, budget)?;
+                }
+            }
+            0x0895 => extras.sort(&r, budget)?,
+            0x009b => meta.push_str(",\"isFiltered\":1"),
+            0x0868 => {
+                if !extras.feature(&g.context, &r, budget)? {
+                    not_read.add(if r.u16(12) == Some(4) { "smartTags" } else { "features" }, 1);
+                }
+            }
+            0x086c => extras.watch(&r, budget)?,
+            0x088b => list(&mut meta, "pageLayout", [12, 14].map(|at| r.u16(at).unwrap_or(0))),
+            0x000c | 0x000d | 0x000f | 0x0011 | 0x005f => {
+                let name = match r.kind {
+                    0x000c => "calcCount",
+                    0x000d => "calcMode",
+                    0x000f => "isA1",
+                    0x0011 => "iterates",
+                    _ => "calculatesToSave",
+                };
+                list(&mut meta, name, words(&r, 1));
+            }
+            0x0010 => list(&mut meta, "calcDelta", r.f64(0).filter(|delta| delta.is_finite())),
+            0x01ba => {
+                meta.push_str(",\"codeName\":");
+                quote(&g.context.string(&mut r.reader(0), false)?, &mut meta);
+            }
+            0x0050 => not_read.add("consolidation", 1),
+            0x01ad => not_read.add("queryTables", 1),
             0x001c => notes.add(&g.context, &r, budget)?,
             0x01be => {
                 if !rules.validation(&g.context, &r, budget)? {
@@ -1099,7 +1202,7 @@ fn sheet<'a>(
             0x01b6 => drawing.text(&r, budget)?,
             _ => {}
         }
-        if matches!(r.kind, 0x0014 | 0x0015 | 0x001a | 0x001b | 0x089c) {
+        if matches!(r.kind, 0x0014 | 0x0015 | 0x01ba | 0x001a | 0x001b | 0x089c) {
             budget.spend(r.data.len() * 6)?;
         }
         // A sheet has each of these once, and a hostile file many times
@@ -1131,11 +1234,17 @@ fn sheet<'a>(
     }
     meta.push_str("],\"links\":[");
     let mut places = Vec::new();
-    for (i, (range, target)) in links.iter().enumerate() {
+    for (i, (range, target, tooltip)) in links.iter().enumerate() {
         if i > 0 {
             meta.push(',');
         }
+        meta.push('[');
         quote(target, &mut meta);
+        if !tooltip.is_empty() {
+            meta.push(',');
+            quote(tooltip, &mut meta);
+        }
+        meta.push(']');
         if !link_cells(&out, *range, i as u32, &mut places, budget)? {
             not_read.add("hyperlinks", 1);
         }
@@ -1144,14 +1253,17 @@ fn sheet<'a>(
     not_read.json(&mut meta);
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}]}}",
+        "{{\"shapes\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}]}}",
         drawing.json(budget)?,
         notes.json,
         rules.validations,
         rules.conditions,
         filters.old,
         filters.new,
-        filters.scenarios
+        filters.scenarios,
+        extras.features,
+        extras.watches,
+        extras.sorts
     );
     Ok(Sheet {
         meta,

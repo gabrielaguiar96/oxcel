@@ -4,7 +4,7 @@ use crate::kinds::*;
 use crate::xls::Budget;
 use crate::xls_formula::{error_text, Context};
 use crate::xls_records::{Reader, Record};
-use crate::xls_text::quote;
+use crate::xls_text::{hex, quote};
 use std::fmt::Write;
 
 const RECORD_SIZE: usize = 500;
@@ -12,7 +12,7 @@ const RECORD_SIZE: usize = 500;
 #[derive(Default)]
 pub struct Filters {
     /// `[column,flags,[operator,value],[operator,value]]`, and for one of Excel 2007
-    /// `[column,flags,kind,moment,icon set,icon,value...]`. See `go_on` for a value
+    /// `[column,flags,kind,moment,icon set,icon,"look",value...]`. See `go_on` for a value
     pub old: String,
     pub new: String,
     /// how many records come with the values of the last one, and with its dates after them
@@ -142,7 +142,13 @@ impl Filters {
         }
         let icon = [60, 64].map(|at| r.u32(at).map_or(-1, |n| i64::from(n as i32)));
         separate(&mut self.new);
-        let _ = write!(self.new, "[{column},{flags},{kind},{moment},{},{}]", icon[0], icon[1]);
+        let _ = write!(self.new, "[{column},{flags},{kind},{moment},{},{},\"", icon[0], icon[1]);
+        // a color, as in a conditional format
+        if let (1 | 2, Some(look)) = (kind, r.data.get(60..)) {
+            budget.spend(look.len() * 2)?;
+            hex(look, &mut self.new);
+        }
+        self.new.push_str("\"]");
         if kind == 0 {
             (self.left, self.dates) = (values, dates);
         }

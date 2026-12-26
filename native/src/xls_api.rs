@@ -39,6 +39,7 @@ pub struct XlsWorkbook {
     pub runs: Uint32Array,
     pub sheets: Vec<XlsSheet>,
     pub media: Vec<XlsMedium>,
+    pub theme: Buffer,
 }
 
 pub struct XlsTask {
@@ -72,6 +73,7 @@ impl Task for XlsTask {
                     links: sheet.links.into(),
                 })
                 .collect(),
+            theme: output.theme.into(),
             media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }
