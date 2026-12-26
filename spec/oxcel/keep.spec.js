@@ -667,6 +667,29 @@ describe('a sheet with macros of Excel 4.0', function() {
     ]);
   });
 
+  it('a name with its sheet anywhere in the formula goes with the sheet, and others stay', async () => {
+    const gone = ['OFFSET(Macro1!$A$1,1,0)', 'Data!$A$1:MACRO1!$B$2', "SUM('Data:Macro1'!$A$1)", "1+'Macro1'!$A$1", 'Data!$A$1,Macro1!$A$1'];
+    const stay = ['"Macro1!"&amp;Data!$A$1', 'Macro1+1', "'It''s Macro1'!$A$1", '#REF!+Data!$A$1'];
+    const wb = await loadAll(parts => {
+      const names = [...gone, ...stay].map((formula, i) => `<definedName name="n${i}">${formula}</definedName>`).join('');
+      replace(parts, 'xl/workbook.xml', '</definedNames>', `${names}</definedNames>`);
+    });
+    const namesOf = async options =>
+      [...(await write(wb, options)).text('xl/workbook.xml').matchAll(/<definedName name="n\d+">([^<]*)</g)].map(([, formula]) => formula);
+    const kept = (await namesOf({})).map(text => text.replace(/&quot;/g, '"').replace(/&apos;/g, "'"));
+    expect(kept).to.deep.equal(stay);
+    expect(await namesOf()).to.have.length(gone.length + stay.length);
+  });
+
+  it('a formula made to take minutes does not', () => {
+    const {sheetsOf} = verquire('xlsx/xform/book/defined-name-xform');
+    const start = Date.now();
+    ['a', "'", '"', '[', "''", 'a:', '!', "'a'"].forEach(text => sheetsOf(text.repeat(300000)));
+    expect(Date.now() - start).to.be.below(2000);
+    expect(sheetsOf("Jan:Mar!A1+'My ''x'''!A1+A1:Last!B2")).to.deep.equal(['jan', 'mar', "my 'x'", 'last']);
+    expect(sheetsOf("[1]Macro1!A1+'[1]Macro1'!A1+Table1[[#All],[x]]")).to.deep.equal([]);
+  });
+
   it('has its comments', async () => {
     const note = '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Bia</author></authors><commentList><comment ref="A1" authorId="0"><text><t>of a macro</t></text></comment></commentList></comments>';
     const shape = '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s9001"><x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>';
