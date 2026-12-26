@@ -11,6 +11,18 @@ count=$(echo "$systems" | wc -l | tr -d ' ')
 case $version in *-*) tag=beta ;; *) tag=latest ;; esac
 echo "Version $version, tag $tag."
 for folder in $systems oxcel-exceljs; do
+  if [ "$folder" = oxcel-exceljs ]; then
+    # npm shows a new version only after some minutes. Without its engine, an install gets the slower one
+    for system in $systems; do
+      tries=0
+      until npm view "$system@$version" version --prefer-online 2>/dev/null | grep -q .; do
+        tries=$((tries + 1))
+        [ "$tries" -le 60 ] || { echo "npm does not show $system@$version yet. Run this again later."; exit 1; }
+        sleep 10
+      done
+      echo "npm shows $system@$version"
+    done
+  fi
   file="$folder-$version.tgz"
   name=$(node -p "require('./$folder/package.json').name")
   here="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
