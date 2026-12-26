@@ -246,6 +246,26 @@ describe('splice', () => {
     expect(worksheet.model.merges).to.include('B6:C6').and.not.include('A5:B6');
   });
 
+  it('knows the merges that go over the end of a block, also with a very big one', () => {
+    const worksheet = sheet(Array.from({length: 70}, (_, i) => [i, i]));
+    worksheet.mergeCells('J1:Z1048576');
+    worksheet.mergeCells('A63:B63');
+    worksheet.mergeCells('D20:E70');
+    expect(() => worksheet.mergeCells('B63:C63')).to.throw('already merged');
+    const link = {text: 'x', hyperlink: 'http://a.b'};
+    worksheet.insertRow(30, [link, {richText: [{text: 'y'}]}, null, null, null, null, null, null, null, link]);
+    expect(worksheet.model.merges).to.have.members(['J1:Z1048576', 'A64:B64', 'D20:E71']);
+    expect(() => worksheet.mergeCells('B64:C64')).to.throw('already merged');
+    expect(() => worksheet.mergeCells('E71:F71')).to.throw('already merged');
+    worksheet.mergeCells('A63:B63');
+    worksheet.unMergeCells('A64');
+    expect(worksheet.model.merges).to.have.members(['J1:Z1048576', 'A63:B63', 'D20:E71']);
+    worksheet.spliceRows(1, 2);
+    expect(worksheet.model.merges).to.have.members(['J1:Z1048574', 'A61:B61', 'D18:E69']);
+    worksheet.unMergeCells('A61');
+    worksheet.mergeCells('A61:C61');
+  });
+
   it('leaves nothing in the rows that somebody still has', () => {
     const worksheet = sheet([['a'], ['b'], ['c'], ['d'], ['e']]);
     const all = [1, 2, 3, 4, 5].map(row => worksheet.getRow(row));

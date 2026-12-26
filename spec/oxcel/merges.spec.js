@@ -76,6 +76,28 @@ describe('the index of ranges', () => {
     all.forEach(range => index.remove(range));
     expect(index.findAt(all[0].top, 1)).to.equal(undefined);
   });
+
+  it('finds one that moves only in its new place', () => {
+    const index = new RangeIndex();
+    const range = {top: 63, left: 1, bottom: 63, right: 2};
+    index.add(range);
+    expect(index.findAt(63, 2)).to.equal(range);
+    [64, 63, 5000, 1].forEach(to => {
+      const from = range.top;
+      index.lift(range);
+      expect(index.findAt(from, 1)).to.equal(undefined);
+      range.top = to;
+      range.bottom = to;
+      expect(index.findAt(to, 1)).to.equal(undefined);
+      index.put(range);
+      if (to === 63) return;
+      expect(index.findAt(from, 1)).to.equal(undefined);
+      expect(index.findAt(to, 1)).to.equal(range);
+    });
+    index.remove(range);
+    expect(index.findAt(1, 1)).to.equal(undefined);
+    expect(index.size).to.equal(0);
+  });
 });
 
 describe('merged cells', function() {
