@@ -343,7 +343,8 @@ workbook.removeWorksheet(sheet.id)
 
 What was about the sheet says `#REF!` in the file, as in Excel: that part of a formula, of a rule, or of a defined name.
  Your workbook does not change, so you can remove a sheet and add another one with the same name, and the formulas are
- about the new one. A link to the sheet stays as it is.
+ about the new one. If there are formulas or names from before that, `workbook.warnings` gets an item with the feature
+ `formulas`, the name of the sheet and their number, when the new sheet comes. A link to the sheet stays as it is.
 
 ## Rename a Worksheet[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -364,12 +365,15 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
   same goes for two sheets that change their names with each other. oxcel cannot know if you want that, so
   `workbook.warnings` has an item with the feature `formulas` and the number of these formulas and links like `#Feb!A1`. With
   `workbook.moveFormulas` they follow their sheets. The charts always do.
-* If the sheet with the old name was removed, there is no warning: the new sheet is in its place. Only if a formula knows
-  both of them, the one that is gone is `#REF!`.
+* If the sheet with the old name was removed, the new sheet is in its place, and there is a warning if a formula is from
+  before that. Only if a formula knows both of them, the one that is gone is `#REF!`.
 * With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
   name can go from one sheet to another too. The links change only in the file, by the rule above, with the same warning.
+  If you set it after some new names, the next one goes by the rule above too, and `workbook.warnings` gets an item at once
+  if some formulas can be about another sheet.
 * In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
-  rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
+  rules of the sheets that are committed after it. What is written already cannot change, so set the name first. If a
+  formula or a link says the old name, `writer.warnings` has an item for that after `commit`.
 
 ## Access Worksheets[⬆](#contents)<!-- Link generated with jump2header -->
 ```javascript
@@ -1050,7 +1054,8 @@ worksheet.addRows(rows); // the table, the rules and the filter are still there.
   Cells that only have a style are empty too.
 * With `insertRow(2, row)` again and again, the second call pushes the first row, so from there on the table and the rules
   get bigger or go down, as in Excel. To fill a sheet use `addRow`, or `insertRows` with all the rows.
-* The names of cells go with their cells, also then.
+* The names of cells go with their cells, also then. A name that loses all its cells is `#REF!` in the file, as in Excel. It
+  is not in `workbook.definedNames` any more.
 * The copies that `duplicateRow` makes of the last row have its rules.
 * `spliceRows(2, 9, ...fewerRows)` at the end of the sheet is the same: some rows get other values, and the others go away.
 * The last columns of a sheet stay in their table too, without values.
@@ -1088,7 +1093,9 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
   that is gone is `#REF!`.
 * The values of the new rows are written as you give them: their formulas are about the sheet after the change.
 * The copies of `duplicateRow` are about their own row, as if they were copied in Excel.
-* A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`.
+* A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`. In the file that
+  is so without this option too, and after `removeTable`, `removeWorksheet` and `table.removeColumns`: Excel repairs a file
+  with the name of a table or a column that is not there. If there is a new one with that name, the formula is about it.
 * A formula that looked at a cell that is gone has no `result` until Excel calculates it.
 * A new name of a sheet goes to all these formulas at once. See [Rename a Worksheet](#rename-a-worksheet).
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
