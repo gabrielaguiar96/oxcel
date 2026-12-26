@@ -1021,7 +1021,7 @@ worksheet.addRows(rows); // the table, the rules and the filter are still there.
 * The last columns of a sheet stay in their table too, without values.
 * If you remove the header of a table, its columns get the names that you write there. A cell of the header that is still
   empty gets its old name in the file, because Excel repairs one without it, and a number there is a text in the file. The
-  row of totals gets its label and its formulas in the same way. Your worksheet does not change when you write it.
+  row of totals gets its label and its formulas in the same way. The cells of your worksheet do not change when you write it.
 * With `workbook.moveFormulas` (see below) the formulas change as in Excel, also those of the rules: `$A$5` is `#REF!` if
   row 5 goes away. What has no `$` in a rule stays.
 

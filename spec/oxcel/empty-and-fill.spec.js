@@ -288,6 +288,7 @@ describe('a sheet that is emptied and filled again', () => {
     'numbers': worksheet => worksheet.addRow([2026, 2027]),
     'the same name twice': worksheet => worksheet.addRow(['x', 'X']),
     'a formula and a date': worksheet => worksheet.addRow([{formula: '1+1', result: 2}, new Date(Date.UTC(2026, 0, 1))]),
+    'a line break': worksheet => worksheet.addRow(['Unit\nprice', 'a\r\nb']),
     'formats in the text': worksheet =>
       worksheet.addRow([{richText: [{text: 'Unit '}, {text: 'price', font: {bold: true}}]}, 'b']),
     'a link': worksheet => worksheet.addRow([{text: 'site', hyperlink: 'https://example.com/'}, 'b']),

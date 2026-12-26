@@ -1316,7 +1316,7 @@ export interface Worksheet {
 	 * If column properties have been definde, they will be cut or moved accordingly
 	 *
 	 * Merges, names, rules, tables, pictures, the filter and the print area follow, and the formulas with
-	 * `workbook.moveFormulas`
+	 * `workbook.moveFormulas`. If only empty cells move, all but the names stays where it is
 	 *
 	 * Also: If the worksheet has more rows than values in the colulmn inserts,
 	 * the rows will still be shifted as if the values existed
@@ -1361,7 +1361,7 @@ export interface Worksheet {
 	 * and optionally insert more
 	 *
 	 * Merges, names, rules, tables, pictures, the filter and the print area follow, and the formulas with
-	 * `workbook.moveFormulas`
+	 * `workbook.moveFormulas`. If only empty cells move, all but the names stays where it is
 	 */
 	spliceRows(start: number, count: number, ...insert: any[][]): void;
 
