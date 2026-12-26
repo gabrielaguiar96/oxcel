@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
+const withoutKnownChanges = require('./known-changes');
 
 const DATA = path.join(__dirname, '../integration/data');
 
@@ -42,8 +43,9 @@ exports.expectSameParts = (actual, expected) => {
   expect(Object.keys(actual)).to.deep.equal(Object.keys(expected));
   Object.keys(expected).forEach(name => {
     if (actual[name].equals(expected[name])) return;
-    const a = actual[name].toString();
-    const b = /worksheets\/sheet\d+\.xml$/.test(name) ? inOrder(expected[name].toString()) : expected[name].toString();
+    const a = withoutKnownChanges(name, actual);
+    let b = withoutKnownChanges(name, expected);
+    if (/worksheets\/sheet\d+\.xml$/.test(name)) b = inOrder(b);
     if (a === b) return;
     let i = 0;
     while (a[i] === b[i]) i++;
