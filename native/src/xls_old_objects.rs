@@ -6,7 +6,7 @@
 use crate::kinds::*;
 use crate::xls::Budget;
 use crate::xls_cfb::u16_at;
-use crate::xls_drawing::{formula, LINE_SIZE, MAX_DEPTH, NUMBER_SIZE, RUN_SIZE, SHAPE_SIZE};
+use crate::xls_drawing::{bitmap, formula, Medium, LINE_SIZE, MAX_DEPTH, NUMBER_SIZE, RUN_SIZE, SHAPE_SIZE};
 use crate::xls_formula::Context;
 use crate::xls_records::{Known, Record};
 use crate::xls_text::quote;
@@ -34,6 +34,10 @@ pub struct OldObjects {
     groups: Vec<u16>,
     /// the last one goes on: the kind of it
     last: Option<u16>,
+    /// where the last one starts
+    start: usize,
+    /// if it is the background of the sheet, and not a picture in it
+    is_background: bool,
     seen: i32,
     /// what is not read, as for `NotRead`
     pub lost: Vec<&'static str>,
@@ -62,9 +66,8 @@ impl OldObjects {
             // a comment is in its cell once more, and Excel makes the arrow of a filter again
             0x19 => return Ok(()),
             0x14 if is_arrow(record) => return Ok(()),
-            PICTURE => "images",
             7 | 0x0b..=0x14 => "formControls",
-            GROUP..=TEXT | POLYGON => "",
+            GROUP..=TEXT | PICTURE | POLYGON => "",
             _ => "shapes",
         };
         if !lost.is_empty() {
@@ -77,6 +80,7 @@ impl OldObjects {
             return Ok(());
         }
         let from = self.json.len();
+        self.start = from;
         if from > 0 && !self.json.ends_with('[') {
             self.json.push(',');
         }
@@ -98,7 +102,30 @@ impl OldObjects {
             self.groups.push(record.u16(34 + 4).unwrap_or(0));
         }
         self.last = Some(kind);
+        self.is_background = kind == PICTURE && self.json[from..].contains("\"props\":[[896,\"__BkgndObj\"],[959,");
         Ok(())
+    }
+
+    /// The image of the picture before this record. It goes to `media`, but for the background of the
+    /// sheet, that is the result
+    pub fn image(&mut self, record: &Record, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<Option<Medium>> {
+        if self.last != Some(PICTURE) {
+            return Ok(None);
+        }
+        let Some(image) = image(record, budget)? else {
+            // the picture stays without one, and that gives a warning
+            self.end();
+            return Ok(None);
+        };
+        if self.is_background {
+            self.json.truncate(self.start);
+            self.last = None;
+            return Ok(Some(image));
+        }
+        let _ = write!(self.json, ",\"medium\":{}", media.len());
+        media.push(image);
+        self.end();
+        Ok(None)
     }
 
     /// The number of the last one. Those of Excel 97 are not less than zero, and -1 is none
@@ -125,6 +152,49 @@ impl OldObjects {
         self.groups.drain(..).for_each(|_| self.json.push_str("]}"));
         &self.json
     }
+}
+
+/// What is in an IMDATA record, as a file of its own. Nothing if it is of a kind that is not known
+fn image(record: &Record, budget: &mut Budget) -> Result<Option<Medium>> {
+    let (Some(format), Some(system), Some(size)) = (record.u16(0), record.u16(2), record.u32(4)) else {
+        return Ok(None);
+    };
+    let mut bytes = record.whole(8);
+    bytes.truncate(size as usize);
+    budget.spend(bytes.len() * 2)?;
+    Ok(match (format, system) {
+        (2, 2) => pict(&bytes).map(|data| Medium { extension: "pict", data }),
+        (2, _) => metafile(&bytes).map(|data| Medium { extension: "wmf", data }),
+        (9, _) => bitmap(&bytes).map(|data| Medium { extension: "bmp", data }),
+        _ => None,
+    })
+}
+
+/// A picture of a Macintosh: a size, a box, and the first or the second version
+fn pict(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(bytes.get(10..12)?, [0x11, 1] | [0, 0x11]) {
+        return None;
+    }
+    // the first bytes of the file have nothing in them
+    let mut data = vec![0; 512];
+    data.extend_from_slice(bytes);
+    Some(data)
+}
+
+/// The picture comes after its size, and a file needs that at its start
+fn metafile(bytes: &[u8]) -> Option<Vec<u8>> {
+    let data = bytes.get(8..)?;
+    if !matches!(u16_at(data, 0)?, 1 | 2) || u16_at(data, 2)? != 9 {
+        return None;
+    }
+    let sides = [u16_at(bytes, 2)?, u16_at(bytes, 4)?];
+    // in 1/100 of a millimeter. A size that is not one gets 1 inch
+    let [wide, high] = if sides.iter().all(|side| (1..0x8000).contains(side)) { sides } else { [2540; 2] };
+    let mut words = vec![0xcdd7, 0x9ac6, 0, 0, 0, wide, high, 2540, 0, 0];
+    words.push(words.iter().fold(0, |sum, word| sum ^ word));
+    let mut out: Vec<u8> = words.into_iter().flat_map(u16::to_le_bytes).collect();
+    out.extend_from_slice(data);
+    Some(out)
 }
 
 /// The arrow of a filter. A list that the user put there shows what is selected
@@ -191,6 +261,7 @@ fn object(
         LINE => 42,
         CHART => 62,
         TEXT => 70,
+        PICTURE => 60,
         POLYGON => 66,
         _ => 44,
     };
@@ -217,7 +288,9 @@ fn object(
     at += macro_size;
 
     let _ = write!(out, "{{\"kind\":{kind},\"id\":{},\"flags\":{}", word(6), flags_of(flags));
-    add(out, "has", (macro_size > 0).then_some(4));
+    // what Excel 97 has in parts: a macro, and what the picture is from
+    let has_source = kind == PICTURE && word(50) > 0;
+    add(out, "has", [(macro_size > 0).then_some(4), has_source.then_some(9)].iter().flatten());
     out.push_str(",\"props\":[");
     if !name.is_empty() {
         out.push_str("[896,");

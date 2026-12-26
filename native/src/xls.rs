@@ -29,6 +29,8 @@ const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
 /// the points of a shape of Excel 5.0
 const COORDINATES: u16 = 0x00a9;
+/// and the image of a picture
+const IMAGE: u16 = 0x007f;
 /// as many as an .xlsx has
 const MAX_COLS: u16 = 16384;
 
@@ -978,6 +980,7 @@ fn sheet<'a>(
                     0x005d => inner.object(&g.context, &r, budget),
                     0x01b6 => inner.text(&g.context, &r, budget),
                     COORDINATES => inner.old.points(&r, budget),
+                    IMAGE => inner.old.image(&r, &mut media, budget).map(|_| ()),
                     _ => Ok(()),
                 };
                 match result {
@@ -1329,6 +1332,11 @@ fn sheet<'a>(
             0x00ec => drawing.add(&r, budget)?,
             0x005d => drawing.object(&g.context, &r, budget)?,
             COORDINATES => drawing.old.points(&r, budget)?,
+            IMAGE => {
+                if let Some(medium) = drawing.old.image(&r, &mut media, budget)? {
+                    background = Some(medium);
+                }
+            }
             0x01b6 => drawing.text(&g.context, &r, budget)?,
             _ => {}
         }
