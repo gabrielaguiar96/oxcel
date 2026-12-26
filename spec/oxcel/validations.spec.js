@@ -229,4 +229,43 @@ describe('data validations', () => {
       }
     });
   });
+
+  // Excel writes a rule here when it looks at another sheet
+  describe('of the extensions of Excel', () => {
+    const extension = (sqref, formula, type = 'list') =>
+      `<x14:dataValidation type="${type}" allowBlank="1" showErrorMessage="1" xr:uid="{1}"><x14:formula1><xm:f>${formula}</xm:f></x14:formula1><xm:sqref>${sqref}</xm:sqref></x14:dataValidation>`;
+    const extended = async (...rules) =>
+      patch(await file(rule('A1:A2')), {
+        [SHEET]: xml =>
+          xml.replace(
+            '</worksheet>',
+            `<extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}"><x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="${rules.length}">${rules.join('')}</x14:dataValidations></ext></extLst></worksheet>`
+          ),
+      });
+
+    it('are read and written', async () => {
+      const workbook = await load(
+        await extended(extension('B2:B3 D1', 'Other!$A$1:$A$3'), extension('C2:C1048576', 'Other!A1', 'whole'))
+      );
+      const [sheet] = workbook.worksheets;
+      expect(sheet.getCell('B3').dataValidation).to.deep.equal({
+        type: 'list',
+        allowBlank: true,
+        showErrorMessage: true,
+        formulae: ['Other!$A$1:$A$3'],
+      });
+      expect(sheet.getCell('C9').dataValidation.formulae).to.deep.equal(['Other!A1']);
+      expect((await rulesOf(workbook)).sort()).to.deep.equal([
+        ['A1:A2', '"a,b"'],
+        ['B2:B3', 'Other!$A$1:$A$3'],
+        ['C2:C1048576', 'Other!A1'],
+        ['D1', 'Other!$A$1:$A$3'],
+      ]);
+    });
+
+    it('are left out with ignoreNodes', async () => {
+      const workbook = await load(await extended(extension('B2', 'Other!$A$1')), {ignoreNodes: ['dataValidations']});
+      expect(workbook.worksheets[0].dataValidations.model).to.deep.equal({});
+    });
+  });
 });

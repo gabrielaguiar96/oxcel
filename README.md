@@ -109,6 +109,8 @@ All are environment variables, and all are optional.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
+- A data validation for a large range, like a whole column, stays one range (`'A2:A1048576'` in `worksheet.dataValidations.model`) after 200,000 cells in a file. `cell.dataValidation` and `model['A500']` work as before. ExcelJS makes one entry for each cell, and can run out of memory with a file of 5 KB. A range that is not valid (`A2:8-3`) is ignored.
+- Data validations with a formula (`TODAY()`, `$B$1`) keep it. ExcelJS reads and writes `NaN`. Rules that look at another sheet are read too, where ExcelJS loses them.
 - Internals are not the same: `row._cells` is built when you ask for it, so direct edits to it may be lost, and `_rows` and the style of a cell are not always own properties.
 
 The API reference is the [ExcelJS documentation](docs/exceljs.md).
