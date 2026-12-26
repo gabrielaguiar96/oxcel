@@ -356,6 +356,27 @@ describe('styles', () => {
       expect(xfOf(all, '<c r="A2"')).to.contain('xfId="0"').and.to.contain('applyFont="1"');
     });
 
+    it('stay as they are when somebody reads or copies them, and not when they change', async () => {
+      const buffer = await named();
+      const before = (await texts(await again(buffer)))[STYLES];
+      const wb = await load(buffer);
+      const [ws] = wb.worksheets;
+      const read = () => {
+        ws.eachRow(row => row.eachCell(cell => [cell.font, cell.fill, cell.border]));
+        for (const line of [ws.getRow(3), ws.getColumn(5)]) expect([line.font, line.fill, line.border]).to.have.length(3);
+      };
+      read();
+      ws.getCell('A1').style = {...ws.getCell('A1').style};
+      expect((await texts(await wb.xlsx.writeBuffer()))[STYLES]).to.equal(before);
+      ws.mergeCells('B1:C1');
+      read();
+      const {[STYLES]: merged, ...others} = await texts(await wb.xlsx.writeBuffer());
+      expect(merged.replace(/<cellXfs.*/, '')).to.equal(before.replace(/<cellXfs.*/, ''));
+      expect(xfOf({[STYLES]: merged, ...others}, '<c r="B1"')).to.not.contain('applyFont="1"');
+      ws.getCell('B1').font.bold = true;
+      expect(xfOf(await texts(await wb.xlsx.writeBuffer()), '<c r="C1"')).to.contain('applyFont="1"');
+    });
+
     it('are left out in another workbook', async () => {
       const wb = await load(await named());
       const other = new ExcelJS.Workbook();

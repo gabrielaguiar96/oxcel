@@ -1631,7 +1631,8 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  If you want the style objects to be independent, you will need to clone them before assigning them.
  Also, by default, when a document is read from file (or stream) if spreadsheet entities share similar styles, then they will reference the same style object too.
  A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
- A change inside an object that they share (`cell.font.bold = true`, `cell.style.fill = {...}`) changes all of them. Write `cell.font = {...cell.font, bold: true}`.
+ So does a change inside a part (`cell.font.bold = true`, `cell.border.top.style = 'thick'`). For a column it also changes the cells of the column that had the same font, fill...
+ A change in the style object itself (`cell.style.font.bold = true`, `cell.style.fill = {...}`) changes all the cells that share it. With `workbook.ownStyles = true` before the file is read, each cell gets a style object of its own when you ask for it.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1678,8 +1679,8 @@ const font = { name: 'Arial', size: 12 };
 ws.getCell('A3').font = font;
 font.size = 20; // Cell A3 now has font size 20!
 
-// Cells that share similar fonts may reference the same font object after
-// the workbook is read from file or stream
+// The cells of a file with the same font give a font object each, so this changes one cell
+ws.getCell('A4').font.bold = true;
 ```
 
 | Font Property | Description       | Example Value(s) |

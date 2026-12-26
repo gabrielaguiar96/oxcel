@@ -2334,6 +2334,13 @@ export class Workbook {
 	moveFormulas: boolean;
 
 	/**
+	 * Each cell and column of a file has a `style` of its own, so that a change in it (`cell.style.font.bold = true`)
+	 * changes only that one. Default: false, because the cells of a file share their styles as in ExcelJS.
+	 * Set it before you read the file. `cell.font.bold = true` does not need it
+	 */
+	ownStyles: boolean;
+
+	/**
 	 * the font of the cells without one. After a file is read, the one of that file.
 	 * Without it, a new file has Calibri 11
 	 */
