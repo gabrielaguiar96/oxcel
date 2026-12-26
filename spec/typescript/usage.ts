@@ -200,7 +200,7 @@ export function charts(): Array<Chart | FileChart> {
   panel.chart.options = {...panel.chart.options, title: 'New'};
   workbook.chartsheets.forEach(sheet => workbook.removeChartsheet(sheet));
   worksheet.getCharts().forEach(own => {
-    if (own.isFromFile) {
+    if (own.isFromFile === true) {
       const cells: string | undefined = own.series[0].values;
       return [own.type === 'waterfall', own.type === 'column', own.title, own.range && own.range.tl.col, cells];
     }
