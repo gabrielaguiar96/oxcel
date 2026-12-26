@@ -1,5 +1,6 @@
 //! The Rust engine of oxcel. lib/engine/native.js is the other side of this file.
 //! All the work is in tasks, outside of the thread that runs JavaScript.
+mod confine;
 mod deflate;
 mod kinds;
 mod pack;
@@ -10,6 +11,7 @@ mod xls;
 mod xls_api;
 mod xls_cfb;
 mod xls_chart;
+mod xls_controls;
 mod xls_drawing;
 mod xls_extras;
 mod xls_filters;
@@ -34,6 +36,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// lib/engine/native.js looks for these
 const REFUSED: &str = "REFUSED ";
 const TOO_BIG: &str = "TOO BIG ";
+const OVER: &str = "OVER ";
 
 /// Threads for this library only. Many reads and writes at the same time share them, so the
 /// process never has more of them than OXCEL_THREADS or the CPUs that the container may use
@@ -65,6 +68,7 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
         Fail::Refused(why) => Error::from_reason(format!("{REFUSED}{why}")),
         Fail::Error(message) => Error::from_reason(message),
         Fail::TooBig(total) => Error::from_reason(format!("{TOO_BIG}{total}")),
+        Fail::Over(limit) => Error::from_reason(format!("{OVER}{limit}")),
     })
 }
 
@@ -228,6 +232,25 @@ pub struct ReadLimits {
     pub max_cols: u32,
     pub max_total: f64,
     pub max_file: f64,
+    pub filled: Option<FilledLimits>,
+}
+
+/// for the cells with a value. 0 is no limit here too
+#[napi(object)]
+pub struct FilledLimits {
+    pub rows: f64,
+    pub cols: f64,
+    pub cells: f64,
+}
+
+impl From<FilledLimits> for kinds::MaxFilled {
+    fn from(limits: FilledLimits) -> Self {
+        kinds::MaxFilled {
+            rows: limits.rows as usize,
+            cols: limits.cols as usize,
+            cells: limits.cells as usize,
+        }
+    }
 }
 
 #[napi]
@@ -237,6 +260,7 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
         max_cols: limits.max_cols as usize,
         max_total: limits.max_total as usize,
         max_file: limits.max_file as usize,
+        filled: limits.filled.map(kinds::MaxFilled::from),
         is_stream: false,
         after: 0,
     };

@@ -136,6 +136,7 @@ To be clear, all contributions added to this library will be included in the lib
           <li><a href="#csv">CSV</a>
             <ul>
               <li><a href="#reading-csv">Reading CSV</a></li>
+              <li><a href="#reading-files-of-others">Reading Files of Others</a></li>
               <li><a href="#writing-csv">Writing CSV</a></li>
             </ul>
           </li>
@@ -2580,7 +2581,7 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as form controls or pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes and text boxes are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as WordArt or pivot tables: `{feature, worksheet, count, message}`. Its charts, shapes, text boxes and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
 oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read. With `ignoreNodes`, what is in those nodes is not kept.
 
@@ -2718,6 +2719,29 @@ Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayj
 * 'YYYY-MM-DD'
 
 Please refer to the [dayjs CustomParseFormat plugin](https://github.com/iamkun/dayjs/blob/HEAD/docs/en/Plugin.md#customparseformat) for details on how to structure a dateFormat.
+
+#### Reading Files of Others[⬆](#contents)<!-- Link generated with jump2header -->
+
+This is new in oxcel. `readRows` reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and its time. A file that is too big, that never ends or that breaks the reader gives an error, and the server goes on. It is only for a server, in Node and in Bun.
+
+```javascript
+const {readRows} = require('@oxcel/exceljs');
+
+try {
+  // a path, a Buffer, a Uint8Array or an ArrayBuffer
+  for await (const {sheet, rows, formulasWithoutResult} of readRows(filename, {memoryMB: 256, timeoutMs: 20000, values: 'plain'})) {
+    rows.forEach(({number, values}) => {
+      console.log(sheet.name, number, values[1]); // values[1] is column A
+    });
+  }
+} catch (error) {
+  console.log(error.code); // OXCEL_MEMORY, OXCEL_TIMEOUT, OXCEL_LIMIT, OXCEL_PASSWORD, OXCEL_INVALID_FILE...
+}
+```
+
+Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
+
+Without `values: 'plain'`, `values` is what `row.values` gives: a formula is `{formula, result}`, a link is `{text, hyperlink}` and a text with many fonts is `{richText}`. All the options, the codes of the errors and what a bundler needs are in the [README](../README.md#files-from-people-you-do-not-know).
 
 #### Writing CSV[⬆](#contents)<!-- Link generated with jump2header -->
 

@@ -5,6 +5,7 @@
 //! lib/xls/drawing.js gets the shapes with the numbers of the file.
 use crate::kinds::*;
 use crate::xls::{link_target, need, Budget};
+use crate::xls_controls::{control, is_control};
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_formula::{decode, Context};
 use crate::xls_parts;
@@ -235,6 +236,8 @@ struct Object {
     has: Vec<u16>,
     /// what runs after a click on it
     action: Option<String>,
+    /// what else a button, a list or another control has, as JSON
+    control: Option<String>,
 }
 
 struct Text {
@@ -281,7 +284,14 @@ impl Drawing {
             flags: need(record.u16(8), "a shape is cut")?,
             has: Vec::new(),
             action: None,
+            control: None,
         };
+        let mut used = 0;
+        if is_control(object.kind) {
+            let (json, more) = control(context, record, budget)?;
+            object.control = Some(json);
+            used = more;
+        }
         let mut at = 0;
         while let (Some(kind), Some(size)) = (record.u16(at), record.u16(at + 2)) {
             // a list has a size that is not true, and it is the last one
@@ -295,7 +305,7 @@ impl Drawing {
             at += 4 + usize::from(size);
         }
         self.objects.push((self.bytes.len(), object));
-        self.go_on(record.more(), budget)
+        self.go_on(&record.more()[used..], budget)
     }
 
     /// Excel 5.0 has no drawing: the place of a chart is in its object
@@ -313,6 +323,7 @@ impl Drawing {
             flags: 0,
             has: Vec::new(),
             action: None,
+            control: None,
         };
         self.objects.push((self.bytes.len(), object));
         Ok(())
@@ -488,6 +499,10 @@ impl Drawing {
             out.push_str(",\"action\":");
             quote(action, out);
         }
+        if let Some(control) = &object.control {
+            out.push_str(",\"control\":");
+            out.push_str(control);
+        }
         Some(object.kind)
     }
 
@@ -510,7 +525,7 @@ impl Drawing {
 }
 
 /// A formula that is only a cell or a name. It has its size before it
-fn formula(context: &Context, record: &Record, at: usize, budget: &mut Budget) -> Result<Option<String>> {
+pub fn formula(context: &Context, record: &Record, at: usize, budget: &mut Budget) -> Result<Option<String>> {
     let size = usize::from(record.u16(at).unwrap_or(0) & 0x7fff);
     let Some(tokens) = record.data.get(at + 6..at + 6 + size) else {
         return Ok(None);
