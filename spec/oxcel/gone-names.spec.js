@@ -351,7 +351,10 @@ describe('A warning says that a formula can be about another sheet', () => {
     });
     expect(file.formulas[0]).to.equal('Jan!A1+Jan!A2');
     expect(file.formulas.slice(-2)).to.deep.equal(['New!A1', 'New!A1']);
-    expect(warningsOf(workbook)).to.deep.equal([['formulas', undefined, 4, WRITTEN]]);
+    expect(warningsOf(workbook)).to.deep.equal([
+      ['formulas', 'New', 1, WRITTEN],
+      ['formulas', 'Feb', 1, WRITTEN],
+    ]);
   });
 
   it('if a stream has written the rules and links of a sheet before that', async () => {
@@ -369,18 +372,74 @@ describe('A warning says that a formula can be about another sheet', () => {
     expect(file.links.length).to.equal(2);
     expect(file.validations[0]).to.equal('Jan!A1>1');
     expect(file.rules).to.deep.equal(['Jan!A1>2']);
-    expect(warningsOf(workbook)).to.deep.equal([['formulas', undefined, 4, WRITTEN]]);
+    expect(warningsOf(workbook)).to.deep.equal([
+      ['formulas', 'New', 1, WRITTEN],
+      ['formulas', 'Two', 1, WRITTEN],
+    ]);
   });
 
-  it('but not if the sheet has its old name in the end, or nothing named it before', async () => {
+  it('for each of these alone, and not for a link to a page', async () => {
+    const formula = 'Jan!A1>1';
+    const style = {};
+    const uses = {
+      formula: out => (out.getCell('A1').value = {formula, result: 1}),
+      link: out => (out.getCell('A1').value = {text: 'go', hyperlink: '#Jan!A1'}),
+      validation: out => (out.getCell('A1').dataValidation = {type: 'custom', formulae: [formula]}),
+      rule: out => out.addConditionalFormatting({ref: 'A1', rules: [{type: 'expression', formulae: [formula], style}]}),
+      limit: out => {
+        const cfvo = [{type: 'min'}, {type: 'formula', value: 'Jan!A1'}];
+        const color = [{argb: 'FF000000'}, {argb: 'FFFFFFFF'}];
+        out.addConditionalFormatting({ref: 'A1', rules: [{type: 'colorScale', cfvo, color}]});
+      },
+      page: out => (out.getCell('A1').value = {text: 'go', hyperlink: 'https://example.com/#!/a'}),
+    };
+    const found = {};
+    for (const useStyles of [true, false]) {
+      for (const [name, use] of Object.entries(uses)) {
+        const {workbook} = await stream({useStyles}, writer => {
+          const [out, jan] = ['Out', 'Jan'].map(sheet => writer.addWorksheet(sheet));
+          use(out);
+          out.commit();
+          jan.name = 'New';
+        });
+        found[name] = warningsOf(workbook).length;
+      }
+      expect(found).to.deep.equal({formula: 1, link: 1, validation: 1, rule: 1, limit: 1, page: 0});
+    }
+  });
+
+  it('but not if no formula is about a sheet', async () => {
+    const {workbook} = await stream({}, writer => {
+      const [out, jan] = ['Out', 'Jan'].map(name => writer.addWorksheet(name));
+      out.addRow([{formula: 'A2+1', result: 1}, 'Jan!A1']).commit();
+      jan.name = 'New';
+      out.addRow([{formula: 'New!A1', result: 1}]).commit();
+    });
+    expect(workbook.warnings).to.deep.equal([]);
+  });
+
+  it('but not if the sheet has its old name in the end', async () => {
     const {workbook} = await stream({useStyles: true, useSharedStrings: true}, writer => {
       const [out, jan, feb] = ['Out', 'Jan', 'Feb'].map(name => writer.addWorksheet(name));
       out.addRow([{formula: 'Jan!A1', result: 1}]).commit();
       jan.name = 'New';
       feb.name = 'Mar';
       jan.name = 'Jan';
+      feb.name = 'Feb';
       out.addRow([{formula: 'Feb!A1', result: 1}]).commit();
     });
     expect(workbook.warnings).to.deep.equal([]);
+  });
+
+  it('and if a stream has written one with a name that the sheet had for some time', async () => {
+    const {workbook} = await stream({}, writer => {
+      const [out, jan, feb] = ['Out', 'Jan', 'Feb'].map(name => writer.addWorksheet(name));
+      feb.name = 'Mar';
+      jan.name = 'New';
+      out.addRow([{formula: 'New!A1', result: 1}]).commit();
+      jan.name = 'Jan';
+      feb.name = 'MAR';
+    });
+    expect(warningsOf(workbook)).to.deep.equal([['formulas', 'Jan', 1, WRITTEN]]);
   });
 });

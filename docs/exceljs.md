@@ -372,8 +372,9 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
   If you set it after some new names, the next one goes by the rule above too, and `workbook.warnings` gets an item at once
   if some formulas can be about another sheet.
 * In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
-  rules of the sheets that are committed after it. What is written already cannot change, so set the name first. If a
-  formula or a link says the old name, `writer.warnings` has an item for that after `commit`.
+  rules of the sheets that are committed after it. What is written already cannot change, so set the name first. If
+  there was a formula, rule or link about any sheet before that, it can say the old name, and `writer.warnings` has an
+  item with the name of the sheet after `commit`. oxcel does not look at which names they say, because that takes time.
 
 ## Access Worksheets[⬆](#contents)<!-- Link generated with jump2header -->
 ```javascript
