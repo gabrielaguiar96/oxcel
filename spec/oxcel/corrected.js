@@ -3,7 +3,9 @@
 const {ValueType} = require('exceljs-original/lib/doc/enums');
 const colCache = require('exceljs-original/lib/utils/col-cache');
 const utils = require('../../lib/utils/utils');
+const {isEmptyStyle} = require('../../lib/doc/cell');
 const NumFmtXform = require('../../lib/xlsx/xform/style/numfmt-xform');
+const StyleXform = require('../../lib/xlsx/xform/style/style-xform');
 
 const isNoNumber = value =>
   (typeof value === 'number' && !Number.isFinite(value)) || (value instanceof Date && Number.isNaN(+value));
@@ -116,6 +118,51 @@ const correct = load => {
       Object.defineProperty(prototype, key, property);
     }
   }
+
+  // a row with a style and without cells
+  const {prototype: docRow} = load('doc/row');
+  const rowModel = Object.getOwnPropertyDescriptor(docRow, 'model');
+  replace(rowModel, 'get', get => function() {
+    const model = get.call(this);
+    if (model || isEmptyStyle(this.style)) return model;
+    const {number, style, hidden, outlineLevel, collapsed} = this;
+    return {cells: [], number, min: 0, max: 0, height: this.height, style, hidden, outlineLevel, collapsed};
+  });
+  Object.defineProperty(docRow, 'model', rowModel);
+  // the range of the sheet is still the one of the cells and the heights
+  const {prototype: sheet} = load('doc/worksheet');
+  const Range = load('doc/range');
+  const sheetModel = Object.getOwnPropertyDescriptor(sheet, 'model');
+  replace(sheetModel, 'get', get => function() {
+    const model = get.call(this);
+    model.dimensions = new Range();
+    model.rows.forEach(({number, min, max, height}) => {
+      if (max || height) model.dimensions.expand(number, min, number, max);
+    });
+    return model;
+  });
+  Object.defineProperty(sheet, 'model', sheetModel);
+  replace(load('stream/xlsx/worksheet-writer').prototype, '_writeRow', writeRow => function(written) {
+    const isKept = !isEmptyStyle(written.style) && !written.hasValues;
+    return writeRow.call(this, isKept ? Object.create(written, {hasValues: {value: true}}) : written);
+  });
+
+  // quotePrefix
+  const Style = load('xlsx/xform/style/style-xform');
+  Style.prototype.parseOpen = StyleXform.prototype.parseOpen;
+  Style.prototype.render = StyleXform.prototype.render;
+  replace(Styles.prototype, 'getStyleModel', getStyleModel => function(id) {
+    const style = getStyleModel.call(this, id);
+    if (style && this.model.styles[id].quotePrefix) style.quotePrefix = true;
+    return style;
+  });
+  replace(Styles.prototype, 'addStyleModel', addStyleModel => function(model, cellType) {
+    this.isQuoted = model && model.quotePrefix;
+    return addStyleModel.call(this, model, cellType);
+  });
+  replace(Styles.prototype, '_addStyle', addStyle => function(style) {
+    return addStyle.call(this, this.isQuoted ? {...style, quotePrefix: true} : style);
+  });
 
   // number formats: what is a text, what is a date, and the ones of some languages
   Object.assign(load('utils/utils'), {isDateFmt: utils.isDateFmt, parseIsoDate: utils.parseIsoDate});
