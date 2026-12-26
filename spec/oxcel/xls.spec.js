@@ -624,7 +624,11 @@ describe('the .xls of Excel 97 to 2003', () => {
       for (let at = stream.indexOf(record(0x85).subarray(0, 2)); stream.readUInt16LE(at) === 0x85; at += 4 + stream.readUInt16LE(at + 2)) {
         stream.writeUInt32LE(first, at + 4);
       }
-      expect(await failure(X.container({Workbook: stream}))).to.match(/two sheets are in the same place/);
+      const workbook = await load(X.container({Workbook: stream}));
+      expect(workbook.worksheets.map(({rowCount}) => rowCount)).to.deep.equal(sheets.map((_, i) => (i ? 0 : 2000)));
+      // without the last one, nobody knows which place is that of another sheet
+      const less = stream.subarray(0, -X.BOF(0x10).length - X.EOF.length);
+      expect(await failure(X.container({Workbook: less}))).to.match(/two sheets are in the same place/);
     });
 
     it('500 files broken at random give a workbook or a clear error', async function() {

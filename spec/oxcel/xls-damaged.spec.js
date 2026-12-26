@@ -61,6 +61,29 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
       expect(cellsOf(workbook)).to.deep.equal(CELLS);
     });
 
+    it('that are in the place of another one, or of a chart in it', async () => {
+      const inner = [X.BOF(0x20), X.EOF];
+      const sheets = ['a', 'b', 'c'].map((name, i) => ({name, records: [...inner, X.number(0, 0, i)]}));
+      const good = X.stream({globals: GLOBALS, sheets});
+      const at = [0, 1, 2].map(i => good.indexOf(cat(u16(0x85, 9))) + 4 + i * 13);
+      const place = i => good.readUInt32LE(at[i]);
+      const change = (i, to) => {
+        const bytes = Buffer.from(good);
+        bytes.writeUInt32LE(to, at[i]);
+        return bytes;
+      };
+      const chart = place(0) + X.BOF(0x10).length;
+      for (const bytes of [change(1, place(0)), change(0, place(1)), change(1, chart)]) {
+        const workbook = await load(X.container({Workbook: bytes}));
+        expect(cellsOf(workbook)).to.deep.equal(CELLS);
+        expect(warningsOf(workbook)).to.deep.include(['repairs', 1]);
+      }
+      // without the end of the last one
+      const last = place(2) - good.length;
+      expect(await failure(X.container({Workbook: change(1, place(0)).subarray(0, last)}))).to.match(/two sheets are in the same place$/);
+      expect(await failure(X.container({Workbook: change(1, chart).subarray(0, last)}))).to.match(/a sheet is not where the file says$/);
+    });
+
     it('with a new name, if theirs is empty, cut or that of another one', async () => {
       const workbook = await load(three(sheets => sheets.forEach((sheet, i) => (sheet.name = ['Sheet1', 'SHEET1', ''][i]))));
       expect(cellsOf(workbook)).to.deep.equal({Sheet1: CELLS.a, Sheet2: CELLS.b, Sheet3: CELLS.c});
@@ -112,6 +135,18 @@ const open = (records, more) => load(X.file([X.number(0, 0, 1), ...records, X.nu
         expect(warningsOf(workbook), name).to.deep.equal([['repairs', 1]]);
       }
     });
+  });
+
+  it('knows records that newer programs write', async () => {
+    for (const kind of [0x8c8, 0x8ff]) {
+      const workbook = await open([record(kind, u16(kind, 0), Buffer.alloc(16))]);
+      expect(warningsOf(workbook)).to.deep.equal([]);
+    }
+    // it has no place for a cell
+    expect(warningsOf(await open([record(0x4aaa, Buffer.alloc(16, 0xff))]))).to.deep.equal([['repairs', 1]]);
+    // and a text of a formula that has none
+    const workbook = await open([X.formula(0, 1, u8(0x1e, 1, 0)), record(0x207, X.text16('abc'))]);
+    expect(cellsOf(workbook).Sheet1).to.deep.equal({A1: '1', B1: 0, A2: '2'});
   });
 
   it('reads a formula with the number that its record had before Excel 5.0', async () => {

@@ -32,17 +32,47 @@ pub struct Records<'a> {
     pub is_over: bool,
 }
 
-/// The size of a record that has always the same one. Some programs write one byte more for a boolean
+/// What is known of the records with a low number: the size, if it is always the same, and whether it
+/// is one of the rows and the cells
+const IS_OF_CELLS: u8 = 0x80;
+static ABOUT: [u8; 0x500] = {
+    let mut about = [0; 0x500];
+    // the formulas, their texts and the lists of cells have any size
+    let of_cells = [
+        0x0006, 0x0021, 0x00bd, 0x00be, 0x00d6, 0x00d7, 0x00fd, 0x0200, 0x0201, 0x0203, 0x0204, 0x0205, 0x0206, 0x0207, 0x0208, 0x0221,
+        0x0236, 0x027e, 0x0406, 0x04bc,
+    ];
+    let mut i = 0;
+    while i < of_cells.len() {
+        about[of_cells[i]] = IS_OF_CELLS;
+        i += 1;
+    }
+    about[0x00e0] = 20;
+    about[0x0208] |= 16;
+    about[0x0203] |= 14;
+    about[0x027e] |= 10;
+    about[0x00fd] |= 10;
+    about[0x0205] |= 8;
+    about[0x0201] |= 6;
+    about
+};
+
+fn about(kind: u16) -> u8 {
+    ABOUT.get(usize::from(kind)).copied().unwrap_or(0)
+}
+
+/// The rows and the cells of a sheet, what belongs to them, and the record before them
+pub fn is_of_cells(kind: u16) -> bool {
+    about(kind) & IS_OF_CELLS != 0
+}
+
+/// The size of a record that has always the same one
 pub fn size_of(kind: u16, is_biff8: bool) -> Option<usize> {
-    Some(match kind {
-        0x00e0 if is_biff8 => 20,
-        0x00e0 | 0x0208 => 16,
-        0x0203 => 14,
-        0x027e | 0x00fd => 10,
-        0x0205 => 8,
-        0x0201 => 6,
-        _ => return None,
-    })
+    match about(kind) & !IS_OF_CELLS {
+        0 => None,
+        20 if !is_biff8 => Some(16),
+        size => Some(size.into()),
+    }
 }
 
 impl<'a> Records<'a> {
@@ -62,28 +92,39 @@ impl<'a> Records<'a> {
         let from = self.at + 4;
         let size = usize::from(u16_at(self.stream, self.at + 2)?);
         let mut end = from + size;
-        if let Some(right) = size_of(kind, self.is_biff8).filter(|right| *right != size && (kind, size) != (0x0205, 9)) {
+        let right = size_of(kind, self.is_biff8);
+        // that of a text or a formula is known only in part
+        if right != Some(size) && (right.is_some() || size > LONGEST || is_of_cells(kind)) {
+            end = self.right_end(kind, from, size, right)?;
+        }
+        let data = self.stream.get(from..end)?;
+        self.at = from + data.len();
+        Some((kind, data))
+    }
+
+    /// Where a record ends that may have a wrong length. Nothing if nobody knows
+    fn right_end(&mut self, kind: u16, from: usize, size: usize, right: Option<usize>) -> Option<usize> {
+        let end = from + size;
+        if let Some(right) = right {
+            // some programs write one byte more for a boolean
+            if (kind, size) == (0x0205, 9) {
+                return Some(end);
+            }
             // A longer one may have the records after it inside. If not, and if a shorter one is only
             // cut, the next record is where it says
             let is_good = self.is_start(end, usize::MAX);
             if (size > right || !is_good) && self.is_start(from + right, LONGEST) {
                 self.repairs += 1;
-                end = from + right;
-            } else if size > right && (!is_good || kind != 0x00e0) {
-                self.is_broken = true;
+                return Some(from + right);
             }
+            self.is_broken = size > right && (!is_good || kind != 0x00e0);
         } else if self.has_cell(kind, from, size) {
             self.repairs += 1;
-            end = from + self.own_size(kind, from);
-        } else if size > LONGEST && !self.is_start(end, usize::MAX) {
-            self.is_broken = true;
+            return Some(from + self.own_size(kind, from));
+        } else {
+            self.is_broken = size > LONGEST && !self.is_start(end, usize::MAX);
         }
-        if self.is_broken {
-            return None;
-        }
-        let data = self.stream.get(from..end)?;
-        self.at = from + data.len();
-        Some((kind, data))
+        (!self.is_broken).then_some(end)
     }
 
     /// How long a cell with a formula or a text says that it is, without what may come after them
@@ -154,8 +195,13 @@ impl<'a> Iterator for Records<'a> {
     }
 }
 
-/// If a record of a workbook may have this number. MS-XLS 2.3, and those of older programs
-pub fn is_known(kind: u16) -> bool {
+/// If no record of a workbook has this number: MS-XLS 2.3, and those of older programs. The newer
+/// ones say their number once more
+pub fn is_strange(r: &Record) -> bool {
+    !is_known(r.kind) && !((0x0800..0x0900).contains(&r.kind) && r.u16(0) == Some(r.kind))
+}
+
+fn is_known(kind: u16) -> bool {
     matches!(
         kind,
         0x0003..=0x0004 | 0x0006 | 0x000a | 0x000c..=0x001d | 0x0021..=0x0023 | 0x0026..=0x002b | 0x002f | 0x0031
@@ -169,31 +215,22 @@ pub fn is_known(kind: u16) -> bool {
             | 0x01c0..=0x01c2 | 0x0200..=0x0201 | 0x0203..=0x0208 | 0x020b | 0x0221 | 0x0225 | 0x0236 | 0x023e
             | 0x027e | 0x0293 | 0x02ac | 0x0406 | 0x0418 | 0x041e | 0x043c | 0x04bc | 0x0800..=0x0810
             | 0x0812..=0x0813 | 0x0850..=0x085a | 0x0862..=0x0868 | 0x086a..=0x086c | 0x0871..=0x0872
-            | 0x0874..=0x087f | 0x0884..=0x0890 | 0x0892..=0x089f | 0x08a3..=0x08a7 | 0x08c8..=0x08cb | 0x08d6
+            | 0x0874..=0x087f | 0x0884..=0x0890 | 0x0892..=0x089f | 0x08a3..=0x08a7
             | 0x1001..=0x1003 | 0x1006..=0x1007 | 0x1009..=0x100d | 0x1014..=0x1022 | 0x1024..=0x1027
             | 0x1032..=0x1035 | 0x103a | 0x103c..=0x1041 | 0x1043..=0x1046 | 0x1048 | 0x104a..=0x104b
             | 0x104e..=0x1055 | 0x1057..=0x1058 | 0x105b..=0x105d | 0x105f..=0x1068
     )
 }
 
-/// If a record with these many bytes after a cell cannot be what it says. Then it is a cell too, or a
-/// row, and its number is wrong
-pub fn is_impossible(kind: u16, size: usize) -> bool {
+/// If a record after a cell cannot be what it says. It may be a cell with a wrong number
+pub fn is_impossible(r: &Record) -> bool {
     // these are in the workbook, in a chart, in a pivot table or in a drawing, or have two bytes
     let is_of_others = matches!(
-        kind,
+        r.kind,
         0x0017 | 0x0018 | 0x0031 | 0x0042 | 0x005c | 0x0085 | 0x008c | 0x0092 | 0x00c5..=0x00d3 | 0x00d5 | 0x00e0..=0x00e3
             | 0x00eb | 0x00ed | 0x00f0..=0x00f9 | 0x00fb | 0x00fc | 0x00ff | 0x0293 | 0x041e | 0x1001..=0x1064
     );
-    size >= 6 && (!is_known(kind) || is_of_others || least(kind, true) == 2)
-}
-
-/// The rows and the cells of a sheet, what belongs to them, and the record before them
-pub fn is_of_cells(kind: u16) -> bool {
-    matches!(
-        kind,
-        0x0006 | 0x0021 | 0x00bd | 0x00be | 0x00d6 | 0x00d7 | 0x00fd | 0x0200 | 0x0201 | 0x0203..=0x0208 | 0x0221 | 0x0236 | 0x027e | 0x0406 | 0x04bc
-    )
+    r.data.len() >= 6 && (is_strange(r) || is_of_others || least(r.kind, true) == 2)
 }
 
 /// How many bytes a record has at least, in the files of Excel and of other programs. Not for those

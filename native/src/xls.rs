@@ -19,7 +19,7 @@ use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_macros;
 use crate::xls_props;
-use crate::xls_records::{is_impossible, is_known, is_of_cells, least, size_of, Known, Reader, Record, Records};
+use crate::xls_records::{is_impossible, is_of_cells, is_strange, least, size_of, Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_text::{hex, quote, CodePage};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +29,8 @@ const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
 /// the points of a shape of Excel 5.0
 const COORDINATES: u16 = 0x00a9;
+/// No record has a higher number. An old program may have one below it that nobody knows
+const LAST_KIND: u16 = 0x10ff;
 /// as many as an .xlsx has
 const MAX_COLS: u16 = 16384;
 
@@ -77,10 +79,10 @@ pub struct Sheet {
 }
 
 fn damaged<T>(what: &str) -> Result<T> {
-    Err(Fail::Damaged(Damage {
+    Err(Fail::Damaged(Box::new(Damage {
         what: what.to_string(),
         ..Damage::default()
-    }))
+    })))
 }
 
 pub fn need<T>(value: Option<T>, what: &str) -> Result<T> {
@@ -91,11 +93,11 @@ pub fn need<T>(value: Option<T>, what: &str) -> Result<T> {
 }
 
 fn damaged_at<T>(what: &str, cell: (u16, u16)) -> Result<T> {
-    Err(Fail::Damaged(Damage {
+    Err(Fail::Damaged(Box::new(Damage {
         what: what.to_string(),
         cell: Some(cell),
         part: None,
-    }))
+    })))
 }
 
 /// The next record. There is always one until the end of a sheet and of the workbook
@@ -267,8 +269,19 @@ impl Context {
 /// The workbook of these bytes. `only` has the places of the sheets that somebody wants. The others
 /// are there without cells
 pub fn read(input: &[u8], limits: Limits, only: Option<&[u32]>) -> Result<Workbook> {
-    let mut budget = budget(input, limits);
-    with_stream(input, |stream, container| workbook(stream, container, limits, only, &mut budget))
+    with_stream(input, |stream, container| {
+        // Where all the sheets start costs time. If all of them are read, each one ends where the next
+        // one starts, and only if not, they are read once more
+        let read = |is_careful| workbook(stream, container, limits, only, is_careful, &mut budget(input, limits));
+        if only.is_none() {
+            match read(false) {
+                Ok(Some(workbook)) => return Ok(workbook),
+                Ok(None) | Err(Fail::Damaged(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        need(read(true)?, "a sheet is not where the file says")
+    })
 }
 
 pub struct SheetName {
@@ -284,7 +297,7 @@ pub struct SheetName {
 pub fn sheets(input: &[u8], limits: Limits) -> Result<(Vec<SheetName>, bool)> {
     let mut budget = budget(input, limits);
     with_stream(input, |stream, container| {
-        let mut globals = globals(stream, container.is_none(), true, &mut budget)?;
+        let mut globals = globals(stream, container.is_none(), true, true, &mut budget)?;
         // those of Excel 4.0 are in a sheet, and those of Excel 95 have one too
         let has_macros = globals.bounds.iter().any(|bound| !matches!(bound.kind, 0 | 2))
             || container.is_some_and(|container| MACROS.iter().any(|name| is_folder(container, name)));
@@ -396,9 +409,10 @@ fn workbook(
     container: Option<&Container>,
     limits: Limits,
     only: Option<&[u32]>,
+    is_careful: bool,
     budget: &mut Budget,
-) -> Result<Workbook> {
-    let mut globals = globals(stream, container.is_none(), false, budget)?;
+) -> Result<Option<Workbook>> {
+    let mut globals = globals(stream, container.is_none(), false, is_careful, budget)?;
     let mut macros = None;
     let mut signature = None;
     let mut attached = Vec::new();
@@ -421,7 +435,15 @@ fn workbook(
     // could be read again for each of many thousands of sheets
     let mut left = stream.len() * 2 + (64 << 10);
     let bounds = std::mem::take(&mut globals.bounds);
-    let places = std::mem::take(&mut globals.places);
+    let globals_are_bare = globals.is_bare;
+    let Some(starts) = starts(&bounds, stream, is_careful, &mut globals)? else {
+        return Ok(None);
+    };
+    let known: HashSet<usize> = starts.iter().copied().collect();
+    let is_lost = |at: usize| !is_careful && !globals_are_bare && is_shown(stream, at) && !known.contains(&at);
+    if is_lost(globals.end) {
+        return Ok(None);
+    }
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
             0 | 2 => {}
@@ -438,17 +460,13 @@ fn workbook(
             }
             continue;
         }
-        let mut at = bound.at;
-        if !is_sheet(stream, at) {
-            // they are in the order of the list, unless another program wrote the file
-            if let Some(place) = places.get(index).filter(|_| places.len() == bounds.len()) {
-                at = *place;
-                globals.not_read.add("repairs", 1);
-            }
-        }
+        let at = starts[index];
         let mut records = Records::new(stream, at, globals.context.is_biff8);
         let sheet = sheet(&mut globals, &mut records, index, bound, limits, budget)
             .map_err(|fail| in_sheet(fail, &globals.context.sheets[index], at, &records))?;
+        if is_lost(records.at) {
+            return Ok(None);
+        }
         globals.not_read.add("repairs", records.repairs);
         let used = records.at.saturating_sub(at);
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
@@ -473,7 +491,7 @@ fn workbook(
         None => meta.push_str("{}"),
     }
     meta.push('}');
-    Ok(Workbook {
+    Ok(Some(Workbook {
         meta,
         strings: globals.strings,
         runs: globals.runs,
@@ -483,7 +501,39 @@ fn workbook(
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
         attached,
-    })
+    }))
+}
+
+/// Where each sheet starts. If the file says a wrong place, it is found. Nothing if that needs all the
+/// places, and they are not known yet
+fn starts(bounds: &[Bound], stream: &[u8], is_careful: bool, g: &mut Globals) -> Result<Option<Vec<usize>>> {
+    let places = std::mem::take(&mut g.places);
+    let mut times: HashMap<usize, usize> = HashMap::new();
+    bounds.iter().for_each(|bound| *times.entry(bound.at).or_default() += 1);
+    let mut starts = Vec::with_capacity(bounds.len());
+    for (index, bound) in bounds.iter().enumerate() {
+        // they are in the order of the list, unless another program wrote the file
+        let usual = places.get(index).filter(|_| places.len() == bounds.len());
+        // a chart in a sheet starts like one
+        let is_inside = places.last().is_some_and(|last| bound.at <= *last) && places.binary_search(&bound.at).is_err();
+        let is_wrong = is_inside || !is_sheet(stream, bound.at) || times[&bound.at] > 1 && usual != Some(&bound.at);
+        if is_wrong && !is_careful {
+            return Ok(None);
+        }
+        starts.push(match usual {
+            Some(place) if is_wrong => {
+                g.not_read.add("repairs", 1);
+                *place
+            }
+            _ if is_inside && is_sheet(stream, bound.at) => return damaged("a sheet is not where the file says"),
+            _ => bound.at,
+        });
+    }
+    let count = starts.iter().collect::<HashSet<_>>().len();
+    if count < starts.len() {
+        return damaged("two sheets are in the same place");
+    }
+    Ok(Some(starts))
 }
 
 /// BIFF8, or the one before. The others are too old
@@ -528,6 +578,11 @@ fn is_cut(r: &Record, is_biff8: bool) -> bool {
 /// If a sheet, a chart or macros start here
 fn is_sheet(stream: &[u8], at: usize) -> bool {
     stream.get(at..at.saturating_add(2)) == Some(&BOF.to_le_bytes()[..])
+}
+
+/// If it is a sheet, a chart or macros. Some programs write others that Excel does not have in its list
+fn is_shown(stream: &[u8], at: usize) -> bool {
+    is_sheet(stream, at) && matches!(u16_at(stream, at + 6), Some(0x10 | 0x20 | 0x40))
 }
 
 /// Where the sheets start, from the end of the workbook on. A chart in a sheet is a part of it
@@ -576,6 +631,7 @@ fn globals<'a>(
     stream: &'a [u8],
     may_be_bare: bool,
     only_sheets: bool,
+    is_careful: bool,
     budget: &mut Budget,
 ) -> Result<Globals<'a>> {
     let mut records = Records::new(stream, 0, true);
@@ -627,9 +683,9 @@ fn globals<'a>(
         }
         let r = next(&mut records, "the end of the workbook is not there")?;
         let (before, size) = std::mem::replace(&mut previous, (r.kind, r.data.len()));
-        if !is_known(r.kind) {
+        if is_strange(&r) {
             formats_in_doubt.has_lost_format = true;
-            g.not_read.add("repairs", 1);
+            g.not_read.add("repairs", usize::from(r.kind > LAST_KIND));
         }
         // the end, a password, the code page and a sheet
         if only_sheets && !matches!(r.kind, EOF | 0x002f | 0x0042 | 0x0085) {
@@ -896,11 +952,9 @@ fn globals<'a>(
     if has_user && !has_page && !is_biff8 {
         return damaged("the kind of its characters is not there");
     }
-    if !is_bare {
+    if !is_bare && is_careful {
         g.places = substreams(stream, g.end, is_biff8);
-        // sheets, charts and macros. Some programs write others that Excel does not show
-        let is_shown = |at: &&usize| matches!(u16_at(stream, **at + 6), Some(0x10 | 0x20 | 0x40));
-        if g.places.iter().filter(is_shown).count() > g.bounds.len() {
+        if g.places.iter().filter(|at| is_shown(stream, **at)).count() > g.bounds.len() {
             return damaged("a sheet is not in the list of sheets");
         }
     }
@@ -1316,16 +1370,18 @@ impl Cells<'_> {
         Ok(())
     }
 
-    /// If a cell would be after the last one and before this record
-    fn is_next(&self, cell: (u16, u16), r: &Record) -> bool {
-        let last = self.rows.last().copied().zip(self.cols.last().copied());
-        last.is_none_or(|last| last < cell)
-            && match r.kind {
-                0x0006 | 0x00bd | 0x00be | 0x00d6 | 0x00fd | 0x0201 | 0x0203..=0x0206 | 0x027e | 0x0406 => {
-                    r.u16(0).zip(r.u16(2)).is_some_and(|next| cell < next)
-                }
-                _ => last.is_some_and(|last| last.0 == cell.0),
+    fn last(&self) -> Option<(u16, u16)> {
+        self.rows.last().copied().zip(self.cols.last().copied())
+    }
+
+    /// If a cell would be before this record
+    fn is_before(&self, cell: (u16, u16), r: &Record) -> bool {
+        match r.kind {
+            0x0006 | 0x00bd | 0x00be | 0x00d6 | 0x00fd | 0x0201 | 0x0203..=0x0206 | 0x027e | 0x0406 => {
+                r.u16(0).zip(r.u16(2)).is_some_and(|next| cell < next)
             }
+            _ => self.last().is_some_and(|last| last.0 == cell.0),
+        }
     }
 
     fn sort(&mut self) {
@@ -1524,21 +1580,20 @@ fn sheet<'a>(
         let before = std::mem::replace(&mut previous, r.kind);
         if is_of_cells(r.kind) {
             let is_whole = r.more().is_empty() || !matches!(r.kind, 0x00bd | 0x00be) && size_of(r.kind, g.context.is_biff8).is_none();
-            if !is_whole || gap.take().is_some_and(|cell| cells.is_next(cell, &r)) {
+            if !is_whole || gap.take().is_some_and(|cell| cells.is_before(cell, &r)) {
                 return damaged(NOT_CELL);
             }
         } else {
             gap = None;
-            if is_of_cells(before) {
-                if is_impossible(r.kind, r.data.len()) {
+            // merged cells, links, comments and what a program for data writes have a place too
+            if is_of_cells(before) && !matches!(r.kind, 0x00e5 | 0x01b8 | 0x0800 | 0x001c | 0x1065) {
+                let as_cell = place(&r).ok().filter(|(_, style)| g.is_bare || u32::from(*style) < g.styles);
+                gap = as_cell.map(|(cell, _)| cell).filter(|cell| cells.last().is_none_or(|last| last < *cell));
+                if gap.is_some() && is_impossible(&r) {
                     return damaged(NOT_CELL);
                 }
-                // merged cells, links, comments and what a program for data writes have a place too
-                let has_place = matches!(r.kind, 0x00e5 | 0x01b8 | 0x0800 | 0x001c | 0x1065);
-                let as_cell = place(&r).ok().filter(|(_, style)| !has_place && u32::from(*style) < g.styles);
-                gap = as_cell.map(|(cell, _)| cell);
             }
-            not_read.add("repairs", usize::from(r.kind != 0 && !is_known(r.kind)));
+            not_read.add("repairs", usize::from(r.kind > LAST_KIND));
         }
         match r.kind {
             EOF if !r.data.is_empty() => return damaged(WRONG_END),
@@ -1641,7 +1696,7 @@ fn sheet<'a>(
                     let text = if text.contains('&') { text.replace('&', "&amp;") } else { text };
                     cells.values[at] = budget.push(&mut strings, &text)?;
                     cells.types[at] = RESULT | FORMULA;
-                } else {
+                } else if cells.types.last().is_none_or(|kind| kind & FORMULA == 0) {
                     return damaged("a text is not that of a formula");
                 }
             }
