@@ -1,6 +1,7 @@
 //! xlsx to packed sheets. Same rules as lib/engine/js-read.js: it knows the XML that spreadsheets
 //! really have. What it does not know it refuses, or it gives the text of the cell for ExcelJS.
 use crate::kinds::*;
+use memchr::memmem::Finder;
 use memchr::{memchr, memmem};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -26,6 +27,13 @@ impl Texts {
         self.text.push_str(text);
         self.ends.push(self.at);
         self.ends.len() - 1
+    }
+
+    /// a text of `units` UTF-16 units
+    fn push_known(&mut self, text: &str, units: usize) {
+        self.at += units as u32;
+        self.text.push_str(text);
+        self.ends.push(self.at);
     }
 
     fn append(&mut self, other: Texts) {
@@ -280,6 +288,111 @@ fn text_end(bytes: &[u8], close: usize, name: u8) -> Result<(usize, bool)> {
     ))
 }
 
+/// The number at the start of `bytes`, and how long it is. Only numbers that need no rounding: the
+/// digits and the power of ten are exact, so the division gives the nearest number
+fn short_number(bytes: &[u8]) -> Option<(f64, usize)> {
+    const POWERS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let negative = bytes.first() == Some(&b'-');
+    let from = usize::from(negative);
+    let mut n = 0u64;
+    let mut i = from;
+    let mut point = None;
+    // 15 digits, and the point
+    for byte in bytes[from..].iter().take(17) {
+        let digit = byte.wrapping_sub(b'0');
+        if digit < 10 {
+            n = n * 10 + u64::from(digit);
+        } else if *byte == b'.' && point.is_none() {
+            point = Some(i);
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let digits = i - from - usize::from(point.is_some());
+    if digits == 0 || digits > 15 {
+        return None;
+    }
+    let mut value = n as f64;
+    if let Some(point) = point {
+        value /= POWERS[i - point - 1];
+    }
+    Some((if negative { -value } else { value }, i))
+}
+
+struct QuickCell {
+    end: usize,
+    col: u32,
+    style: u32,
+    kind: u8,
+    value: f64,
+}
+
+/// The cells that nearly every file is made of: `<c r="A1" s="1" t="s"><v>1</v></c>` with a number
+/// or a shared string, or without a value. None for all others. `digits` is the number of the row
+fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
+    let mut rest = bytes[start..].strip_prefix(b"<c r=\"")?;
+    let mut col = 0;
+    let mut letters = 0;
+    while let [letter @ b'A'..=b'Z', after @ ..] = rest {
+        col = col * 26 + u32::from(letter - b'A') + 1;
+        letters += 1;
+        rest = after;
+        if letters > 3 {
+            return None;
+        }
+    }
+    rest = rest.strip_prefix(digits)?.strip_prefix(b"\"")?;
+    if col == 0 || col > 16384 {
+        return None;
+    }
+    let mut style = 0;
+    if let Some(mut after) = rest.strip_prefix(b" s=\"") {
+        let mut n = 0;
+        while let [digit @ b'0'..=b'9', next @ ..] = after {
+            style = style * 10 + u32::from(digit - b'0');
+            n += 1;
+            after = next;
+            if n > 9 {
+                return None;
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        rest = after.strip_prefix(b"\"")?;
+    }
+    let mut kind = NUMBER;
+    if let Some(after) = rest.strip_prefix(b" t=\"s\"") {
+        kind = SHARED;
+        rest = after;
+    } else if let Some(after) = rest.strip_prefix(b" t=\"n\"") {
+        rest = after;
+    }
+    let mut value = 0.0;
+    if let Some(after) = rest.strip_prefix(b"/>") {
+        kind = EMPTY;
+        rest = after;
+    } else {
+        let text = rest.strip_prefix(b"><v>")?;
+        let (number, length) = short_number(text)?;
+        if kind == SHARED && (length > 9 || !text[..length].iter().all(u8::is_ascii_digit)) {
+            return None;
+        }
+        value = number;
+        rest = text[length..].strip_prefix(b"</v></c>")?;
+    }
+    Some(QuickCell {
+        end: bytes.len() - rest.len(),
+        col,
+        style,
+        kind,
+        value,
+    })
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum T {
     Number,
@@ -306,6 +419,7 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
     s.values.reserve(guess);
     s.styles.reserve(guess);
     let mut row = 0;
+    let mut digits: &[u8] = b"";
     let mut cells_in_row = 0;
     let mut i = 0;
 
@@ -326,7 +440,10 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
             let mut keep = false;
             attributes(tag, |name, value| {
                 match name {
-                    b"r" => number = to_integer(value),
+                    b"r" => {
+                        number = to_integer(value);
+                        digits = value;
+                    }
                     b"ht" | b"hidden" | b"s" | b"outlineLevel" => keep = true,
                     _ => {}
                 }
@@ -348,7 +465,15 @@ fn parse_rows(bytes: &[u8], limits: Limits) -> Result<Sheet> {
         } else if rest.starts_with(b"</row>") && row > 0 {
             i += 6;
         } else if rest.len() > 2 && rest[1] == b'c' && ends_name(rest[2]) && row > 0 {
-            i = parse_cell(bytes, i, row, limits.is_stream, &mut s)?;
+            if let Some(cell) = quick_cell(bytes, i, digits) {
+                s.cols.push(cell.col);
+                s.types.push(cell.kind);
+                s.values.push(cell.value);
+                s.styles.push(cell.style);
+                i = cell.end;
+            } else {
+                i = parse_cell(bytes, i, row, limits.is_stream, &mut s)?;
+            }
             cells_in_row += 1;
             if limits.max_cols > 0 && cells_in_row > limits.max_cols {
                 return Err(Fail::Error(format!(
@@ -609,7 +734,9 @@ fn split<'a>(bytes: &'a [u8], tag: &[u8], count: usize) -> Vec<&'a [u8]> {
     let mut from = 0;
     let mut p = step;
     while p < bytes.len() {
-        let Some(at) = finder.find(&bytes[p..]) else { break };
+        let Some(at) = finder.find(&bytes[p..]) else {
+            break;
+        };
         pieces.push(&bytes[from..p + at]);
         from = p + at;
         p = from + step;
@@ -703,10 +830,57 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
     Ok(all)
 }
 
+/// The strings that nearly every file is made of, from `i` on: `<si><t>text</t></si>`, one after
+/// the other, with a text that needs no change. Gives where they end
+fn quick_strings(xml: &str, mut i: usize, out: &mut Texts) -> usize {
+    let bytes = xml.as_bytes();
+    loop {
+        let Some(rest) = bytes[i..].strip_prefix(b"<si><t") else {
+            return i;
+        };
+        let Some(rest) = rest
+            .strip_prefix(b">")
+            .or_else(|| rest.strip_prefix(b" xml:space=\"preserve\">"))
+        else {
+            return i;
+        };
+        let from = bytes.len() - rest.len();
+        let Some(length) = memchr(b'<', rest) else {
+            return i;
+        };
+        if !rest[length..].starts_with(b"</t></si>") {
+            return i;
+        }
+        let text = &rest[..length];
+        // controls, entities, ]]>, U+FFFE and _x000D_: maybe there is nothing, but `decode` knows
+        let odd = text.iter().fold(false, |odd, b| {
+            odd | (*b < b' ') | (*b == b'&') | (*b == b']') | (*b == b'_') | (*b == 0xef)
+        });
+        if odd {
+            return i;
+        }
+        let more = text.iter().fold(0u32, |n, b| n + u32::from(b & 0xc0 == 0x80));
+        let units = match more {
+            0 => length,
+            _ => length - more as usize + text.iter().filter(|b| **b >= 0xf0).count(),
+        };
+        out.push_known(&xml[from..from + length], units);
+        i = from + length + 9;
+    }
+}
+
 fn parse_strings(bytes: &[u8]) -> Result<Strings> {
+    let xml = std::str::from_utf8(bytes).ok();
     let mut out = Strings::default();
     let mut i = 0;
-    while let Some(at) = memmem::find(&bytes[i..], b"<si") {
+    let (open_tag, close_tag, code) = (Finder::new("<si"), Finder::new("</si>"), Finder::new("_x"));
+    loop {
+        if let Some(xml) = xml {
+            i = quick_strings(xml, i, &mut out.strings);
+        }
+        let Some(at) = open_tag.find(&bytes[i..]) else {
+            break;
+        };
         if i == 0 {
             out.head = lossy(&bytes[..at]);
         } else {
@@ -723,14 +897,12 @@ fn parse_strings(bytes: &[u8]) -> Result<Strings> {
             i = open + 1;
             continue;
         }
-        let Some(at) = memmem::find(&bytes[open..], b"</si>") else {
+        let Some(at) = close_tag.find(&bytes[open..]) else {
             return refuse("cut shared strings");
         };
         let close = open + at;
         // almost always <si><t>text</t></si>
-        match simple_text(&bytes[open + 1..close])
-            .filter(|text| open == i + 3 && memmem::find(text, b"_x").is_none())
-        {
+        match simple_text(&bytes[open + 1..close]).filter(|text| open == i + 3 && code.find(text).is_none()) {
             Some(text) => {
                 out.strings.push(&decode(text)?);
             }
@@ -822,4 +994,36 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
             Ok((entry.name, content))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_numbers_are_the_nearest_ones() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for i in 0..5_000_000u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let digits = (state % 10u64.pow(1 + (i % 17) as u32)).to_string();
+            let point = (state >> 40) as usize % (digits.len() + 2);
+            let sign = if state & 64 == 0 { "" } else { "-" };
+            let text = match point <= digits.len() {
+                true => format!("{sign}{}.{}", &digits[..point], &digits[point..]),
+                false => format!("{sign}{digits}"),
+            };
+            if let Some((n, length)) = short_number(format!("{text}<").as_bytes()) {
+                assert_eq!(length, text.len(), "{text}");
+                assert_eq!(n.to_bits(), text.parse::<f64>().unwrap().to_bits(), "{text}");
+            } else {
+                assert!(digits.len() > 15 || digits.is_empty(), "{text}");
+            }
+        }
+        for text in ["", "-", ".", "-.", "+1", "a", "<"] {
+            assert!(short_number(text.as_bytes()).is_none(), "{text}");
+        }
+        assert_eq!(short_number(b"1e5<").map(|(_, length)| length), Some(1));
+    }
 }

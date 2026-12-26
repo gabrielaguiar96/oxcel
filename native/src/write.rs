@@ -70,10 +70,32 @@ fn put_integer(out: &mut Vec<u8>, n: impl itoa::Integer) {
     out.extend_from_slice(itoa::Buffer::new().format(n).as_bytes());
 }
 
+/// The absolute value times 100, if two digits after the point say all about it. Money is like this,
+/// and it is faster than the shortest text of any number. Up to 2^43 no two of these numbers are the
+/// same f64, and no shorter text gives the same one
+fn to_cents(n: f64) -> Option<u64> {
+    let n = n.abs();
+    if !(0.01..8e12).contains(&n) {
+        return None;
+    }
+    let cents = (n * 100.0 + 0.5) as u64;
+    (cents as f64 / 100.0 == n).then_some(cents)
+}
+
 /// as String(n) in JavaScript
 fn put_number(out: &mut Vec<u8>, n: f64) {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         put_integer(out, n as i64);
+    } else if let Some(cents) = to_cents(n) {
+        if n.is_sign_negative() {
+            out.push(b'-');
+        }
+        put_integer(out, cents / 100);
+        let (ten, one) = (cents / 10 % 10, cents % 10);
+        out.extend_from_slice(&[b'.', b'0' + ten as u8]);
+        if one > 0 {
+            out.push(b'0' + one as u8);
+        }
     } else {
         out.extend_from_slice(ryu_js::Buffer::new().format(n).as_bytes());
     }
@@ -353,6 +375,7 @@ impl Sheet<'_> {
                     (EMPTY, _) => {}
                     (RESULT, _) => escape(out, self.strings[value as usize]),
                     (SHARED, Some(ids)) => put_integer(out, ids[value as usize]),
+                    (SHARED, None) => put_integer(out, value as u32),
                     _ => put_number(out, value),
                 }
                 mark.end = out.len();
@@ -529,4 +552,61 @@ pub fn write(mut parts: Vec<(String, Data)>, level: u32) -> Result<Vec<u8>> {
         })
         .collect();
     zip::build(files, level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn random(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn numbers_are_as_in_javascript() {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        let mut check = |n: f64| {
+            let mut out = vec![];
+            put_number(&mut out, n);
+            assert_eq!(
+                std::str::from_utf8(&out).unwrap(),
+                ryu_js::Buffer::new().format(n)
+            );
+        };
+        for i in 0..3_000_000u64 {
+            let bits = random(&mut state);
+            let cents = (bits >> (12 + i % 50)) as f64 / 100.0;
+            for n in [
+                cents,
+                f64::from_bits(cents.to_bits() + 1),
+                f64::from_bits(cents.to_bits().max(1) - 1),
+            ] {
+                check(n);
+                check(-n);
+            }
+            let n = f64::from_bits(bits);
+            if n.is_finite() {
+                check(n);
+            }
+        }
+        for n in [
+            0.0,
+            -0.0,
+            0.01,
+            0.001,
+            0.009999999999999998,
+            8e12,
+            7999999999999.99,
+            8000000000000.01,
+            1e15,
+            1e21,
+            1e-7,
+        ] {
+            // ryu_js says 0 for -0 too
+            check(n);
+        }
+    }
 }
