@@ -231,6 +231,44 @@ describe('damaged files', function() {
       }
     });
 
+    it('finds an error in the middle of a part that it only keeps', async () => {
+      for (const name of ['xl/charts/chart1.xml', 'xl/pivotTables/pivotTable1.xml', 'xl/slicers/slicer1.xml']) {
+        const broken = text(all[name]).replace(/(<[^?!][^<]*)</, '$1</nope><');
+        const {warnings} = await load(await change(all, {[name]: broken}));
+        expect(warnings.map(({message}) => message).join()).to.contain(`${name} cannot be read`);
+      }
+    });
+
+    it('opens if a part cannot be unpacked', async () => {
+      const {build, chart, chartFrame, anchor, drawing, rels, types} = require('./package'); // eslint-disable-line global-require
+      const buffer = await build({
+        sheets: [{name: 'Data'}, {name: 'Chart', chartsheet: true, drawing: '../drawings/drawing1.xml'}],
+        parts: {
+          'xl/drawings/drawing1.xml': [drawing(anchor([3, 1], chartFrame(2, 'rId1'))), types.drawing],
+          'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['chart', '../charts/chart1.xml']}),
+          'xl/charts/chart1.xml': [chart(), types.chart],
+        },
+      });
+      const spoil = name => {
+        const copy = Buffer.from(buffer);
+        const at = copy.indexOf(name);
+        // the first block of the data has a type that does not exist
+        copy.fill(0xff, at + name.length, at + name.length + 20);
+        return copy;
+      };
+      const names = ['xl/chartsheets/sheet1.xml', 'xl/chartsheets/sheet2.xml', 'xl/drawings/drawing1.xml', 'xl/charts/chart1.xml'];
+      const present = names.filter(name => buffer.includes(name));
+      expect(present.length).to.equal(3);
+      for (const name of present) {
+        const wb = await load(spoil(name));
+        expect(wb.worksheets[0].getCell('B2').value, name).to.equal(10);
+        expect(wb.warnings.map(({message}) => message).join(), name).to.contain(name);
+        await check(await wb.xlsx.writeBuffer());
+      }
+      const error = await failure(spoil('xl/worksheets/sheet1.xml'));
+      expect(error.part).to.equal('xl/worksheets/sheet1.xml');
+    });
+
     it('says the name of the part and of its sheet', async () => {
       const see = async name => (await load(await withPlain({[name]: ''}))).warnings;
       const message = name => `${name} is empty, so the workbook may not have all of it`;
@@ -296,8 +334,12 @@ describe('damaged files', function() {
         expect(error && error.message, name).to.match(CLEAR);
         expect(error.part).to.equal(name);
       }
-      const error = await stream(await withPlain({[STYLES]: ''})).then(() => undefined, e => e);
-      expect(error.message).to.equal('The file is damaged: xl/styles.xml is empty');
+      const failureOf = async changes => stream(await withPlain(changes)).then(() => undefined, e => e);
+      expect((await failureOf({[STYLES]: ''})).message).to.equal('The file is damaged: xl/styles.xml is empty');
+      for (const damage of Object.keys(DAMAGES).filter(name => name !== 'is missing')) {
+        const error = await failureOf({[BOOK]: DAMAGES[damage](plain[BOOK])});
+        expect(error && error.part, damage).to.equal(BOOK);
+      }
     });
   });
 
