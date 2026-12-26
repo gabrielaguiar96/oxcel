@@ -263,6 +263,7 @@ describe('what an .xls has around its cells', () => {
       const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
       const {workbook, sheet} = await save([X.drawing([frame, embedded])], withPictures([png]));
       expect(warningsOf(workbook)).to.deep.equal([['formControls', 1], ['embeddedObjects', 1]]);
+      expect(workbook.warnings[1].message).to.match(/^Documents of other programs and ActiveX controls /);
       expect(sheet.getImages()).to.have.length(1);
     });
 
