@@ -215,4 +215,362 @@ describe('tables', () => {
     table.theme = 'TableStyleDark3';
     expect(await tableOf(workbook)).to.contain('<tableStyleInfo name="TableStyleDark3"');
   });
+
+  it('take changes in a sheet with the model of another one', () => {
+    const {workbook, sheet, table} = book();
+    const copy = workbook.addWorksheet('copy');
+    copy.model = {...sheet.model, name: 'copy'};
+    copy.getTable('Sales').addRow(['z', 5]);
+    copy.getTable('Sales').commit();
+    expect(copy.getCell('B5').value).to.equal('z');
+    expect(sheet.getCell('B5').value).to.equal(null);
+    expect(table.rows.length).to.equal(2);
+  });
+
+  describe('of a file', () => {
+    // a title, the table with styles, a formula and a total, and something at the side
+    const loaded = async (change = () => {}, xml = x => x) => {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('S');
+      sheet.getCell('B1').value = 'title';
+      sheet.addTable({
+        name: 'Sales',
+        ref: 'B2',
+        totalsRow: true,
+        columns: [
+          {name: 'who', totalsRowLabel: 'Sum', filterButton: true},
+          {name: 'n', totalsRowFunction: 'sum', totalsRowResult: 3},
+          {name: 'twice'},
+        ],
+        rows: [['x', 1], ['y', 2]],
+      });
+      sheet.fillFormula('D3:D4', 'C3*2+$B$1', [2, 4]);
+      ['C3', 'C4'].forEach(address => (sheet.getCell(address).numFmt = '0.00'));
+      sheet.getCell('C5').font = {bold: true};
+      sheet.getCell('B2').value = {richText: [{text: 'w', font: {bold: true}}, {text: 'ho'}]};
+      sheet.getCell('F4').value = 'side';
+      change(sheet);
+      const buffer = await patch(await workbook.xlsx.writeBuffer(), {[TABLE]: xml});
+      const result = await load(buffer);
+      return {workbook: result, sheet: result.worksheets[0], table: result.worksheets[0].getTable('Sales')};
+    };
+    const valuesOf = (sheet, from, to) => {
+      const rows = [];
+      for (let i = from; i <= to; i++) {
+        rows.push(['B', 'C', 'D'].map(letter => {
+          const cell = sheet.findCell(`${letter}${i}`);
+          return cell ? cell.formula || cell.text || null : null;
+        }));
+      }
+      return rows;
+    };
+
+    it('has its rows and properties', async () => {
+      const {table} = await loaded();
+      expect(table.ref).to.equal('B2');
+      expect(table.columns.map(({name}) => name)).to.deep.equal(['who', 'n', 'twice']);
+      expect(table.style.theme).to.equal('TableStyleMedium2');
+      expect(table.rows.map(row => row.slice(0, 2))).to.deep.equal([['x', 1], ['y', 2]]);
+      expect(table.rows[0][2].result).to.equal(2);
+      expect(table.table.rows).to.equal(table.rows);
+      expect(book().table.rows).to.deep.equal([['x', 1], ['y', 2]]);
+      expect(book().table.columns.length).to.equal(2);
+    });
+
+    it('takes a row at the end', async () => {
+      const {workbook, sheet, table} = await loaded();
+      table.addRow(['z', 5, 7]);
+      table.commit();
+      expect(valuesOf(sheet, 1, 7)).to.deep.equal([
+        ['title', null, null],
+        ['who', 'n', 'twice'],
+        ['x', '1', 'C3*2+$B$1'],
+        ['y', '2', 'C4*2+$B$1'],
+        ['z', '5', '7'],
+        ['Sum', 'SUBTOTAL(109,Sales[n])', null],
+        [null, null, null],
+      ]);
+      // like the row above, and the total takes its style along
+      expect(sheet.getCell('C5').numFmt).to.equal('0.00');
+      expect(sheet.getCell('C5').font).not.to.deep.equal({bold: true});
+      expect(sheet.getCell('C6').font).to.deep.equal({bold: true});
+      expect(sheet.getCell('C6').result).to.equal(undefined);
+      expect(sheet.getCell('B2').value.richText.length).to.equal(2);
+      expect(sheet.getCell('F4').value).to.equal('side');
+      const xml = await tableOf(workbook);
+      expect(attribute(xml, 'ref')).to.equal('B2:D6');
+      expect(xml).to.contain('<autoFilter ref="B2:D5">');
+      const [again] = (await load(await workbook.xlsx.writeBuffer())).worksheets;
+      expect(again.getTable('Sales').rows.length).to.equal(3);
+    });
+
+    it('takes more than one change, with the cells as they are then', async () => {
+      const {sheet, table} = await loaded();
+      expect(table.rows.length).to.equal(2);
+      sheet.getCell('C4').value = 20;
+      table.addRow(['z', 5]);
+      table.rows[0][1] = 10;
+      table.commit();
+      table.removeRows(0);
+      table.addRow(['w', 6], 0);
+      table.commit();
+      expect(valuesOf(sheet, 2, 7)).to.deep.equal([
+        ['who', 'n', 'twice'],
+        ['w', '6', null],
+        ['y', '20', 'C4*2+$B$1'],
+        ['z', '5', null],
+        ['Sum', 'SUBTOTAL(109,Sales[n])', null],
+        [null, null, null],
+      ]);
+    });
+
+    it('moves the formulas with their rows', async () => {
+      const {workbook, sheet, table} = await loaded();
+      table.addRow(['new', 0, null], 0);
+      table.commit();
+      expect(valuesOf(sheet, 3, 6)).to.deep.equal([
+        ['new', '0', null],
+        ['x', '1', 'C4*2+$B$1'],
+        ['y', '2', 'C5*2+$B$1'],
+        ['Sum', 'SUBTOTAL(109,Sales[n])', null],
+      ]);
+      await workbook.xlsx.writeBuffer();
+      table.removeRows(0, 2);
+      table.commit();
+      expect(valuesOf(sheet, 3, 6)).to.deep.equal([
+        ['y', '2', 'C3*2+$B$1'],
+        ['Sum', 'SUBTOTAL(109,Sales[n])', null],
+        [null, null, null],
+        [null, null, null],
+      ]);
+      expect(sheet.getCell('C6').style).to.deep.equal({});
+    });
+
+    it('takes and loses columns, totals and the header', async () => {
+      const {workbook, sheet, table} = await loaded();
+      table.removeColumns(0);
+      table.addColumn({name: 'n', totalsRowFunction: 'max'}, ['p', 'q'], 1);
+      table.commit();
+      expect(valuesOf(sheet, 2, 5)).to.deep.equal([
+        ['n', 'n2', 'twice'],
+        ['1', 'p', 'B3*2+$B$1'],
+        ['2', 'q', 'B4*2+$B$1'],
+        ['SUBTOTAL(109,Sales[n])', 'SUBTOTAL(104,Sales[n2])', null],
+      ]);
+      table.totalsRow = false;
+      table.headerRow = false;
+      table.commit();
+      expect(valuesOf(sheet, 2, 5)).to.deep.equal([
+        ['1', 'p', 'B2*2+$B$1'],
+        ['2', 'q', 'B3*2+$B$1'],
+        [null, null, null],
+        [null, null, null],
+      ]);
+      expect(attribute(await tableOf(workbook), 'ref')).to.equal('B2:D3');
+      table.totalsRow = true;
+      table.getColumn(1).name = 'other';
+      table.commit();
+      expect(valuesOf(sheet, 4, 4)).to.deep.equal([['SUBTOTAL(109,Sales[n])', 'SUBTOTAL(104,Sales[other])', null]]);
+    });
+
+    it('goes to another place', async () => {
+      const {workbook, sheet, table} = await loaded();
+      table.ref = 'C8';
+      table.commit();
+      expect(sheet.getCell('B2').value).to.equal(null);
+      expect(sheet.getCell('C8').value.richText.length).to.equal(2);
+      expect(sheet.getCell('E9').formula).to.equal('D9*2+$B$1');
+      expect(sheet.getCell('D9').numFmt).to.equal('0.00');
+      expect(table.ref).to.equal('C8');
+      expect(attribute(await tableOf(workbook), 'ref')).to.equal('C8:E11');
+    });
+
+    it('does not write over other cells', async () => {
+      const {sheet, table} = await loaded(ws => (ws.getCell('C6').value = 'below'));
+      table.addRow(['z', 5]);
+      expect(() => table.commit()).to.throw('There is no space for the table Sales: C6 is not empty');
+      expect(valuesOf(sheet, 5, 6)).to.deep.equal([['Sum', 'SUBTOTAL(109,Sales[n])', null], [null, 'below', null]]);
+      sheet.getCell('C6').value = null;
+      table.commit();
+      expect(valuesOf(sheet, 5, 6)).to.deep.equal([['z', '5', null], ['Sum', 'SUBTOTAL(109,Sales[n])', null]]);
+    });
+
+    it('fills the empty row of a table without data', async () => {
+      const {workbook} = book({rows: []});
+      const table = (await load(await workbook.xlsx.writeBuffer())).worksheets[0].getTable('Sales');
+      expect(table.rows).to.deep.equal([]);
+      table.addRow(['z', 5]);
+      table.commit();
+      expect(table.worksheet.getCell('B3').value).to.equal('z');
+      expect(table.table.tableRef).to.equal('B2:C3');
+    });
+
+    it('is another table in a sheet with the same model', async () => {
+      const {workbook, sheet, table} = await loaded();
+      const copy = workbook.addWorksheet('copy');
+      copy.model = {...sheet.model, name: 'copy'};
+      copy.getTable('Sales').addRow(['z', 5]);
+      copy.getTable('Sales').commit();
+      expect(table.rows.length).to.equal(2);
+      expect(copy.getCell('B5').value).to.equal('z');
+      expect(sheet.getCell('B5').value).to.equal('Sum');
+    });
+
+    it('fills a calculated column', async () => {
+      const formula = 'Sales[[#This Row],[n]]*2';
+      const {sheet, table} = await loaded(undefined, xml =>
+        xml.replace(/<tableColumn id="3"([^>]*?)\/?>(<\/tableColumn>)?/, `<tableColumn id="3"$1><calculatedColumnFormula>${formula}</calculatedColumnFormula></tableColumn>`)
+      );
+      expect(table.getColumn(2).calculatedColumnFormula).to.equal(formula);
+      table.addRow(['z', 5]);
+      table.addRow(['w', 6, null]);
+      table.commit();
+      expect(sheet.getCell('D5').formula).to.equal(formula);
+      expect(sheet.getCell('D6').value).to.equal(null);
+    });
+
+    it('keeps the formulas that look at cells that go away or stay', async () => {
+      const {workbook, sheet, table} = await loaded(ws => {
+        // a shared formula that goes out of the table
+        ws.fillFormula('D3:E4', 'C3*2', [2, 4, 4, 8]);
+        ws.getCell('B3').value = {formula: 'SUM(C3:C4)+SUM(C$1:C3)+S!C4+Other!C4+F4+LOG10(1)'};
+        ws.getCell('B4').value = {formula: 'C3&"C3"&SUM(C2:C4)&SUM(C3:C3)'};
+        ws.getCell('F3').value = {formula: 'E3'};
+      });
+      sheet.getCell('C4').note = 'note';
+      table.removeRows(0);
+      table.commit();
+      expect(sheet.getCell('B3').formula).to.equal('#REF!&"C3"&SUM(C2:C3)&SUM(#REF!)');
+      expect(sheet.getCell('C3').note).to.equal('note');
+      expect(sheet.getCell('C4').note).to.equal(undefined);
+      expect(sheet.getCell('D3').formula).to.equal('C3*2');
+      // formulas out of the table stay
+      expect(sheet.getCell('E3').formula).to.equal('D3*2');
+      expect(sheet.getCell('E4').formula).to.equal('D4*2');
+      table.addRow([{formula: 'C3'}, 1], 0);
+      table.commit();
+      expect(sheet.getCell('B3').formula).to.equal('C3');
+      const [again] = (await load(await workbook.xlsx.writeBuffer())).worksheets;
+      expect(again.getCell('E4').formula).to.equal('D4*2');
+    });
+
+    it('moves the addresses with the name of its sheet, and of no other', async () => {
+      const {sheet, table} = await loaded(ws => {
+        ws.getCell('B3').value = {formula: "SUM(S!C3:C4)+'S'!$C$4+Other!C3:C4+'it''s'!C3+[1]S!C3+SUM(C1:C3)"};
+      });
+      table.addRow(['z', 5], 0);
+      table.commit();
+      expect(sheet.getCell('B4').formula).to.equal(
+        "SUM(S!C4:C5)+'S'!$C$5+Other!C3:C4+'it''s'!C3+[1]S!C3+SUM(C1:C4)"
+      );
+    });
+
+    it('takes a copy of a row, rows in another order, and all the rows', async () => {
+      const {sheet, table} = await loaded();
+      table.addRow([...table.rows[1]]);
+      table.rows.reverse();
+      table.commit();
+      expect(valuesOf(sheet, 3, 5)).to.deep.equal([
+        ['y', '2', 'C3*2+$B$1'],
+        ['y', '2', 'C4*2+$B$1'],
+        ['x', '1', 'C5*2+$B$1'],
+      ]);
+      // a range does not turn round with its rows
+      table.rows[0][2] = {formula: 'SUM(C3:C5)'};
+      table.commit();
+      table.rows.reverse();
+      table.commit();
+      expect(sheet.getCell('D5').formula).to.equal('SUM(C3:C5)');
+      table.rows = [['a', 1, 2]];
+      table.commit();
+      expect(valuesOf(sheet, 3, 5)).to.deep.equal([
+        ['a', '1', '2'],
+        ['Sum', 'SUBTOTAL(109,Sales[n])', null],
+        [null, null, null],
+      ]);
+      expect(sheet.getCell('C3').numFmt).to.equal('0.00');
+    });
+
+    it('moves an array formula', async () => {
+      const {sheet, table} = await loaded(ws => ws.fillFormula('B4:B4', 'SUM(C3:C4*2)', [6], 'array'));
+      table.addRow(['z', 5], 0);
+      table.commit();
+      expect(sheet.getCell('B5').value).to.deep.equal({
+        shareType: 'array',
+        ref: 'B5:B5',
+        formula: 'SUM(C4:C5*2)',
+        result: 6,
+      });
+    });
+
+    it('does not go over another table', async () => {
+      const {sheet, table} = await loaded(ws =>
+        ws.addTable({name: 'Next', ref: 'C7', columns: [{name: 'k'}], rows: [[1]]})
+      );
+      table.addRow(['z', 5]);
+      table.commit();
+      table.addRow(['w', 6]);
+      expect(() => table.commit()).to.throw('There is no space for the table Sales: the table Next is there');
+      expect(sheet.getCell('C7').value).to.equal('k');
+      expect(table.table.tableRef).to.equal('B2:D6');
+    });
+
+    it('takes a style, a filter and a total that the file does not have', async () => {
+      const buffer = await file(COLUMNS);
+      const workbook = await load(buffer);
+      const [sheet] = workbook.worksheets;
+      const table = sheet.getTable('Sales');
+      expect(table.theme).to.equal(undefined);
+      table.theme = 'TableStyleLight1';
+      table.getColumn(0).filterButton = true;
+      table.getColumn(1).style = {font: {bold: true}};
+      table.totalsRow = true;
+      table.commit();
+      expect(sheet.getCell('C4').font).to.deep.equal({bold: true});
+      expect(sheet.getCell('B4').font).to.equal(undefined);
+      expect(sheet.getCell('B5').value).to.equal('Total');
+      const xml = await tableOf(workbook);
+      expect(xml).to.contain('<tableStyleInfo name="TableStyleLight1"');
+      expect(xml).to.contain('<autoFilter ref="B2:C4">');
+      expect(attribute(xml, 'ref')).to.equal('B2:C5');
+    });
+
+    it('changes nothing when there is nothing new', async () => {
+      const {workbook, sheet, table} = await loaded();
+      const before = await xmlOf(workbook, SHEET);
+      const xml = await tableOf(workbook);
+      expect(table.rows.length).to.equal(2);
+      table.commit();
+      table.cacheState();
+      table.commit();
+      expect(await xmlOf(workbook, SHEET)).to.equal(before);
+      expect(await tableOf(workbook)).to.equal(xml);
+      expect(sheet.getCell('D4').value.sharedFormula).to.equal('D3');
+    });
+
+    it('takes no time with many rows, or with a formula made to be slow', async () => {
+      const {workbook} = book({rows: Array.from({length: 20000}, (_, i) => [`x${i}`, {formula: `B${i + 3}&"x"`, result: 'x'}])});
+      const [sheet] = (await load(await workbook.xlsx.writeBuffer())).worksheets;
+      ['[', '"', "'", 'A1:', 'A1!', '#REF!', '$A$'].forEach((text, i) => {
+        sheet.getCell(3 + i, 2).value = {formula: `B3+${text.repeat(100000 / text.length)}`};
+      });
+      const start = Date.now();
+      const table = sheet.getTable('Sales');
+      table.removeRows(5000, 100);
+      table.addRow(['new', 1], 10);
+      table.commit();
+      expect(sheet.getCell('C19901').formula).to.equal('B19901&"x"');
+      expect(Date.now() - start).to.be.below(3000);
+    });
+
+    it('has no limit by accident, and no rows without end', async () => {
+      const {table} = await loaded(undefined, xml => xml.replace(/ref="B2:D5"/, 'ref="B2:D1048576"'));
+      expect(table.table.tableRef).to.equal('B2:D1048576');
+      const names = Array.from({length: 40}, (_, i) => `<tableColumn id="${i + 1}" name="c${i}"/>`).join('');
+      const wide = await loaded(undefined, xml =>
+        xml.replace(/ref="B2:D5"/, 'ref="B2:AO1048576"').replace(/<tableColumns.*<\/tableColumns>/, `<tableColumns count="40">${names}</tableColumns>`)
+      );
+      expect(() => wide.table.rows).to.throw('The table Sales has too many cells');
+    });
+  });
 });

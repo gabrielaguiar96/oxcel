@@ -1301,6 +1301,7 @@ column.
 | totalsRowLabel     | Label to describe the totals row (first column) | N | 'Total' |
 | totalsRowFunction  | Name of the totals function | N | 'none' |
 | totalsRowFormula   | Optional formula for custom functions | N |   |
+| calculatedColumnFormula | The formula that Excel puts in the new rows of the column. The rows of the model need their own values | N |   |
 
 ### Totals Functions[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1347,6 +1348,27 @@ once complete.
 
 All index values in the table are zero based, so the first row number
 and first column number is 0.
+
+A table of a file that was read works in the same way. `table.rows` has the
+values of its cells, with changes to make, and `table.columns` its columns.
+On commit:
+
+* Cells keep their styles and notes, also when they move. A new row looks
+  like the one above it. A value that is `undefined` in a new row gets the
+  `calculatedColumnFormula` of its column.
+* The formulas in the table that look at cells of the table follow them.
+  Formulas in other places do not change, as with `worksheet.spliceRows`.
+* If the table grows over cells that are not empty, there is an error and
+  nothing changes. Excel moves those cells down.
+
+```javascript
+await workbook.xlsx.readFile('sales.xlsx');
+const table = workbook.getWorksheet('Sales').getTable('Sales');
+
+table.rows[0][1] = 12;
+table.addRow([new Date('2019-08-10'), 10, 'End']);
+table.commit();
+```
 
 **Adding or Removing Headers and Totals**
 
