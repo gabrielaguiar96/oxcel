@@ -134,7 +134,7 @@ fn check_gap(bytes: &[u8]) -> Result<()> {
 }
 
 /// text of an XML node
-fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
+pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if is_bad(bytes) {
         return refuse("bad character");
     }
