@@ -113,6 +113,48 @@ describe('The speed check of a pull request', () => {
     expect(others.map(({step}) => step)).to.include.members(['load+1', 'load+40', 'cpu', 'save warm']);
   });
 
+  describe('of a case with files of many sizes', () => {
+    // how much slower load+3 was with each of them, for the same change
+    const measured = {0.7: -3.6, 0.8: -6.6, 0.9: 0.2, 1: 6.5, 1.1: -3.9, 1.2: 1};
+    // [name, step, sizes in the mean] of the losses, with `more` percent in each size
+    const find = (more, rounds = 5) => {
+      const only = time => ({load: [0], cpu: [1000], run: laps(time)});
+      const samples = Object.fromEntries(
+        Object.entries(measured).map(([size, change]) => [
+          `read@${size}`,
+          Array.from({length: rounds}, () => ({base: only(100), head: only(100 + change + more)})),
+        ])
+      );
+      return compare(samples, RULES.release[0]);
+    };
+
+    it('takes the mean of all, and shows each one', () => {
+      const rows = find(0).filter(({step}) => step === 'load+3');
+      expect(rows.map(({name}) => name)).to.have.members([...Object.keys(measured).map(size => `read@${size}`), 'read']);
+      const last = rows[rows.length - 1];
+      expect([last.sizes, Math.round(last.change * 1000)]).to.deep.equal([6, -11]);
+      expect(rows.find(({name}) => name === 'read@1').change).to.be.above(0.06);
+      expect(find(0).filter(row => row.slower)).to.deep.equal([]);
+    });
+
+    it('has the same limit for the mean, and only for it', () => {
+      // 0.9% and 1.1%
+      expect(find(1.97).filter(row => row.slower)).to.deep.equal([]);
+      const slow = find(2.17).filter(row => row.slower);
+      expect(slow.map(({step}) => step)).to.include.members(['load+1', 'load+3', 'run warm']);
+      expect([...new Set(slow.map(({name}) => name))]).to.deep.equal(['read']);
+    });
+
+    it('needs a loss in the same part of the rounds, that are fewer', () => {
+      const rounds = lost => {
+        const only = time => ({load: [0], cpu: [1000], run: laps(time)});
+        const runs = Array.from({length: 5}, (_, k) => ({base: only(100), head: only(k < lost ? 105 : 99)}));
+        return compare({'read@1': runs, 'read@1.1': runs}, RULES.release[0]).filter(row => row.slower).length > 0;
+      };
+      expect([3, 4, 5].map(rounds)).to.deep.equal([false, true, true]);
+    });
+  });
+
   describe('with the 40 laps of a release', () => {
     const find = write => {
       const links = Array.from({length: 8}, () => ({base: run(100, 40), head: {...run(100, 40), write}}));

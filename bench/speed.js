@@ -59,6 +59,13 @@ const median = list => {
 // The laps of a pull request, and the least of a release: 5 that warm the code, and 5 warm ones
 const LAPS = 10;
 
+// A big file fills the memory, and the lap where the garbage collection comes depends on its size: with files a bit
+// smaller or bigger, the same change of `read` was from 6.6% faster to 6.5% slower. So it reads all of these, as
+// read@0.7 and so on, and what counts is their mean
+const SIZES = [0.7, 0.8, 0.9, 1, 1.1, 1.2];
+const nameOf = program => program.split('@')[0];
+const programsOf = name => (name === 'read' ? SIZES.map(size => `${name}@${size}`) : [name]);
+
 const file = name => path.join(work, `${name}.xlsx`);
 const sum = list => list.reduce((a, b) => a + b, 0);
 
@@ -106,27 +113,56 @@ const RULES = {
 const NO_BREAKS = '93c12f10ad17cee2e5409eae39d735a6fd47ea10';
 const isComparable = (name, step) => name !== 'pageBreaks' || !/^(load|cpu|save)/.test(step);
 
+// {step: {times of base, changes}}, one of each for each pair
+const changesOf = runs => {
+  const [bases, heads] = ['base', 'head'].map(side => runs.map(run => steps(run[side])));
+  const names = Object.keys(bases[0]);
+  return Object.fromEntries(
+    names.map(step => {
+      const times = bases.map(all => all[step]);
+      return [step, {times, changes: heads.map((all, k) => all[step] / times[k] - 1)}];
+    })
+  );
+};
+
+// the sizes of a case as one: in each round, the mean of the change in all of them
+const meanOf = sizes =>
+  Object.fromEntries(
+    Object.keys(sizes[0]).map(step => {
+      const inRounds = key => sizes[0][step][key].map((_, k) => mean(sizes.map(size => size[step][key][k])));
+      return [step, {times: inRounds('times'), changes: inRounds('changes')}];
+    })
+  );
+
+const rowsOf = (name, all) =>
+  Object.entries(all).map(([step, {times, changes}]) => {
+    const lost = changes.filter(change => change > 0).length;
+    return {name, step, time: median(times), change: median(changes), lost, pairs: changes.length};
+  });
+
 // How much slower head is: 0.1 is 10%. Each process of head is next to one of base, so a machine that
-// gets slower for a while changes both
-const compare = (samples, {limit, lost}, canCompare = () => true) =>
-  Object.entries(samples).flatMap(([name, runs]) => {
-    const [bases, heads] = ['base', 'head'].map(side => runs.map(run => steps(run[side])));
-    const rows = Object.keys(bases[0]).map(step => {
-      const changes = heads.map((times, k) => times[step] / bases[k][step] - 1);
-      const row = {name, step, time: median(bases.map(times => times[step])), change: median(changes)};
-      row.lost = changes.filter(change => change > 0).length;
-      return {...row, other: !canCompare(name, step)};
-    });
+// gets slower for a while changes both. A case with many sizes has fewer pairs of each, and has to lose in the same
+// part of them
+const compare = (samples, {limit, pairs, lost: most}, canCompare = () => true) =>
+  [...new Set(Object.keys(samples).map(nameOf))].flatMap(name => {
+    const programs = Object.keys(samples).filter(program => nameOf(program) === name);
+    const each = programs.map(program => changesOf(samples[program]));
+    const isMean = each.length > 1;
+    const rows = rowsOf(name, isMean ? meanOf(each) : each[0]);
+    const lost = Math.ceil((most * rows[0].pairs) / pairs);
     // any loss from lap 3 on counts, without the limit: the laps that are not warm yet make it smaller
     const isBehind = step => {
       const all = step.endsWith(' warm') && rows.find(row => row.step === step.replace('warm', '3+'));
       return !all || (all.change > 0 && all.lost >= lost);
     };
-    return rows.map(row => ({
-      ...row,
-      slower: !row.other && isLoss(row.step) && row.change > limit && row.lost >= lost && isBehind(row.step),
-    }));
+    const sizes = isMean ? programs.flatMap((program, i) => rowsOf(program, each[i])) : [];
+    const judged = rows.map(row => ({...row, sizes: each.length, other: !canCompare(name, row.step)}));
+    const isSlower = ({step, other, change, lost: count}) =>
+      !other && isLoss(step) && change > limit && count >= lost && isBehind(step);
+    return sizes.concat(judged.map(row => ({...row, slower: isSlower(row)})));
   });
+
+const meanNote = sizes => (sizes > 1 ? `  mean of ${sizes} sizes` : '');
 
 const main = () => {
   const [base, head, runtime = 'node', output] = process.argv.slice(2).filter(arg => arg !== '--release');
@@ -141,9 +177,11 @@ const main = () => {
     .filter(program => !SPEED_CASES || SPEED_CASES.split(',').includes(caseOf(program)))
     .filter((_, i) => i % parts === part - 1);
   const sides = {base: checkout(base), head: checkout(head)};
-  const one = (side, name, laps) => {
-    const args = [...prefix, runtime, path.join(__dirname, 'speed-one.js'), sides[side], name, file(caseOf(name)), laps].map(String);
-    const options = {env: {...process.env, NODE_ENV: 'production'}, stdio: ['ignore', 'pipe', 'inherit']};
+  const one = (side, program, laps) => {
+    const [name, size = 1] = program.split('@');
+    const script = path.join(__dirname, 'speed-one.js');
+    const args = [...prefix, runtime, script, sides[side], name, file(caseOf(program)), laps].map(String);
+    const options = {env: {...process.env, NODE_ENV: 'production', SIZE: size}, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
   // a release makes 40, or what fits in 20 seconds if the base takes long
@@ -152,28 +190,34 @@ const main = () => {
     return Math.max(LAPS, Math.min(40, Math.floor(20000 / sum(Object.values(calls).map(([, second]) => second)))));
   };
   const lapsOf = {small: 1};
-  const pair = (name, k) => {
-    const laps = lapsOf[name] || (lapsOf[name] = release ? long(name) : LAPS);
+  const pair = (program, k) => {
+    const name = nameOf(program);
+    // all the sizes make the same ones, that is what the biggest has time for
+    const laps = lapsOf[name] || (lapsOf[name] = release ? long(programsOf(name).pop()) : LAPS);
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
-    return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
+    return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, program, laps))]));
   };
   // all the cases in each round, so that a slow minute of the machine is not of one case
   const measure = (list, rule) => {
-    const samples = Object.fromEntries(list.map(name => [name, []]));
-    for (let k = 0; k < rule.pairs; k++) list.forEach(name => samples[name].push(pair(name, k)));
+    const samples = Object.fromEntries(list.flatMap(programsOf).map(program => [program, []]));
+    const isEnough = (program, k) => program.includes('@') && k >= rule.pairs / 2;
+    for (let k = 0; k < rule.pairs; k++) {
+      Object.keys(samples).forEach(program => isEnough(program, k) || samples[program].push(pair(program, k)));
+    }
     const rows = compare(samples, rule, losesBreaks ? isComparable : undefined);
-    const note = ({slower, other}) => (slower ? '  <--' : (other && '  not comparable: the base loses the page breaks') || '');
-    rows.forEach(({name, step, time, change, lost, ...row}) =>
+    const note = ({slower, other, sizes}) =>
+      meanNote(sizes) + (slower ? '  <--' : (other && '  not comparable: the base loses the page breaks') || '');
+    rows.forEach(({name, step, time, change, lost, pairs, ...row}) =>
       console.log(
         `${runtime} ${name.padEnd(21)}${step.padEnd(11)}${time.toFixed(1).padStart(8)} ms`,
-        `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${rule.pairs}${note(row)}`
+        `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${pairs}${note(row)}`
       )
     );
     return {samples, slow: rows.filter(row => row.slower)};
   };
 
   // base writes the files to read, and both read the same ones
-  new Set(names.map(caseOf)).forEach(name => one('base', name, 0));
+  new Set(names.flatMap(programsOf).map(caseOf)).forEach(program => one('base', program, 0));
   const losesBreaks =
     names.includes('pageBreaks') && !fs.existsSync(base) && commitOf(base) === NO_BREAKS && one('base', 'pageBreaks', 'breaks') === '0\n';
   const results = [measure(names, quick)];
@@ -188,7 +232,9 @@ const main = () => {
     const cpu = os.cpus()[0].model.trim();
     fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, results: results.map(({samples}) => samples)}));
   }
-  slower.forEach(({name, step, change}) => console.log(`SLOWER: ${runtime} ${name} ${step}, ${(change * 100).toFixed(1)}%`));
+  slower.forEach(({name, step, change, sizes}) =>
+    console.log(`SLOWER: ${runtime} ${name} ${step}, ${(change * 100).toFixed(1)}%${meanNote(sizes)}`)
+  );
   if (!slower.length) console.log('\nNot slower');
   process.exitCode = slower.length ? 1 : 0;
 };
