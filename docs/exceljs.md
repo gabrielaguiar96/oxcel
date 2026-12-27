@@ -2742,7 +2742,7 @@ With `parserOptions: {headers: true}` (or a list of names, or a function), the n
 
 A field with nothing but spaces stays a text.
 
-Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
+The formats of the dates are those of [Day.js](https://day.js.org/docs/en/parse/string-format). oxcel reads them by itself, without that package.
  If a dateFormats array is not supplied, the following dateFormats are used:
 
 * 'YYYY-MM-DD\[T\]HH:mm:ss'

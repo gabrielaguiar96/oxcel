@@ -31,7 +31,7 @@ sheet.addRow({client: 'Ana', total: 10.5}).getCell('total').numFmt = '#,##0.00';
 await workbook.xlsx.writeFile('sales.xlsx');
 ```
 
-It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and musl), macOS (ARM and Intel) and Windows (x64). On any other system, a faster JavaScript engine takes their place. In the browser you get the original ExcelJS code, so nothing is faster there.
+It needs Node 18 or Bun, and it has no dependencies: npm installs oxcel and the binary for your system, and no package of anybody else. ExcelJS 4.4.0 brings almost 200. There are binaries for Linux (x64 and ARM, glibc and musl), macOS (ARM and Intel) and Windows (x64). On any other system, a faster JavaScript engine takes their place. In the browser you get the original ExcelJS code, so nothing is faster there.
 
 ## How much faster
 
@@ -394,4 +394,4 @@ The API reference is the [ExcelJS documentation](docs/exceljs.md).
 
 ## License
 
-MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The parser of XML does the same as [saxes](https://github.com/lddubeau/saxes) by Louis-Dominique Dubeau (ISC), which ExcelJS uses, and its notice is in [the file](lib/utils/sax.js). The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).
+MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The parser of XML does the same as [saxes](https://github.com/lddubeau/saxes) by Louis-Dominique Dubeau (ISC), which ExcelJS uses, and its notice is in [the file](lib/utils/sax.js). The zip does the same as [JSZip](https://github.com/Stuk/jszip), (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger and António Afonso, and the dates of a CSV the same as [Day.js](https://github.com/iamkun/dayjs), Copyright (c) 2018-present iamkun, both MIT. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).

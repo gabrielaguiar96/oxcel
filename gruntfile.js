@@ -45,7 +45,10 @@ module.exports = function(grunt) {
           // enable source map for browserify
           debug: true,
           standalone: 'ExcelJS',
-          builtins: Object.assign({}, builtins, {stream: require.resolve('./scripts/browser-stream')}),
+          builtins: Object.assign({}, builtins, {
+            stream: require.resolve('./scripts/browser-stream'),
+            _process: require.resolve('./scripts/browser-process'),
+          }),
         },
       },
       bare: {
