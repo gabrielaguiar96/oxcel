@@ -4,14 +4,16 @@ const path = require('path');
 const {load, fileOf} = require('./files');
 
 const CHILD = path.join(__dirname, '../utils/young-child.js');
-const isBun = !!process.versions.bun;
+const {engine} = verquire('engine');
+// Without the native engine, the zlib of Node leaves something behind too. Bun has other collections
+const isMeasured = !process.versions.bun && !!engine && engine.name === 'rust';
 
 describe('a workbook that nobody uses any more', () => {
   // V8 cleans the new objects often and quickly, and all the others seldom. A new object that an old one has is
   // kept until then, and copied each time: a program that reads many files was up to twice as slow with it.
   // So it is with a function or a getter that an object gets after it is made, and with a Map of the program
   ['sheets', 'tables', 'names', 'innerLinks', 'validations'].forEach(name =>
-    (isBun ? it.skip : it)(`is gone with the new objects: ${name}`, () => {
+    (isMeasured ? it : it.skip)(`is gone with the new objects: ${name}`, () => {
       // so much room that no collection comes in the middle of a reading
       const {stdout, stderr} = spawnSync(
         process.execPath,
