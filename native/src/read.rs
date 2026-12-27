@@ -334,9 +334,10 @@ struct QuickCell {
     value: f64,
 }
 
-/// The cells that nearly every file is made of: `<c r="A1" s="1" t="s"><v>1</v></c>` with a number
-/// or a shared string, or without a value. None for all others. `digits` is the number of the row
-fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
+/// The start of a cell with an address and perhaps a style, as most programs write it: `<c r="A1" s="1"`.
+/// Gives the column, the style and what comes next. `digits` is the number of the row
+#[inline(always)]
+fn cell_start<'a>(bytes: &'a [u8], start: usize, digits: &[u8]) -> Option<(u32, u32, &'a [u8])> {
     let mut rest = bytes[start..].strip_prefix(b"<c r=\"")?;
     let mut col = 0;
     let mut letters = 0;
@@ -368,6 +369,13 @@ fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
         }
         rest = after.strip_prefix(b"\"")?;
     }
+    Some((col, style, rest))
+}
+
+/// The cells that nearly every file is made of: `<c r="A1" s="1" t="s"><v>1</v></c>` with a number
+/// or a shared string, or without a value. None for all others
+fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
+    let (col, style, mut rest) = cell_start(bytes, start, digits)?;
     let mut kind = NUMBER;
     if let Some(after) = rest.strip_prefix(b" t=\"s\"") {
         kind = SHARED;
@@ -395,6 +403,36 @@ fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
         kind,
         value,
     })
+}
+
+/// A formula with a number: `<c r="A1" s="1"><f>B1+1</f><v>2</v></c>`. Puts it in `s` and gives where it ends, or
+/// gives None for all others
+fn quick_formula(bytes: &[u8], start: usize, digits: &[u8], s: &mut Sheet) -> Result<Option<usize>> {
+    let Some((col, style, rest)) = cell_start(bytes, start, digits) else {
+        return Ok(None);
+    };
+    let Some(text) = rest.strip_prefix(b"><f>") else {
+        return Ok(None);
+    };
+    let length = memchr(b'<', text).unwrap_or(0);
+    let Some(after) = text[length..].strip_prefix(b"</f><v>") else {
+        return Ok(None);
+    };
+    let Some((value, digits)) = short_number(after) else {
+        return Ok(None);
+    };
+    let Some(rest) = after[digits..].strip_prefix(b"</v></c>") else {
+        return Ok(None);
+    };
+    if length == 0 {
+        return Ok(None);
+    }
+    s.formulas.push(&decode(&text[..length])?);
+    s.cols.push(col);
+    s.types.push(NUMBER | FORMULA);
+    s.values.push(value);
+    s.styles.push(style);
+    Ok(Some(bytes.len() - rest.len()))
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -485,8 +523,10 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
                 s.values.push(cell.value);
                 s.styles.push(cell.style);
                 i = cell.end;
+            } else if let Some(end) = quick_formula(bytes, i, digits, &mut s)? {
+                i = end;
             } else {
-                i = parse_cell(bytes, i, row, cells_in_row > 0, limits, &mut s)?;
+                i = parse_cell(bytes, i, row, cells_in_row > 0, &limits, &mut s)?;
             }
             if let (Some(filled), Some(col), Some(kind)) = (&mut filled, s.cols.last(), s.types.last()) {
                 filled.add(row, *col, *kind)?;
@@ -525,7 +565,7 @@ fn parse_cell(
     start: usize,
     row: u32,
     has_left: bool,
-    limits: Limits,
+    limits: &Limits,
     s: &mut Sheet,
 ) -> Result<usize> {
     let is_stream = limits.is_stream;
