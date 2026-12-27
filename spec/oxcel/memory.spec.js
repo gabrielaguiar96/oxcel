@@ -5,8 +5,9 @@ const {load, fileOf} = require('./files');
 
 const CHILD = path.join(__dirname, '../utils/young-child.js');
 const {engine} = verquire('engine');
-// Without the native engine, the zlib of Node leaves something behind too. Bun has other collections
-const isMeasured = !process.versions.bun && !!engine && engine.name === 'rust';
+// Without the native engine, the zlib of Node leaves something behind too. Bun has other collections,
+// and the V8 of Node 18 keeps some of these at times, with 0.2.0 too
+const isMeasured = !process.versions.bun && parseInt(process.versions.node, 10) >= 20 && !!engine && engine.name === 'rust';
 
 describe('a workbook that nobody uses any more', () => {
   // V8 cleans the new objects often and quickly, and all the others seldom. A new object that an old one has is
