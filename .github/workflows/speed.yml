@@ -12,6 +12,9 @@ on:
       base:
         description: What to compare with, as the tag of the last release
         required: true
+      cases:
+        description: Only these cases, as merges,links. For a loss that a pull request found
+        required: false
 
 permissions:
   contents: read
@@ -32,8 +35,8 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [node, bun]
-        part: ${{ fromJSON(inputs.base && '[1, 2, 3, 4, "read"]' || '[1]') }}
-    name: speed (${{ matrix.runtime }}${{ inputs.base && (matrix.part == 'read' && ', read' || format(', {0} of 4', matrix.part)) }})
+        part: ${{ fromJSON(inputs.base && !inputs.cases && '[1, 2, 3, 4, "read"]' || '[1]') }}
+    name: speed (${{ matrix.runtime }}${{ inputs.base && (inputs.cases && format(', {0}', inputs.cases) || matrix.part == 'read' && ', read' || format(', {0} of 4', matrix.part)) }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.base && 350 || 60 }}
     steps:
@@ -51,7 +54,8 @@ jobs:
         env:
           BASE: ${{ inputs.base || 'HEAD^1' }}
           RELEASE: ${{ inputs.base && '--release' }}
-          SPEED_PART: ${{ inputs.base && (matrix.part == 'read' && 'read' || format('{0}/4', matrix.part)) || '1/1' }}
+          SPEED_PART: ${{ inputs.base && !inputs.cases && (matrix.part == 'read' && 'read' || format('{0}/4', matrix.part)) || '1/1' }}
+          SPEED_CASES: ${{ inputs.cases }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
