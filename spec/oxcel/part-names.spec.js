@@ -144,6 +144,16 @@ describe('the names of the parts of a file', function() {
     });
   });
 
+  // most sheets have no rels, and the code does not look for those of each one
+  ['xl/worksheets/_rels/SHEET1.xml.rels', 'xl/worksheets/_RELS/sheet1.XML.RELS', 'XL/Worksheets/_rels/sheet1.xml.rels', 'xl/worksheets/_rels/sheet%31.xml.rels', 'xl/worksheets/%5Frels/sheet1.xml%2Erels'].forEach(name => {
+    it(`may be ${name} for the rels of a sheet`, async () => {
+      const {'xl/worksheets/_rels/sheet1.xml.rels': rels, ...parts} = await unpack(await x.build(simple()));
+      const wb = await load(await pack({...parts, [name]: rels}));
+      expect(wb.warnings).to.deep.equal([]);
+      expect(wb.worksheets.map(sheet => sheet.getImages().length)).to.deep.equal([1, 0]);
+    });
+  });
+
   it('may have letters of any language', async () => {
     const parts = renamed(await unpack(await x.build(simple())), name => name.replace('sheet1.xml', 'Лист1.xml'));
     const zip = await JSZip.loadAsync(await pack(parts));

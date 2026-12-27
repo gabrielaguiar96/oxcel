@@ -46,8 +46,10 @@ fn is_special(byte: u8) -> bool {
 
 fn escape(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
-    // no early end, so the compiler can look at many bytes at a time
-    if !bytes.iter().fold(false, |found, byte| found | is_special(*byte)) {
+    // The ends of lines and the tabs stay as they are, and many texts have some.
+    // No early end, so the compiler can look at many bytes at a time
+    let changes = |byte: u8| is_special(byte) & !matches!(byte, b'\t' | b'\n' | b'\r');
+    if !bytes.iter().fold(false, |found, byte| found | changes(*byte)) {
         return out.extend_from_slice(bytes);
     }
     let mut last = 0;
