@@ -1062,7 +1062,17 @@ fn is_used(name: &str) -> bool {
     FILES.contains(&name) || FOLDERS.iter().any(|folder| name.contains(folder))
 }
 
-pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
+pub struct File {
+    pub name: String,
+    pub content: Content,
+    /// if it has other bytes than the ones that somebody packed
+    pub is_changed: bool,
+    /// The crc of a picture. Pictures can be big, so nobody looks at it here. Who writes them again has to
+    /// calculate it anyway
+    pub sum: Option<u32>,
+}
+
+pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<File>> {
     let entries = crate::zip::list(bytes)?;
     let total = entries
         .iter()
@@ -1076,6 +1086,9 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
         .into_par_iter()
         .map(|entry| {
             let data = entry.unpack()?;
+            let is_picture = entry.name.contains("xl/media/");
+            let is_changed = !is_picture && entry.is_changed(&data);
+            let sum = if is_picture { entry.sum() } else { None };
             let content = if is_sheet(&entry.name) {
                 Content::Sheet(Box::new(read_sheet(&data, limits)?))
             } else if entry.name == "xl/sharedStrings.xml" {
@@ -1083,7 +1096,12 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
             } else {
                 Content::Bytes(if is_used(&entry.name) { data } else { Vec::new() })
             };
-            Ok((entry.name, content))
+            Ok(File {
+                name: entry.name,
+                content,
+                is_changed,
+                sum,
+            })
         })
         .collect()
 }

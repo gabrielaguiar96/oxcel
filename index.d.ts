@@ -2332,7 +2332,7 @@ export interface WorkbookModel {
 export interface WorkbookWarning {
 	/**
 	 * What it is, like `charts`, `comments`, `signatures` or `macros`. It is `parts` for a part of the
-	 * file that is missing or damaged, and `incomplete` for what `allowIncomplete` leaves out
+	 * file that is missing or damaged, or whose checksum is wrong, and `incomplete` for what `allowIncomplete` leaves out
 	 */
 	feature: string;
 	/**
@@ -2742,7 +2742,8 @@ export namespace stream {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
 			/**
-			 * The parts of the file that are missing or damaged. All of them are there after the last row
+			 * The parts of the file that are missing or damaged. All of them are there after the last row. It
+			 * does not look at the checksums
 			 */
 			readonly warnings: WorkbookWarning[];
 			// These need `es2018` in the `lib` of the project. Without it the rest works

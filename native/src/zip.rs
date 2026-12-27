@@ -134,6 +134,17 @@ impl Entry<'_> {
         crc32fast::hash(content) as usize == self.crc
     }
 
+    /// The crc, if the program that wrote it gave one
+    pub fn sum(&self) -> Option<u32> {
+        (self.crc != 0).then_some(self.crc as u32)
+    }
+
+    /// If `content` has other bytes. Some programs write a zero in place of the crc, and then nobody knows
+    pub fn is_changed(&self, content: &[u8]) -> bool {
+        // for one long piece this one is faster than crc32fast
+        self.crc != 0 && libdeflater::crc32(content) as usize != self.crc
+    }
+
     pub fn unpack(&self) -> Result<Vec<u8>> {
         if self.stored {
             return Ok(self.data.to_vec());

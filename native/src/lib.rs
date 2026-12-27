@@ -182,6 +182,10 @@ pub struct ReadEntry {
     pub sheet: Option<ReadSheet>,
     pub strings: Option<Texts>,
     pub xml: Option<Vec<IndexText>>,
+    /// true, or nothing
+    pub is_changed: Option<bool>,
+    /// the crc of a picture
+    pub sum: Option<u32>,
 }
 
 pub struct ReadTask {
@@ -190,7 +194,7 @@ pub struct ReadTask {
 }
 
 impl Task for ReadTask {
-    type Output = Vec<(String, read::Content)>;
+    type Output = Vec<read::File>;
     type JsValue = Vec<ReadEntry>;
 
     fn compute(&mut self) -> Result<Self::Output> {
@@ -198,24 +202,23 @@ impl Task for ReadTask {
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output
-            .into_iter()
-            .map(|(name, content)| to_entry(name, content))
-            .collect())
+        Ok(output.into_iter().map(to_entry).collect())
     }
 }
 
-fn to_entry(name: String, content: read::Content) -> ReadEntry {
+fn to_entry(file: read::File) -> ReadEntry {
     let mut entry = ReadEntry {
-        name,
+        name: file.name,
         data: None,
         head: None,
         tail: None,
         sheet: None,
         strings: None,
         xml: None,
+        is_changed: file.is_changed.then_some(true),
+        sum: file.sum,
     };
-    match content {
+    match file.content {
         read::Content::Bytes(bytes) => entry.data = Some(bytes.into()),
         read::Content::Strings(strings) => {
             entry.head = Some(strings.head);
