@@ -156,4 +156,23 @@ describe('ExcelJS', () => {
         done();
       });
   });
+  it('should stop at the size that a file says, also if it is a lie', done => {
+    full()
+      .xlsx.writeBuffer()
+      .then(buffer => {
+        // 100 bytes for each part, in the directory
+        const bytes = new Uint8Array(buffer);
+        for (let i = 0; i < bytes.length - 46; i++) {
+          if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 1 && bytes[i + 3] === 2) {
+            bytes.set([100, 0, 0, 0], i + 24);
+          }
+        }
+        return new ExcelJS.Workbook().xlsx.load(bytes.buffer);
+      })
+      .then(() => 'no error', error => error.message)
+      .then(message => {
+        expect(message).toContain('uncompressed data size mismatch');
+        done();
+      });
+  });
 });
