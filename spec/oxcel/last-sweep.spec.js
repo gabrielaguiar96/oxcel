@@ -343,15 +343,21 @@ describe('the last things that a file lost', () => {
       expect(whole).to.equal((25569 * 864e5 + sheet.getCell('A1').value.getTime()) / 864e5);
       expect(whole).to.not.equal(copy);
 
-      // a workbook with another first day has the date, not the number
+      // a workbook with another first day has the same date, with its parts
       sheet = await sheetOf();
       const date = sheet.getRow(1).values[1];
       const other = await sheetOf();
       sheet.workbook.properties.date1904 = true;
       other.workbook.properties.date1904 = true;
-      const exact = (24107 * 864e5 + date.getTime()) / 864e5;
-      expect((await numbersOf(sheet.workbook))[0]).to.equal(exact);
-      expect((await numbersOf(other.workbook))[0]).to.equal(exact);
+      const moved = numbers[0] - 1462;
+      expect(Math.round((moved - 24107) * 864e5)).to.equal(date.getTime());
+      expect((await numbersOf(sheet.workbook))[0]).to.equal(moved);
+      expect((await numbersOf(other.workbook))[0]).to.equal(moved);
+
+      // and nothing of it stays with a date that somebody changes
+      sheet = await sheetOf();
+      sheet.getCell('A1').value.setSeconds(7, 0);
+      expect((await numbersOf(sheet.workbook))[0]).to.equal((25569 * 864e5 + sheet.getCell('A1').value.getTime()) / 864e5);
     });
 
     it('keeps parts of a millisecond from a stream to another one', async () => {
