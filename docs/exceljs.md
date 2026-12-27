@@ -2621,6 +2621,7 @@ oxcel keeps what it has no API for, such as the charts of the file, pivot tables
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
 | ignoreNodes      |     N       |  Array      | A list of node names to ignore while loading the XLSX document. Improves performance in some situations. <br/> Available: `sheetPr`, `dimension`, `sheetViews `, `sheetFormatPr`, `cols `, `sheetData`, `autoFilter `, `mergeCells `, `rowBreaks`, `hyperlinks `, `pageMargins`, `dataValidations`, `pageSetup`, `headerFooter `, `printOptions `, `picture`, `drawing`, `sheetProtection`, `tableParts `, `conditionalFormatting`, `extLst`,|
+| allowIncomplete  |     N       |  Boolean    | `true` gives what is left of a damaged file in place of an error, for an `.xlsx` and an `.xls`. `workbook.warnings` then has an item `{feature: 'incomplete', worksheet, part, count, lastCell, cells, message}` for each sheet that lacks some of it ([more](../README.md#what-is-left-of-a-damaged-file)). The default is `false`. |
 
 ```javascript
 // read from a file
@@ -2776,7 +2777,7 @@ try {
 
 For a CSV, `readRows` finds a delimiter that is a semicolon or a tab, and the encoding of a file that starts with a mark for it. Each block says which ones: `csv: {delimiter, encoding}`.
 
-Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
+Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged. With `allowIncomplete: true`, `readRows` and `listSheets` take what is left of a damaged Excel file ([more](../README.md#what-is-left-of-a-damaged-file)).
 
 Without `values: 'plain'`, `values` is what `row.values` gives: a formula is `{formula, result}`, a link is `{text, hyperlink}` and a text with many fonts is `{richText}`. All the options, the codes of the errors and what a bundler needs are in the [README](../README.md#files-from-people-you-do-not-know).
 
