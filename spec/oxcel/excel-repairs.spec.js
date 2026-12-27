@@ -22,6 +22,16 @@ describe('what Excel had to repair', () => {
     expect(text).to.include('<AppVersion>15.0300</AppVersion>').and.not.include('ap:');
   });
 
+  it('the numbers of a program that does not say its name, which are a beta of Excel with the name of Excel', async () => {
+    const versionOf = async attributes => {
+      const buffer = await simple({'xl/workbook.xml': xml => xml.replace(/<fileVersion[^>]*>/, `<fileVersion ${attributes}/>`)});
+      return /<fileVersion[^>]*>/.exec(await xmlOf(await load(buffer), 'xl/workbook.xml'))[0];
+    };
+    const own = '<fileVersion appName="xl" lastEdited="5" lowestEdited="5" rupBuild="9303"/>';
+    expect(await versionOf('lastEdited="4" lowestEdited="4" rupBuild="3820"')).to.equal(own);
+    expect(await versionOf('appName="xl" lastEdited="7" rupBuild="1"')).to.include('lastEdited="7"').and.include('rupBuild="1"');
+  });
+
   it('a sheet whose rel has another prefix, and it was not in the workbook', async () => {
     const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
     const other = xml => xml.replace(/ r:id="/g, ` xmlns:d3p1="${REL}" d3p1:id="`);
