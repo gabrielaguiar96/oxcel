@@ -10,7 +10,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const cases = Object.keys(require('./cases'));
-const many = Object.keys(require('./many'));
+// each of these in three programs (speed-one.js)
+const many = Object.keys(require('./many')).flatMap(name => [`${name}-write`, `${name}-read`, name]);
 const edits = Object.keys(require('./edits'));
 
 const root = path.join(__dirname, '..');
@@ -111,15 +112,17 @@ const main = () => {
   const [quick, sure] = RULES[process.argv.includes('--release') ? 'release' : 'pull'];
   const {SPEED_CASES} = process.env;
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
-  const names = SPEED_CASES ? SPEED_CASES.split(',') : [...cases, ...many, ...edits, 'small'];
+  const caseOf = program => program.split('-')[0];
+  const all = [...cases, ...many, ...edits, 'small'];
+  const names = SPEED_CASES ? all.filter(program => SPEED_CASES.split(',').includes(caseOf(program))) : all;
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, name, laps) => {
-    const args = [...prefix, runtime, path.join(__dirname, 'speed-one.js'), sides[side], name, file(name), laps].map(String);
+    const args = [...prefix, runtime, path.join(__dirname, 'speed-one.js'), sides[side], name, file(caseOf(name)), laps].map(String);
     const options = {env: {...process.env, NODE_ENV: 'production'}, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
   const pair = (name, k) => {
-    const laps = LAPS[name] || 10;
+    const laps = LAPS[caseOf(name)] || 10;
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
   };
@@ -130,7 +133,7 @@ const main = () => {
     const rows = compare(samples, rule);
     rows.forEach(({name, step, time, change, lost, slower}) =>
       console.log(
-        `${runtime} ${name.padEnd(15)}${step.padEnd(11)}${time.toFixed(1).padStart(8)} ms`,
+        `${runtime} ${name.padEnd(21)}${step.padEnd(11)}${time.toFixed(1).padStart(8)} ms`,
         `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${rule.pairs}${slower ? '  <--' : ''}`
       )
     );
@@ -138,7 +141,7 @@ const main = () => {
   };
 
   // base writes the files to read, and both read the same ones
-  names.forEach(name => one('base', name, 0));
+  new Set(names.map(caseOf)).forEach(name => one('base', name, 0));
   const results = [measure(names, quick)];
   const {slow} = results[0];
   let slower = [];

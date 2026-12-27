@@ -1,10 +1,13 @@
 /* eslint-disable no-console, import/no-dynamic-require */
-// One process of bench/speed.js: node bench/speed-one.js folder case file laps
+// One process of bench/speed.js: node bench/speed-one.js folder program file laps
+// A program is a case. The ones of many.js have three: name-write only writes, name-read only reads, and
+// name reads and writes it again. A gain in one of them must not hide a loss in another
 // Prints the time of each call as JSON, in milliseconds. With 0 laps it only writes the file to read
 const fs = require('fs');
 const path = require('path');
 
-const [folder, name, file, laps] = process.argv.slice(2);
+const [folder, program, file, laps] = process.argv.slice(2);
+const [name, only] = program.split('-');
 
 const times = {};
 const measure = async (step, work) => {
@@ -40,11 +43,12 @@ const main = async () => {
   } else {
     const bytes = fs.readFileSync(file);
     for (let i = 0; i < laps; i++) {
-      if (!edits[name]) await measure('write', () => make().xlsx.writeBuffer());
+      if (only === 'write' || name === 'small') await measure('write', () => make().xlsx.writeBuffer());
+      if (only === 'write') continue;
       const book = new ExcelJS.Workbook();
       await measure('read', () => book.xlsx.load(bytes));
       if (edits[name]) await measure('edit', () => edits[name].edit(book, book.getWorksheet('Data')));
-      await measure('save', () => book.xlsx.writeBuffer());
+      if (only !== 'read') await measure('save', () => book.xlsx.writeBuffer());
     }
   }
   const {user, system} = process.cpuUsage();
