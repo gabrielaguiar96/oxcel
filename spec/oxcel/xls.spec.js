@@ -680,6 +680,42 @@ describe('the .xls of Excel 97 to 2003', () => {
         expect(workbook.model.definedNames.map(({formula}) => formula)).to.deep.equal(['!$A$1', '!$A$1:$B$2']);
       });
 
+      it('a formula with a name of another sheet, or with a name that a sheet has too', async () => {
+        const of = (sheet, text, row) =>
+          record(0x18, u16(0), u8(0, text.length), u16(7, 0, sheet), u8(0, 0, 0, 0), X.characters(text), place(row));
+        const after = [
+          record(0x1ae, u16(2, 0x401)),
+          record(0x17, u16(3, 0, 0, 0, 0, 1, 1, 0, 0xfffe, 0xfffe)),
+          of(2, 'Rate', 0),
+          of(0, 'rate', 1),
+          of(0, 'All', 2),
+        ];
+        const use = (row, ref, number) => X.formula(row, 0, cat(u8(0x39), u16(ref), u32(number)));
+        const records = [use(0, 1, 1), use(1, 2, 2), use(2, 2, 3)];
+        const sheets = [{name: 'One', records}, {name: 'My taxes', records: []}];
+        const workbook = await load(X.container({Workbook: X.stream({sheets, after})}));
+        const formulas = [1, 2, 3].map(row => workbook.worksheets[0].getCell(row, 1).formula);
+        expect(formulas).to.deep.equal(['\'My taxes\'!Rate', '[0]!rate', 'All']);
+      });
+
+      it('the functions of the old add-in for analysis', async () => {
+        const known = text => record(0x23, u16(0, 0, 0), u8(text.length), X.characters(text), u16(0));
+        const after = [
+          record(0x1ae, u16(0), X.text16('\x01\x05Analysis\x03ATPVBAEN.XLA')),
+          known('WEEKNUM'),
+          record(0x1ae, u16(0), X.text16('\x01\x05Mine\x03TAXES.XLA')),
+          known('TAXOF'),
+          record(0x17, u16(2, 0, 0xfffe, 0xfffe, 1, 0xfffe, 0xfffe)),
+        ];
+        const call = (row, ref) =>
+          X.formula(row, 0, cat(u8(0x39), u16(ref), u32(1), u8(0x1e, 5, 0), u8(0x42, 2), u16(255)));
+        const workbook = await load(X.file([call(0, 0), call(1, 1)], {after}));
+        const [sheet] = workbook.worksheets;
+        expect([1, 2].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['WEEKNUM(5)', undefined]);
+        const told = workbook.warnings.map(({feature, count}) => [feature, count]);
+        expect(told).to.deep.equal([['externalLinks', 1], ['externalFormulas', 1]]);
+      });
+
       it('sheets with a name that is too long, or with a sign that it cannot have', async () => {
         const long = '301. exposures by cpty and agreement';
         const olds = [`${long}_1`, `${long}_2`, 'a/b[c]', 'a_b_c_', '\'x\'', 'Good'];

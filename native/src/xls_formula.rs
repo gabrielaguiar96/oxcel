@@ -54,6 +54,10 @@ pub struct Context {
     pub page: CodePage,
     pub sheets: Vec<String>,
     pub names: Vec<String>,
+    /// of each name, the sheet that it is of, from 1. 0 is the workbook
+    pub scopes: Vec<u16>,
+    /// the names of `scopes` that a sheet has, in small letters
+    pub of_sheets: HashSet<String>,
     pub books: Vec<Book>,
     /// a book, and its first and last sheet
     pub sheet_refs: Vec<(u16, i16, i16)>,
@@ -129,6 +133,12 @@ impl Context {
         }
     }
 
+    /// To call after `rename`
+    pub fn find_names_of_sheets(&mut self) {
+        let of_sheets = self.names.iter().zip(&self.scopes).filter(|(_, scope)| **scope > 0);
+        self.of_sheets = of_sheets.map(|(name, _)| name.to_lowercase()).collect();
+    }
+
     /// Some programs give a sheet a name that is too long for Excel, or that has a sign that Excel does not take.
     /// Excel opens such an .xls, but it repairs an .xlsx
     pub fn rename_sheets(&mut self) {
@@ -192,6 +202,12 @@ fn push_column(col: u16, out: &mut String) {
         number = (number - 1) / 26;
     }
     out.extend(letters[at..].iter().map(|letter| char::from(*letter)));
+}
+
+/// The files of the add-in for analysis. Its functions, like WEEKNUM, are of Excel itself since 2007
+pub fn is_analysis(path: &str) -> bool {
+    let path = path.to_ascii_uppercase();
+    ["ATPVBA", "ANALYS32.XLL", "FUNCRES.XL"].iter().any(|file| path.contains(file))
 }
 
 /// If an .xlsx has a cell with this name: A1, or R1C1 with one number or two
@@ -758,7 +774,12 @@ impl Decoder<'_> {
         };
         let number = usize::from(number);
         let name = match book.filter(|book| book.source != Source::Own) {
-            None => context.name(number)?,
+            None => {
+                let name = context.name(number)?;
+                let prefix = self.scope(number - 1, name)?;
+                self.out.push_str(&prefix);
+                name
+            }
             Some(book) if book.source == Source::AddIn => number
                 .checked_sub(1)
                 .and_then(|at| book.names.get(at))
@@ -767,6 +788,18 @@ impl Decoder<'_> {
         };
         self.out.push_str(name);
         Ok(())
+    }
+
+    /// What comes before a name that the formula says with its place: `Sheet1!Total`. `[0]!` is the workbook, for a name
+    /// that a sheet has too
+    fn scope(&self, at: usize, name: &str) -> Result<String> {
+        if let Some(sheet) = self.context.scopes.get(at).and_then(|scope| scope.checked_sub(1)) {
+            let sheet = i16::try_from(sheet).map_err(|_| Why::Unknown)?;
+            let prefix = self.own_sheets(sheet, sheet)?;
+            return Ok(if prefix.starts_with('#') { String::new() } else { prefix });
+        }
+        let is_twice = !self.context.of_sheets.is_empty() && self.context.of_sheets.contains(&name.to_lowercase());
+        Ok(if is_twice { "[0]!".to_string() } else { String::new() })
     }
 
     /// an array constant: {1,2;3,4}

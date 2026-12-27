@@ -424,6 +424,8 @@ fn globals<'a>(
             page: CodePage::new(1252),
             sheets: Vec::new(),
             names: Vec::new(),
+            scopes: Vec::new(),
+            of_sheets: HashSet::new(),
             books: Vec::new(),
             sheet_refs: Vec::new(),
             renamed: HashMap::new(),
@@ -559,6 +561,7 @@ fn globals<'a>(
                 let source = match (r.data.len(), r.u16(2)) {
                     (4, Some(0x0401)) => Source::Own,
                     (4, Some(0x3a01)) => Source::AddIn,
+                    _ if g.context.string(&mut r.reader(2), false).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
                     _ => Source::External,
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
@@ -588,6 +591,7 @@ fn globals<'a>(
                 let source = match r.u8(1) {
                     Some(0x3a) => Source::AddIn,
                     Some(0x02 | 0x03) => Source::Own,
+                    _ if g.context.string(&mut r.reader(0), true).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
                     _ => Source::External,
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
@@ -609,6 +613,7 @@ fn globals<'a>(
     let names = &g.names;
     // the name of a macro of VBA is in its code
     g.context.rename(|i| names.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
+    g.context.find_names_of_sheets();
     g.context.rename_sheets();
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
@@ -765,6 +770,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     // only a formula of many thousands of tokens goes on in another record
     let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
     g.context.names.push(text);
+    g.context.scopes.push(sheet);
     g.names.push(Name {
         is_hidden: flags & 1 != 0,
         is_built_in,
