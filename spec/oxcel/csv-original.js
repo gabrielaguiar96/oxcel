@@ -1,3 +1,4 @@
+/* eslint-disable import/no-dynamic-require,node/no-extraneous-require */
 // CSV as it was with fast-csv and Day.js, to compare with. What lib/csv corrects is put right here too, so that
 // the tests see all the other differences. Each correction has a test of its own in own-csv.spec.js
 const fastCsv = require('fast-csv');

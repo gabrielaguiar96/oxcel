@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const {Readable} = require('stream');
 const {ROWS, headers, isDate, isMoney, asText, asCells, asValues} = require('./data');
 
 const file = path.join(os.tmpdir(), 'oxcel-bench.xlsx');
@@ -55,6 +56,35 @@ module.exports = {
       );
       if (cells !== ROWS * 20) throw new Error(`${cells} cells`);
       return book;
+    },
+  },
+
+  // Only for bench/speed.js: the other libraries have nothing like it.
+  // Texts, numbers and dates, some in quotes, in pieces as those of a file
+  csvRead: {
+    isOwn: true,
+    prepare: () => {
+      const inQuotes = text => (text.includes('e') ? `"${text}"` : text);
+      const text = Buffer.from([headers, ...asText()].map(row => row.map(inQuotes).join(',')).join('\r\n'));
+      return Array.from({length: Math.ceil(text.length / 65536)}, (_, i) => text.slice(i * 65536, (i + 1) * 65536));
+    },
+    run: async (ExcelJS, pieces) => {
+      const sheet = await new ExcelJS.Workbook().csv.read(Readable.from(pieces));
+      if (sheet.rowCount !== ROWS + 1) throw new Error(`${sheet.rowCount} rows`);
+      return sheet;
+    },
+  },
+
+  // the first lap also makes the workbook
+  csvWrite: {
+    isOwn: true,
+    prepare: () => ({rows: asValues()}),
+    run: async (ExcelJS, input) => {
+      if (!input.book) {
+        input.book = new ExcelJS.Workbook();
+        input.book.addWorksheet('Data').addRows(input.rows);
+      }
+      return input.book.csv.writeBuffer();
     },
   },
 };

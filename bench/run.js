@@ -8,7 +8,9 @@ const {execFileSync} = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const cases = Object.keys(require('./cases'));
+const all = require('./cases');
+
+const cases = Object.keys(all).filter(name => !all[name].isOwn);
 
 const [rounds = 7, laps = 4, runtimes = 'node', libraries = 'exceljs,oxcel'] = process.argv.slice(2);
 const libs = libraries.split(',');
