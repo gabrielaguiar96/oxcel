@@ -4,7 +4,11 @@
 // name reads and writes it again. A gain in one of them must not hide a loss in another
 // Prints the time of each call as JSON, in milliseconds. With 0 laps it only writes the file to read. With
 // `breaks` it reads and saves it, and prints how many page breaks are left
+// SHIFT is how much garbage it makes before anything else, so that all the collections come at other moments
 // With EMPTY_MEMORY it collects all the garbage before each step, outside of its time
+const junkSize = (process.env.SHIFT || 0) * 4000;
+let junk = 0;
+for (let i = 0; i < junkSize; i++) junk += [i, i, i, i].length;
 const fs = require('fs');
 const path = require('path');
 
@@ -66,6 +70,8 @@ const main = async () => {
   }
   const {user, system} = process.cpuUsage();
   times.cpu = [(user + system) / 1000];
+  // the engine must not leave the garbage out
+  if (junk !== junkSize * 4) throw new Error('no garbage');
   // with another engine the times say nothing. Not before them, because this can load a part of the library
   if (require(path.join(folder, 'lib/engine')).engine.name !== 'rust') throw new Error('no binary for this system');
   console.log(JSON.stringify(times));
