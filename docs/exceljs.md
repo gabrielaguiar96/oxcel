@@ -2992,6 +2992,7 @@ The constructor takes a required input argument and an optional options argument
 | options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'ignore'`. |
 | options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'ignore'`. Dates need `'cache'`: without the styles they are numbers. |
 | options.inlineRichText | With `true`, a text with more than one font that is in the cell itself, and not in the shared strings, is `{richText}`. Default is `false`: a plain text. |
+| options.exactDates    | With `true`, a date whose number in the file has parts of a millisecond (as `=NOW()` gives) keeps them, and a new file gets the same number for as long as you do not change the date. `workbook.xlsx.load` always does this. Default is `false`: the date is that of the whole millisecond, because this takes some time for each date. |
 | options.worksheets    | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`. |
 
 ```js

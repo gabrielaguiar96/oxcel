@@ -2751,6 +2751,14 @@ export namespace stream {
 			 * @default false
 			 */
 			inlineRichText?: boolean;
+			/**
+			 * A date of a file can have parts of a millisecond, as `=NOW()` gives, and a `Date` has no place for them.
+			 * With `true` they come with the date, and `WorkbookWriter` and `workbook.xlsx` write the same number again
+			 * for as long as nobody changes it. `workbook.xlsx.load` always does this. It takes some time for each date,
+			 * so a stream does it only if you ask
+			 * @default false
+			 */
+			exactDates?: boolean;
 		}
 
 		class WorkbookReader extends Workbook {

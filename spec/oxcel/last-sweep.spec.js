@@ -362,18 +362,25 @@ describe('the last things that a file lost', () => {
       expect((await numbersOf(sheet.workbook))[0]).to.equal((25569 * 864e5 + sheet.getCell('A1').value.getTime()) / 864e5);
     });
 
-    it('keeps parts of a millisecond from a stream to another one', async () => {
+    it('keeps parts of a millisecond from a stream to another one if somebody asks for them', async () => {
       const buffer = await file('<c r="A1" s="1"><v>45306.123456789</v></c><c r="B1" s="1"><v>45306.5</v></c>', {styles: stylesWith(DATE)});
-      const values = await streamed(buffer);
-      expect(values.A1).to.deep.equal(new Date(Math.round((45306.123456789 - 25569) * 864e5)));
-      const copy = await written(wb => {
-        const sheet = wb.addWorksheet('S');
-        sheet.addRow([values.A1, values.B1]).commit();
-        sheet.commit();
-      });
-      const xml = await (await JSZip.loadAsync(copy)).file('xl/worksheets/sheet1.xml').async('string');
-      expect(xml).to.include('<v>45306.123456789</v>');
-      expect(xml).to.include('<v>45306.5</v>');
+      const ms = Math.round((45306.123456789 - 25569) * 864e5);
+      const copied = async options => {
+        const values = await streamed(buffer, options);
+        expect(values.A1).to.deep.equal(new Date(ms));
+        const copy = await written(wb => {
+          const sheet = wb.addWorksheet('S');
+          sheet.addRow([values.A1, values.B1]).commit();
+          sheet.commit();
+        });
+        const xml = await (await JSZip.loadAsync(copy)).file('xl/worksheets/sheet1.xml').async('string');
+        return xml.match(/<v>[^<]*/g).map(text => Number(text.slice(3)));
+      };
+      expect(await copied({exactDates: true})).to.deep.equal([45306.123456789, 45306.5]);
+      // it takes time, so a stream does not do it for nobody
+      const whole = [(25569 * 864e5 + ms) / 864e5, 45306.5];
+      expect(await copied()).to.deep.equal(whole);
+      expect(await copied({exactDates: false})).to.deep.equal(whole);
     });
 
     it('writes a time as Excel does if the dates start in 1904', async () => {
@@ -699,5 +706,39 @@ describe('the last things that a file lost', () => {
       env: {...process.env, OXCEL_ENGINE: '', OXCEL_BINARY: ''},
     });
     expect(JSON.parse(result)).to.deep.equal([false]);
+  });
+
+  it('does not keep the text of a file for one shared formula of it', () => {
+    const script = `
+      const ExcelJS = require('./excel');
+      const JSZip = require('jszip');
+      require('v8').setFlagsFromString('--expose-gc');
+      const gc = require('vm').runInNewContext('gc');
+      const used = () => { gc(); return process.memoryUsage().heapUsed / 1e6; };
+      const part = 'xl/worksheets/sheet1.xml';
+      (async () => {
+        const wb = new ExcelJS.Workbook();
+        wb.addWorksheet('S').getCell('A1').value = 1;
+        const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+        const xml = await zip.file(part).async('string');
+        const long = 'x'.repeat(3000);
+        const open = async n => {
+          let rows = '<row r="1"><c r="A1"><f t="shared" ref="A1:A2" si="0">B1+' + n + '+LEN("abc")</f><v>1</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>1</v></c></row>';
+          for (let r = 3; r < 300; r++) rows += '<row r="' + r + '"><c r="A' + r + '"><f>LEN("' + n + long + '")</f><v>1</v></c></row>';
+          zip.file(part, xml.replace(/<sheetData>.*<[/]sheetData>/s, '<sheetData>' + rows + '</sheetData>'));
+          const book = new ExcelJS.Workbook();
+          await book.xlsx.load(await zip.generateAsync({type: 'nodebuffer'}));
+          return book.worksheets[0].getCell('A2').formula;
+        };
+        const formula = await open(100);
+        const before = used();
+        for (let n = 101; n < 121; n++) await open(n);
+        console.log(JSON.stringify([formula, used() - before]));
+      })();
+    `;
+    const [formula, left] = JSON.parse(execFileSync(process.execPath, ['-e', script], {cwd: path.join(__dirname, '../..')}));
+    expect(formula).to.equal('B2+100+LEN("abc")');
+    // each file has 0.9 MB of formulas, and all of them stayed
+    expect(left).to.be.below(6);
   });
 });
