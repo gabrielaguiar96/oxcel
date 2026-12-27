@@ -1,4 +1,4 @@
-const {RULES, compare} = require('../../bench/speed');
+const {RULES, compare, isComparable} = require('../../bench/speed');
 
 // one process: 10 laps where write takes this time in each
 const laps = (time, count = 10) => Array(count).fill(time);
@@ -65,6 +65,18 @@ describe('The speed check of a pull request', () => {
 
   it('finds a smaller loss before a release', () => {
     expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]), RULES.release)).to.have.length(1);
+  });
+
+  it('leaves in the list what cannot be compared with a base that loses the page breaks, and nothing more', () => {
+    const slow = {...run(100, 40), save: laps(200, 40), read: laps(200, 40)};
+    const pair = Array.from({length: 10}, () => ({base: run(100, 40), head: slow}));
+    const rows = compare({pageBreaks: pair, links: pair}, RULES.release[0], isComparable);
+    const failed = name => rows.filter(row => row.name === name && row.slower).map(({step}) => step);
+    expect(failed('pageBreaks')).to.deep.equal(['read warm']);
+    expect(failed('links')).to.include.members(['load+1', 'load+40', 'read warm', 'save warm']);
+    const others = rows.filter(row => row.other);
+    expect(others.map(({name}) => name)).to.not.include('links');
+    expect(others.map(({step}) => step)).to.include.members(['load+1', 'load+40', 'cpu', 'save warm']);
   });
 
   describe('with the 40 laps of a release', () => {

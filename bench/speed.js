@@ -20,6 +20,7 @@ const prefix = (process.env.BENCH_PREFIX || '').split(' ').filter(Boolean);
 
 let work;
 const git = (...args) => execFileSync('git', args, {cwd: root, maxBuffer: 1e9});
+const commitOf = ref => git('rev-parse', `${ref}^{commit}`).toString().trim();
 const binaries = {};
 
 // The folder of a commit, with its binary. Two commits with the same Rust code have the same one
@@ -97,16 +98,22 @@ const RULES = {
   release: [{limit: 0.01, pairs: 10, lost: 7}, {limit: 0.01, pairs: 40, lost: 30}],
 };
 
+// 0.1.0 does not read page breaks, so it saves a file without them, and that is less work. Only what has
+// that in it cannot be compared: to write them, or to read the file, it can
+const NO_BREAKS = '93c12f10ad17cee2e5409eae39d735a6fd47ea10';
+const isComparable = (name, step) => name !== 'pageBreaks' || !/^(load|cpu|save)/.test(step);
+
 // How much slower head is: 0.1 is 10%. Each process of head is next to one of base, so a machine that
 // gets slower for a while changes both
-const compare = (samples, {limit, lost}) =>
+const compare = (samples, {limit, lost}, canCompare = () => true) =>
   Object.entries(samples).flatMap(([name, runs]) => {
     const [bases, heads] = ['base', 'head'].map(side => runs.map(run => steps(run[side])));
     return Object.keys(bases[0]).map(step => {
       const changes = heads.map((times, k) => times[step] / bases[k][step] - 1);
       const row = {name, step, time: median(bases.map(times => times[step])), change: median(changes)};
       row.lost = changes.filter(change => change > 0).length;
-      return {...row, slower: isLoss(step) && row.change > limit && row.lost >= lost};
+      const other = !canCompare(name, step);
+      return {...row, other, slower: !other && isLoss(step) && row.change > limit && row.lost >= lost};
     });
   });
 
@@ -145,11 +152,12 @@ const main = () => {
   const measure = (list, rule) => {
     const samples = Object.fromEntries(list.map(name => [name, []]));
     for (let k = 0; k < rule.pairs; k++) list.forEach(name => samples[name].push(pair(name, k)));
-    const rows = compare(samples, rule);
-    rows.forEach(({name, step, time, change, lost, slower}) =>
+    const rows = compare(samples, rule, losesBreaks ? isComparable : undefined);
+    const note = ({slower, other}) => (slower ? '  <--' : (other && '  not comparable: the base loses the page breaks') || '');
+    rows.forEach(({name, step, time, change, lost, ...row}) =>
       console.log(
         `${runtime} ${name.padEnd(21)}${step.padEnd(11)}${time.toFixed(1).padStart(8)} ms`,
-        `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${rule.pairs}${slower ? '  <--' : ''}`
+        `${(change * 100).toFixed(1).padStart(6)}%  slower in ${lost} of ${rule.pairs}${note(row)}`
       )
     );
     return {samples, slow: rows.filter(row => row.slower)};
@@ -157,6 +165,8 @@ const main = () => {
 
   // base writes the files to read, and both read the same ones
   new Set(names.map(caseOf)).forEach(name => one('base', name, 0));
+  const losesBreaks =
+    names.includes('pageBreaks') && !fs.existsSync(base) && commitOf(base) === NO_BREAKS && one('base', 'pageBreaks', 'breaks') === '0\n';
   const results = [measure(names, quick)];
   const {slow} = results[0];
   let slower = [];
@@ -175,4 +185,4 @@ const main = () => {
 };
 
 if (require.main === module) main();
-module.exports = {RULES, compare};
+module.exports = {RULES, compare, isComparable};
