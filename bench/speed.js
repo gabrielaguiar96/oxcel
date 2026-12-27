@@ -88,6 +88,7 @@ const steps = ({load, cpu, ...calls}) => {
   const laps = times[0][1].length;
   // 5 warm laps or more also here
   const isLong = laps >= 25;
+  const warmFrom = isLong ? Math.max(20, laps >> 1) : 5;
   const lap = times[0][1].map((_, k) => sum(times.map(([, list]) => list[k])));
   const program = count => load[0] + sum(times.map(([, list]) => sum(list.slice(0, count))));
   const part = (label, from, to) =>
@@ -96,9 +97,9 @@ const steps = ({load, cpu, ...calls}) => {
     ...(laps > LAPS ? [1, 2, 3, 5, 10, 20] : [1, 2, 3]).filter(count => count < laps).map(count => [`load+${count}`, program(count)]),
     [`load+${laps}`, program(laps)],
     ['cpu', cpu[0]],
-    ...part('warm', isLong ? 20 : 5),
+    ...part('warm', warmFrom),
     ...(isLong ? part('6-10', 5, 10) : [...part('2-3', 1, 3), ...part('3+', 2)]),
-    ...(isLong ? [['lap warm', mean(lap.slice(20))]] : []),
+    ...(isLong ? [['lap warm', mean(lap.slice(warmFrom))]] : []),
   ]);
 };
 const isLoss = step => !/^lap | (2-3|3\+|6-10)$/.test(step);
@@ -115,22 +116,25 @@ const RULES = {
 };
 
 // If a step leaves less garbage, the collection comes later, in another step. That one is then slower in all the
-// pairs, and the program is not. So a warm step that lost two times is measured once more, with 40 laps, in two ways,
-// and laps 21 to 40 count. It is forgiven only if it does not lose in any of them, with the rule of the second time:
+// pairs, and the program is not. So a warm step that lost two times is measured once more, in two ways, with 240 laps,
+// or what fits in 20 seconds, but at least 40. A big collection comes only once in about 50 laps of some cases, and
+// JavaScriptCore still compiles after lap 40. So only the second half of the laps is warm here. The step is forgiven
+// only if the mean of the pairs is not over the limit in any of these:
 // - with the memory emptied before each step: the step itself
 // - as always: the whole lap, that has the garbage of all its steps
+// - as always: the whole program, that has the laps before the warm ones
 // All the numbers are printed, also of what is forgiven.
-const LAST_LAPS = 40;
+const LAST_LAPS = 240;
+const FEWEST_LAST_LAPS = 40;
 const isWarm = step => step.endsWith(' warm');
 
 // The same work can also be on the other side of a collection when a program ends. Before a release, load+N or cpu
 // that lost two times is measured once more after 13 different amounts of garbage, made before anything else, and
-// each moves all the collections. innerLinks-read was 3.3% slower without garbage, and 6.7% faster in the mean of
-// all. It is forgiven if this mean is not over the limit, or fewer than 9 of the 13 are. The sizes of `read` move
-// the collections already, so there is no other look at it.
+// each moves the small collections. innerLinks-read was 3.3% slower without garbage, and 6.7% faster in the mean of
+// all. It is forgiven if this mean is not over the limit. The sizes of `read` move the collections already, so there
+// is no other look at it.
 const SHIFTS = Array.from({length: 13}, (_, i) => i * 5);
 const SHIFT_PAIRS = 5;
-const MOST_SHIFTS = 9;
 
 // 0.1.0 does not read page breaks, so it saves a file without them, and that is less work. Only what has
 // that in it cannot be compared: to write them, or to read the file, it can
@@ -161,7 +165,7 @@ const meanOf = sizes =>
 const rowsOf = (name, all) =>
   Object.entries(all).map(([step, {times, changes}]) => {
     const lost = changes.filter(change => change > 0).length;
-    return {name, step, time: median(times), change: median(changes), lost, pairs: changes.length};
+    return {name, step, time: median(times), change: median(changes), mean: mean(changes), lost, pairs: changes.length};
   });
 
 // How much slower head is: 0.1 is 10%. Each process of head is next to one of base, so a machine that
@@ -187,19 +191,20 @@ const compare = (samples, {limit, pairs, lost: most}, canCompare = () => true) =
     );
   });
 
-// The two numbers of the last time for a step: the rows of compare() with the memory emptied, and as always
-const lastLook = ({name, step}, emptied, usual) => {
+// The three numbers of the last time for a step: the rows of compare() with the memory emptied, and as always
+const lastLook = ({name, step}, emptied, usual, {limit}) => {
   const find = (rows, wanted) => rows.find(row => row.name === name && row.step === wanted);
-  const last = [find(emptied, step), find(usual, 'lap warm')];
+  const programs = usual.filter(row => row.name === name && row.step.startsWith('load+'));
+  const last = [find(emptied, step), find(usual, 'lap warm'), programs[programs.length - 1]];
   // what cannot be compared cannot forgive
-  return {last, forgiven: last.every(({over, other}) => !over && !other)};
+  return {last, forgiven: last.every(row => !row.other && row.mean <= limit)};
 };
 
 // The changes of a step after each of SHIFTS. runs: for each of them, its pairs
 const shiftedLook = (runs, step, {limit}) => {
   const shifts = runs.map(pairs => median(changesOf(pairs)[step].changes));
   const over = shifts.filter(change => change > limit).length;
-  return {shifts, over, change: mean(shifts), forgiven: mean(shifts) <= limit || over < MOST_SHIFTS};
+  return {shifts, over, change: mean(shifts), forgiven: mean(shifts) <= limit};
 };
 
 const meanNote = sizes => (sizes > 1 ? `  mean of ${sizes} sizes` : '');
@@ -229,18 +234,24 @@ const main = () => {
     const options = {env, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
-  // a release makes 40, or what fits in 20 seconds if the base takes long
-  const long = name => {
+  // as many as fit in 20 seconds, if the base takes long
+  const fitting = (name, fewest, most) => {
     const {load, cpu, ...calls} = JSON.parse(one('base', name, 2));
-    return Math.max(LAPS, Math.min(40, Math.floor(20000 / sum(Object.values(calls).map(([, second]) => second)))));
+    return Math.max(fewest, Math.min(most, Math.floor(20000 / sum(Object.values(calls).map(([, second]) => second)))));
   };
   const lapsOf = {small: 1};
   const usualLaps = program => {
     const name = nameOf(program);
     // all the sizes make the same ones, that is what the biggest has time for
-    return lapsOf[name] || (lapsOf[name] = release ? long(programsOf(name).pop()) : LAPS);
+    return lapsOf[name] || (lapsOf[name] = release ? fitting(programsOf(name).pop(), LAPS, 40) : LAPS);
   };
-  const pair = (program, k, {laps = usualLaps(program), ...how}) => {
+  const lastOf = {};
+  const lastLaps = program => {
+    const name = nameOf(program);
+    return lastOf[name] || (lastOf[name] = fitting(programsOf(name).pop(), FEWEST_LAST_LAPS, LAST_LAPS));
+  };
+  const pair = (program, k, {lapsFor = usualLaps, ...how}) => {
+    const laps = lapsFor(program);
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, program, laps, how))]));
   };
@@ -253,7 +264,7 @@ const main = () => {
     }
     const rows = compare(samples, rule, losesBreaks ? isComparable : undefined);
     // the last time is only for the warm steps
-    const isMarked = ({step, slower, over}) => (how.laps ? isWarm(step) && over : slower);
+    const isMarked = ({step, slower, over}) => (how.lapsFor ? isWarm(step) && over : slower);
     const note = ({other, sizes, ...row}) =>
       meanNote(sizes) + (isMarked(row) ? '  <--' : (other && '  not comparable: the base loses the page breaks') || '');
     rows.forEach(({name, step, time, change, lost, pairs, ...row}) =>
@@ -279,11 +290,11 @@ const main = () => {
   }
   const warm = [...new Set(slower.filter(({step}) => isWarm(step)).map(({name}) => name))];
   if (warm.length) {
-    console.log(`\nThe warm steps that lost two times, with ${LAST_LAPS} laps and the memory emptied before each step:`);
-    results.push(measure(warm, sure, {laps: LAST_LAPS, isEmptied: true}));
-    console.log(`\nAnd ${LAST_LAPS} laps as always:`);
-    results.push(measure(warm, sure, {laps: LAST_LAPS}));
-    slower = slower.map(row => (isWarm(row.step) ? {...row, ...lastLook(row, results[2].rows, results[3].rows)} : row));
+    console.log(`\nThe warm steps that lost two times, with up to ${LAST_LAPS} laps and the memory emptied before each step:`);
+    results.push(measure(warm, sure, {lapsFor: lastLaps, isEmptied: true}));
+    console.log('\nAnd the same laps as always:');
+    results.push(measure(warm, sure, {lapsFor: lastLaps}));
+    slower = slower.map(row => (isWarm(row.step) ? {...row, ...lastLook(row, results[2].rows, results[3].rows, sure)} : row));
   }
   const canShift = ({name, step}) => release && !isWarm(step) && programsOf(name).length === 1;
   const moved = [...new Set(slower.filter(canShift).map(({name}) => name))];
@@ -303,8 +314,9 @@ const main = () => {
     fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, results: results.map(({samples}) => samples), shifted}));
   }
   const percent = ({change, lost, pairs}) => `${(change * 100).toFixed(1)}% (${lost} of ${pairs})`;
+  const ofMean = row => percent({...row, change: row.mean});
   const lookNote = ({last, shifts, over, change}) => {
-    if (last) return `, with the memory emptied ${percent(last[0])}, the whole lap ${percent(last[1])}`;
+    if (last) return `, in many laps with the memory emptied ${ofMean(last[0])}, the whole lap ${ofMean(last[1])}, the program ${ofMean(last[2])}`;
     if (!shifts) return '';
     return `, in the mean of ${shifts.length} amounts of garbage ${(change * 100).toFixed(1)}% (${over} over the limit)`;
   };
