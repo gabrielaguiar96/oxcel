@@ -5,6 +5,7 @@ use memchr::memmem::Finder;
 use memchr::{memchr, memmem};
 use rayon::prelude::*;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Many strings as one, with the UTF-16 position where each one ends
 #[derive(Default)]
@@ -44,12 +45,56 @@ impl Texts {
     }
 }
 
-pub struct Share {
-    pub at: u32,
-    pub cell: u32,
-    pub kind: Option<String>,
-    pub si: Option<String>,
-    pub reference: Option<String>,
+/// The t, si and ref in the tag of a formula
+pub type Share<'a> = [Option<&'a [u8]>; 3];
+
+/// The formulas with a `Share`. One object for each of them would take longer than all the rest: a sheet may have
+/// thousands
+#[derive(Default)]
+pub struct Shares {
+    /// four numbers for each: the one of the formula, and then t, si and ref as places in `names`, from 1 on. 0 is for
+    /// one that is not there
+    pub data: Vec<u32>,
+    pub names: Vec<String>,
+    numbers: HashMap<String, u32>,
+}
+
+impl Shares {
+    pub fn push(&mut self, formula: u32, [kind, si, reference]: Share) {
+        let kind = self.number(kind);
+        let si = self.number(si);
+        // each one is another
+        let reference = reference.map_or(0, |text| self.add(lossy(text)));
+        self.data.extend([formula, kind, si, reference]);
+    }
+
+    fn add(&mut self, name: String) -> u32 {
+        self.names.push(name);
+        self.names.len() as u32
+    }
+
+    fn number(&mut self, text: Option<&[u8]>) -> u32 {
+        let Some(text) = text else {
+            return 0;
+        };
+        let text = String::from_utf8_lossy(text);
+        if let Some(number) = self.numbers.get(text.as_ref()) {
+            return *number;
+        }
+        let number = self.add(text.to_string());
+        self.numbers.insert(text.into_owned(), number);
+        number
+    }
+
+    fn append(&mut self, other: Shares, formulas: u32) {
+        let names = self.names.len() as u32;
+        self.data.extend(other.data.iter().enumerate().map(|(i, number)| match number {
+            _ if i % 4 == 0 => number + formulas,
+            0 => 0,
+            _ => number + names,
+        }));
+        self.names.extend(other.names);
+    }
 }
 
 #[derive(Default)]
@@ -63,7 +108,7 @@ pub struct Sheet {
     pub styles: Vec<u32>,
     pub strings: Texts,
     pub formulas: Texts,
-    pub shares: Vec<Share>,
+    pub shares: Shares,
     pub xml: Vec<String>,
 }
 
@@ -667,21 +712,14 @@ fn parse_cell(
                 let empty = bytes[close - 1] == b'/';
                 let tag = &bytes[i + 2..if empty { close - 1 } else { close }];
                 if !tag.is_empty() {
-                    let mut new = Share {
-                        at: 0,
-                        cell: 0,
-                        kind: None,
-                        si: None,
-                        reference: None,
-                    };
+                    let mut new: Share = [None; 3];
                     attributes(tag, |name, value| {
-                        let field = match name {
-                            b"t" => &mut new.kind,
-                            b"si" => &mut new.si,
-                            b"ref" => &mut new.reference,
-                            _ => return Ok(()),
-                        };
-                        *field = Some(lossy(value));
+                        match name {
+                            b"t" => new[0] = Some(value),
+                            b"si" => new[1] = Some(value),
+                            b"ref" => new[2] = Some(value),
+                            _ => {}
+                        }
                         Ok(())
                     })?;
                     share = Some(new);
@@ -722,10 +760,7 @@ fn parse_cell(
         }
         let has_formula = (is_stream && formula.is_some())
             || formula.as_deref().is_some_and(|f| !f.is_empty())
-            || share
-                .as_ref()
-                .and_then(|share| share.kind.as_ref())
-                .is_some_and(|kind| !kind.is_empty());
+            || share.and_then(|share| share[0]).is_some_and(|kind| !kind.is_empty());
         // a text without characters is a result too, of =IF(A1="","",A1)
         let text = text.filter(|text| !text.is_empty() || (t == T::Str && has_formula));
         let inline = inline.filter(|text| !text.is_empty());
@@ -768,8 +803,8 @@ fn parse_cell(
         // attributes that a cell without a formula keeps
         known &= share.is_none() || has_formula;
         // more attributes than a Share has: a data table, or an array that may be dynamic
-        if let (false, Some(kind)) = (is_stream, share.as_ref().and_then(|share| share.kind.as_deref())) {
-            known &= kind != "dataTable" && !(has_metadata && kind == "array");
+        if let (false, Some(kind)) = (is_stream, share.and_then(|share| share[0])) {
+            known &= kind != b"dataTable" && !(has_metadata && kind == b"array");
         }
 
         if !known {
@@ -780,11 +815,7 @@ fn parse_cell(
             kind |= FORMULA;
             let at = s.formulas.push(formula.as_deref().unwrap_or("")) as u32;
             if let Some(share) = share.filter(|_| !is_stream) {
-                s.shares.push(Share {
-                    at,
-                    cell: s.cols.len() as u32,
-                    ..share
-                });
+                s.shares.push(at, share);
             }
         }
     }
@@ -951,11 +982,7 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
         all.styles.extend(part.styles);
         all.strings.append(part.strings);
         all.formulas.append(part.formulas);
-        all.shares.extend(part.shares.into_iter().map(|share| Share {
-            at: share.at + formulas,
-            cell: share.cell + cells,
-            ..share
-        }));
+        all.shares.append(part.shares, formulas);
         all.xml.extend(part.xml);
     }
     Ok(all)

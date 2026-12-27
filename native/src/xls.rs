@@ -10,7 +10,7 @@
 //! The file may be hostile. All that comes out of it is counted, so a small file cannot fill the
 //! memory, and all that is read more than once has a limit.
 use crate::kinds::*;
-use crate::read::{self, Limits, Share, Texts};
+use crate::read::{self, Limits, Texts};
 use crate::xls_cfb::{u16_at, Container, MAGIC};
 use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
@@ -1569,13 +1569,9 @@ fn formulas(
             Ok(text) => {
                 let index = budget.push(&mut out.formulas, &text)?;
                 if let Some(group) = share {
-                    out.shares.push(Share {
-                        at: index as u32,
-                        cell,
-                        kind: Some("array".to_string()),
-                        si: None,
-                        reference: Some(format!("{}:{}", address(group.first), address(group.last))),
-                    });
+                    let reference = format!("{}:{}", address(group.first), address(group.last));
+                    out.shares
+                        .push(index as u32, [Some(b"array"), None, Some(reference.as_bytes())]);
                 }
             }
             Err(why) => {

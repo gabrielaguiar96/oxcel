@@ -101,14 +101,9 @@ pub struct IndexText {
 }
 
 #[napi(object)]
-pub struct Share {
-    pub at: u32,
-    pub cell: u32,
-    #[napi(js_name = "type")]
-    pub kind: Option<String>,
-    pub si: Option<String>,
-    #[napi(js_name = "ref")]
-    pub reference: Option<String>,
+pub struct Shares {
+    pub data: Uint32Array,
+    pub names: Vec<String>,
 }
 
 #[napi(object)]
@@ -123,7 +118,7 @@ pub struct ReadSheet {
     pub styles: Uint32Array,
     pub strings: Texts,
     pub formulas: Texts,
-    pub shares: Vec<Share>,
+    pub shares: Shares,
     pub xml: Vec<String>,
 }
 
@@ -144,17 +139,10 @@ impl From<read::Sheet> for ReadSheet {
             styles: s.styles.into(),
             strings: s.strings.into(),
             formulas: s.formulas.into(),
-            shares: s
-                .shares
-                .into_iter()
-                .map(|x| Share {
-                    at: x.at,
-                    cell: x.cell,
-                    kind: x.kind,
-                    si: x.si,
-                    reference: x.reference,
-                })
-                .collect(),
+            shares: Shares {
+                data: s.shares.data.into(),
+                names: s.shares.names,
+            },
             xml: s.xml,
         }
     }

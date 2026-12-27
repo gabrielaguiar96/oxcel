@@ -16,47 +16,47 @@
       "version": "v24.24.0",
       "case": "generate",
       "exceljs": {
-        "first": 2836,
-        "warm": 2315,
+        "first": 2782,
+        "warm": 2319,
         "base": 109,
-        "peak": 789,
+        "peak": 790,
         "bytes": 1975090,
         "range": [
-          2290,
-          2394
+          2296,
+          2348
         ]
       },
       "oxcel": {
-        "first": 176,
-        "warm": 123,
+        "first": 167,
+        "warm": 113,
         "base": 114,
         "peak": 152,
-        "bytes": 2083484,
+        "bytes": 2083483,
         "range": [
-          109,
-          125
+          107,
+          116
         ]
       },
       "hucre": {
-        "first": 856,
-        "warm": 673,
+        "first": 818,
+        "warm": 657,
         "base": 113,
         "peak": 319,
-        "bytes": 1948134,
+        "bytes": 1948133,
         "range": [
-          665,
-          715
+          653,
+          671
         ]
       },
       "documonster": {
-        "first": 1990,
-        "warm": 1103,
+        "first": 1956,
+        "warm": 1088,
         "base": 170,
-        "peak": 437,
+        "peak": 436,
         "bytes": 2031776,
         "range": [
-          1085,
-          1107
+          1084,
+          1115
         ]
       }
     },
@@ -65,47 +65,47 @@
       "version": "v24.24.0",
       "case": "export",
       "exceljs": {
-        "first": 2906,
-        "warm": 2458,
+        "first": 2876,
+        "warm": 2430,
         "base": 103,
         "peak": 796,
-        "bytes": 1961441,
+        "bytes": 1961442,
         "range": [
-          2405,
-          2500
+          2406,
+          2451
         ]
       },
       "oxcel": {
-        "first": 292,
-        "warm": 146,
+        "first": 280,
+        "warm": 144,
         "base": 89,
-        "peak": 158,
+        "peak": 157,
         "bytes": 2046278,
         "range": [
-          143,
-          149
+          140,
+          166
         ]
       },
       "hucre": {
-        "first": 1056,
-        "warm": 802,
+        "first": 1046,
+        "warm": 774,
         "base": 88,
-        "peak": 373,
-        "bytes": 1930383,
+        "peak": 372,
+        "bytes": 1930384,
         "range": [
-          791,
-          824
+          770,
+          785
         ]
       },
       "documonster": {
-        "first": 2103,
-        "warm": 1273,
+        "first": 2059,
+        "warm": 1234,
         "base": 151,
         "peak": 439,
-        "bytes": 2017644,
+        "bytes": 2017645,
         "range": [
-          1183,
-          1281
+          1179,
+          1247
         ]
       }
     },
@@ -114,47 +114,47 @@
       "version": "v24.24.0",
       "case": "read",
       "exceljs": {
-        "first": 1770,
-        "warm": 1443,
+        "first": 1732,
+        "warm": 1384,
         "base": 80,
-        "peak": 414,
+        "peak": 420,
         "bytes": 0,
         "range": [
-          1236,
-          1454
+          1181,
+          1417
         ]
       },
       "oxcel": {
-        "first": 259,
-        "warm": 139,
-        "base": 53,
-        "peak": 143,
+        "first": 240,
+        "warm": 135,
+        "base": 54,
+        "peak": 145,
         "bytes": 0,
         "range": [
-          131,
-          147
+          133,
+          137
         ]
       },
       "hucre": {
-        "first": 962,
-        "warm": 681,
+        "first": 1039,
+        "warm": 657,
         "base": 61,
-        "peak": 356,
+        "peak": 389,
         "bytes": 0,
         "range": [
-          664,
-          699
+          651,
+          671
         ]
       },
       "documonster": {
-        "first": 1861,
-        "warm": 1249,
+        "first": 1806,
+        "warm": 1226,
         "base": 152,
         "peak": 348,
         "bytes": 0,
         "range": [
-          1238,
-          1299
+          1219,
+          1228
         ]
       }
     }

@@ -155,7 +155,7 @@ describe('the fast parser', () => {
       expect(starts.map((start, k) => text.slice(start, opens[k]))).to.deep.equal(wanted.starts);
       expect(opens.map((open, k) => text.slice(open, closes[k]))).to.deep.equal(wanted.contents);
       expect(next).to.deep.equal(wanted.next);
-      expect([...index.closed]).to.deep.equal([2]);
+      expect(index.names.filter(name => index.closed.has(name))).to.deep.equal(['closed']);
       expect(index.names).to.deep.equal(['a', 'b', 'closed', 'e', 'f']);
       expect(index.after(text.indexOf('<e>'))).to.equal(3);
     });
