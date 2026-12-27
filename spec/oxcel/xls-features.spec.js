@@ -551,6 +551,97 @@ describe('what an .xls has around its cells', () => {
       expect((await save([X.number(0, 0, 1)])).sheet.model.preserved).to.equal(undefined);
     });
 
+    // Each element that ExcelJS does not model is a text, and the writer puts it in the part by rules of its own:
+    // ../../lib/xlsx/keep/rules.js. So this looks for all that is in the texts, in the file and in the next one
+    it('all that ExcelJS does not model is in the file, and in the one that comes of it', async () => {
+      const condition = (...range) => record(0x87f, u16(0x87f, 0), Buffer.alloc(8), u16(1), u32(...range), u32(0, 0, 3), X.characters('a,b'));
+      const sort = (flags, ...range) => record(0x895, u16(0x895, 0), Buffer.alloc(8), u16(flags), u32(...range), u32(1, 0));
+      const feature = (kind, size, ...data) =>
+        record(0x868, u16(0x868, 0), Buffer.alloc(8), u16(kind), u8(0), u32(0), u16(1), u32(size), u16(0), u16(1, 3, 0, 1), ...data);
+      const pages = record(0x89c, u16(0x89c, 0), Buffer.alloc(24), u16(0, 0, 0, 0, 0));
+      const view = record(0x23e, u16(0x60d, 0, 0, 10, 0, 0, 0, 0, 0));
+      const [first, second] = [
+        [
+          record(0x0d, u16(0)),
+          record(0x0c, u16(50)),
+          record(0x0f, u16(0)),
+          record(0x11, u16(1)),
+          record(0x10, f64(0.5)),
+          record(0x5f, u16(0)),
+          record(0x81, u16(0xf0e0)),
+          record(0x1a, u16(1, 3, 0, 255)),
+          X.number(0, 0, 1),
+          record(0x9b),
+          record(0x9d, u16(6)),
+          filter(0, 1 | 4, [u8(4, 4), f64(5)], text('a*'), 'a*'),
+          filter(1, 16 | 32 | 64 | (15 << 7), [u8(4, 6), f64(9)]),
+          newFilter(2, {values: [cat(u8(12, 2), Buffer.alloc(8))], dates: [cat(u16(2020, 5), u32(17), u16(1, 2, 3, 0), u32(0, 5))]}),
+          newFilter(3, {moment: 25}),
+          newFilter(4, {kind: 3, look: u32(8, 2)}),
+          newFilter(5, {kind: 2, look: cat(u32(0x20000000), u16(0), u16(1 << 10), u16((10 << 0) | (13 << 7)))}),
+          sort(2 | (2 << 3), 1, 9, 0, 5),
+          condition(1, 9, 1, 1),
+          record(0xae, u16(1, 0, 0, 0)),
+          record(0xaf, u16(1), u8(1, 1, 4, 2, 3), X.characters('Best'), X.text16('Ana'), X.text16('ok'), u16(1, 2), X.text16('7.5'), u16(0)),
+          pages,
+          view,
+          feature(2, 0, u32(0, 0x1234), X.text16('Mine')),
+          feature(3, 4, u32(0xff)),
+          record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
+        ],
+        [X.number(0, 0, 1), sort(3, 0, 3, 0, 5), condition(0, 0, 0, 5), record(0x14, X.text16('&Lodd')), pages, view],
+      ];
+      const start = [X.font('Arial'), X.xf(), record(0x5b, u16(1, 0x4321), X.text16('Eva')), record(0x40, u16(1)), record(0x8d, u16(1)), record(0x0e, u16(0))];
+      const sheets = [{name: 'First', records: first}, {name: 'Second', records: second}];
+      const workbook = await load(X.container({Workbook: X.stream({sheets, globals: start, after: filterName})}));
+      expect(workbook.warnings).to.deep.equal([]);
+      const kept = {'xl/workbook.xml': workbook.model.preserved.elements};
+      workbook.worksheets.forEach((sheet, i) => (kept[`xl/worksheets/sheet${i + 1}.xml`] = sheet.model.preserved.elements));
+
+      // [[an element with those that it is in, its attributes and its text]] of a part
+      const tagsOf = xml => {
+        const [list, open] = [[], []];
+        xml.replace(/<(\/?)([\w:]+)([^>]*?)(\/?)>/g, (_tag, isEnd, name, attributes, isClosed) => {
+          if (isEnd) {
+            open.pop();
+            return;
+          }
+          list.push([[...open, name].join('/'), attributes.trim().split(/(?<=") /).filter(Boolean)]);
+          if (!isClosed) open.push(name);
+        });
+        return list;
+      };
+      const names = Object.values(kept).flatMap(list => tagsOf(list.join('')).map(([tag]) => tag.split('/')[0]));
+      expect([...new Set(names)].sort()).to.deep.equal([
+        'autoFilter',
+        'calcPr',
+        'cellWatches',
+        'colBreaks',
+        'fileSharing',
+        'headerFooter',
+        'ignoredErrors',
+        'protectedRanges',
+        'scenarios',
+        'sheetPr',
+        'sheetViews',
+        'sortState',
+        'workbookPr',
+      ]);
+
+      const look = parts =>
+        Object.entries(kept).forEach(([name, list]) => {
+          const now = tagsOf(parts[name].replace(/^.*?<(?:workbook|worksheet)\b[^>]*>/s, ''));
+          tagsOf(list.join('')).forEach(([tag, attributes]) => {
+            const at = now.findIndex(([other, all]) => other === tag && attributes.every(item => all.includes(item)));
+            expect(at, `${name} ${tag} ${attributes}`).to.be.above(-1);
+            now.splice(at, 1);
+          });
+        });
+      const saved = await workbook.xlsx.writeBuffer();
+      look(await partsOf(saved));
+      look(await partsOf(await (await load(saved)).xlsx.writeBuffer()));
+    });
+
     it('comments, errors and copies on the paper', async () => {
       const setup = (flags, copies) => record(0xa1, u16(9, 100, 1, 1, 1, flags, 600, 600), f64(0.5), f64(0.5), u16(copies));
       const pageOf = async (...values) => (await save([X.number(0, 0, 1), setup(...values)])).sheet.pageSetup;
