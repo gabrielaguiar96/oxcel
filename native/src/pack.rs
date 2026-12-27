@@ -4,6 +4,7 @@
 //! as fast as the search and gives a file of about the same size.
 use crate::deflate::Deflate;
 use crate::zip::Piece;
+use std::cell::RefCell;
 
 /// how far back a match may be
 const FAR: usize = 32768;
@@ -32,6 +33,30 @@ struct Column {
     end: usize,
 }
 
+/// The memory of a packer. For a small sheet, to get it and to clear it takes longer than all the rest, so each thread
+/// keeps one for the next sheet
+#[derive(Default)]
+struct Room {
+    xml: Vec<u8>,
+    tokens: Vec<u32>,
+    one: Vec<usize>,
+    two: Vec<usize>,
+    seen: Vec<usize>,
+    starts: Vec<usize>,
+    /// What is in the tables up to here is of the sheets before
+    old: usize,
+}
+
+thread_local! {
+    static ROOM: RefCell<Option<Room>> = const { RefCell::new(None) };
+}
+
+/// Puts a place in a table and gives the one that was there, or 0
+#[inline(always)]
+fn swap(table: &mut [usize], slot: usize, place: usize, old: usize) -> usize {
+    std::mem::replace(&mut table[slot], old + place).saturating_sub(old)
+}
+
 pub struct Packer {
     /// The end of the XML. The caller adds to it
     pub xml: Vec<u8>,
@@ -44,14 +69,17 @@ pub struct Packer {
     row: usize,
     columns: Vec<Column>,
     /// By the last character of a value and the column of the next cell: where that character is.
-    /// The match goes on up to the name of that column
+    /// The match goes on up to the name of that column. The tables add `old` to each place
     one: Vec<usize>,
     /// by the two last characters
     two: Vec<usize>,
+    /// how much of these two there is for so many columns
+    sizes: [usize; 2],
     /// by the first bytes: where they were
     seen: Vec<usize>,
     /// by the first characters: where the last string that starts so is
     starts: Vec<usize>,
+    old: usize,
     /// where the last two strings end
     ends: [usize; 2],
 }
@@ -77,18 +105,32 @@ fn common(bytes: &[u8], a: usize, b: usize) -> usize {
 
 impl Packer {
     pub fn new(expected: usize, columns: usize) -> Self {
+        let room = ROOM.take().unwrap_or_default();
+        let (mut xml, mut one, mut two, mut seen, mut starts) = (room.xml, room.one, room.two, room.seen, room.starts);
+        xml.clear();
+        xml.reserve(FULL + (1 << 16));
+        let sizes = [
+            (columns * 16).next_power_of_two().clamp(1 << 8, 1 << 15),
+            (columns * 256).next_power_of_two().clamp(1 << 12, 1 << 15),
+        ];
+        one.resize(one.len().max(sizes[0]), 0);
+        two.resize(two.len().max(sizes[1]), 0);
+        seen.resize(1 << 12, 0);
+        starts.resize(1 << 12, 0);
         Packer {
-            xml: Vec::with_capacity(FULL + (1 << 16)),
+            xml,
             base: 0,
             at: 0,
             crc: crc32fast::Hasher::new(),
-            deflate: Deflate::new(expected),
+            deflate: Deflate::new(expected, room.tokens),
             row: 0,
             columns: vec![Column::default(); columns + 1],
-            one: vec![0; (columns * 16).next_power_of_two().clamp(1 << 8, 1 << 15)],
-            two: vec![0; (columns * 256).next_power_of_two().clamp(1 << 12, 1 << 15)],
-            seen: vec![0; 1 << 12],
-            starts: vec![0; 1 << 12],
+            one,
+            two,
+            sizes,
+            seen,
+            starts,
+            old: room.old,
             ends: [0; 2],
         }
     }
@@ -96,6 +138,17 @@ impl Packer {
     #[inline(always)]
     fn byte(&self, place: usize) -> u8 {
         self.xml[place - self.base]
+    }
+
+    /// the 8 bytes at `i` of `xml`, with 0 for what is after its end
+    #[inline(always)]
+    fn eight(&self, i: usize) -> u64 {
+        match self.xml.get(i..i + 8) {
+            Some(bytes) => u64::from_le_bytes(bytes.try_into().unwrap()),
+            None => (0..8).fold(0, |n, k| {
+                n | (*self.xml.get(i + k).unwrap_or(&0) as u64) << (k * 8)
+            }),
+        }
     }
 
     /// how long the match from `from` to here is, or 0 if there is none
@@ -130,7 +183,7 @@ impl Packer {
             };
             let four = u32::from_le_bytes(four.try_into().unwrap());
             let slot = (four.wrapping_mul(0x9E37_79B1) >> 20) as usize;
-            let from = std::mem::replace(&mut self.seen[slot], self.at);
+            let from = swap(&mut self.seen, slot, self.at, self.old);
             let length = self.length(from);
             if length >= least {
                 self.matched(length, from);
@@ -197,8 +250,7 @@ impl Packer {
             let (value, end) = (base + mark.value, base + mark.end);
             let column = self.columns[mark.col as usize].clone();
 
-            let eight: [u8; 8] = std::array::from_fn(|i| *self.xml.get(mark.more + i).unwrap_or(&0));
-            let kind = (u64::from_le_bytes(eight).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize;
+            let kind = (self.eight(mark.more).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60) as usize;
             let digit = |place: usize| (*self.xml.get(place).unwrap_or(&0)) as usize;
             let near = (digit(mark.value) * 5 ^ digit(mark.value + 1) * 3 ^ (end - value) ^ kind * 11) & 31;
 
@@ -271,6 +323,13 @@ impl Packer {
         }
         let most = (end - self.at).min(other - self.base);
         let mut n = 0;
+        if other - self.base >= 8 {
+            let different = self.eight(end - 8 - self.base) ^ self.eight(other - 8 - self.base);
+            n = most.min(different.leading_zeros() as usize / 8);
+            if n < 8 {
+                return n;
+            }
+        }
         while n < most && self.byte(end - 1 - n) == self.byte(other - 1 - n) {
             n += 1;
         }
@@ -281,11 +340,11 @@ impl Packer {
     #[inline(always)]
     fn value(&mut self, value: usize, end: usize, left_end: usize, next_col: usize) {
         let last = self.byte(end - 1) as usize;
-        let one = (last ^ next_col * 16) & (self.one.len() - 1);
+        let one = (last ^ next_col * 16) & (self.sizes[0] - 1);
         // before a value of one character is a `>`
-        let two = (last * 16 ^ self.byte(end - 2) as usize ^ next_col * 256) & (self.two.len() - 1);
-        let same_one = std::mem::replace(&mut self.one[one], end);
-        let same_two = std::mem::replace(&mut self.two[two], end);
+        let two = (last * 16 ^ self.byte(end - 2) as usize ^ next_col * 256) & (self.sizes[1] - 1);
+        let same_one = swap(&mut self.one, one, end, self.old);
+        let same_two = swap(&mut self.two, two, end, self.old);
         if self.at >= end {
             return;
         }
@@ -322,9 +381,8 @@ impl Packer {
     #[inline(always)]
     fn same_start(&mut self, start: usize) -> usize {
         let at = start - self.base;
-        let first: [u8; 8] = std::array::from_fn(|i| *self.xml.get(at + i).unwrap_or(&0));
-        let hash = (u64::from_le_bytes(first) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        std::mem::replace(&mut self.starts[(hash >> 52) as usize], start)
+        let hash = (self.eight(at) << 16).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        swap(&mut self.starts, (hash >> 52) as usize, start, self.old)
     }
 
     /// Packs a text. `same` is where one starts like it, and `other` is the end of the one before
@@ -394,10 +452,24 @@ impl Packer {
     /// The caller must pack all before
     pub fn finish(mut self, last: bool) -> Piece {
         self.crc.update(&self.xml);
+        let size = self.base + self.xml.len();
+        let (data, tokens) = self.deflate.finish(last);
+        // a very long row is no reason to keep so much
+        if self.xml.capacity() <= FULL * 4 {
+            ROOM.set(Some(Room {
+                xml: self.xml,
+                tokens,
+                one: self.one,
+                two: self.two,
+                seen: self.seen,
+                starts: self.starts,
+                old: self.old + size,
+            }));
+        }
         Piece {
-            data: self.deflate.finish(last),
+            data,
             crc: self.crc,
-            size: self.base + self.xml.len(),
+            size,
         }
     }
 }

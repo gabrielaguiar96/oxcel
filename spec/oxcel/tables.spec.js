@@ -200,6 +200,29 @@ describe('tables', () => {
       expect(sheet.getCell('C5').value.formula).to.equal('SUBTOTAL(109,New[b])');
     });
 
+    [true, false].forEach(totalsRow => it(`when others were there, have gone or have another name now, ${totalsRow ? 'with' : 'without'} totals`, () => {
+      const {workbook, sheet, table} = book({...totals, totalsRow});
+      const other = workbook.addWorksheet('Other');
+      const add = name => other.addTable({name, ref: 'A1', ...totals, totalsRow, rows: [[1, 2]]}).displayName;
+      expect(add('sales')).to.equal('sales2');
+      // the same sheet has one table with a name, and the last one stays
+      expect(add('sales')).to.equal('sales2');
+      table.name = 'Costs';
+      expect(add('costs')).to.equal('costs2');
+      table.displayName = 'Stock';
+      expect(add('stock')).to.equal('stock2');
+      expect(add('Sales')).to.equal('Sales');
+      other.removeTable('stock');
+      expect(add('STOCK')).to.equal('STOCK2');
+      workbook.removeWorksheet(sheet.id);
+      other.removeTable('STOCK');
+      expect(add('Stock')).to.equal('Stock');
+      const last = workbook.addWorksheet('Last');
+      last.model = {...other.model, id: last.id, name: 'Last'};
+      last.removeTable('Stock');
+      expect(last.addTable({name: 'costs', ref: 'H1', ...totals, rows: []}).displayName).to.equal('costs');
+    }));
+
     it('for the columns too', async () => {
       const foo = {name: 'foo'};
       const {workbook, sheet} = book({columns: [foo, foo, {name: 'Foo'}, {name: 'foo2'}], rows: [[1, 2, 3, 4]]});
@@ -560,6 +583,25 @@ describe('tables', () => {
       expect(xml).to.contain('<tableStyleInfo name="TableStyleLight1"');
       expect(xml).to.contain('<autoFilter ref="B2:C4">');
       expect(attribute(xml, 'ref')).to.equal('B2:C5');
+    });
+
+    it('is written without a copy if nobody has looked at it, and takes a change after that', async () => {
+      const seen = await loaded();
+      expect(seen.table.rows.length).to.equal(2);
+      const {workbook, sheet, table} = await loaded();
+      const xml = await tableOf(workbook);
+      expect(xml).to.equal(await tableOf(seen.workbook));
+      if (require('../../lib/engine').engine) expect(table._table).to.equal(undefined);
+
+      // the model of the sheet has the rows, and another sheet gets a table of its own
+      expect(sheet.model.tables[0].rows.length).to.equal(2);
+      const other = new ExcelJS.Workbook();
+      other.addWorksheet('T').model = {...sheet.model, name: 'T'};
+      table.name = 'Other';
+      table.addRow(['z', 3]);
+      table.commit();
+      expect(attribute(await tableOf(workbook), 'ref')).to.equal('B2:D6');
+      expect(await tableOf(other)).to.equal(xml);
     });
 
     it('changes nothing when there is nothing new', async () => {

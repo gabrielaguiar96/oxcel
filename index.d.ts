@@ -392,7 +392,8 @@ export interface CellRichTextValue {
 export interface CellHyperlinkValue {
 	/**
 	 * In a workbook that was read from a file this can be a `CellRichTextValue`, if the text of the link
-	 * has more than one font. `cell.text` is a string always
+	 * has more than one font. Then `cell.text` is a string. It can also be a number, a date, a boolean or a
+	 * `CellErrorValue`, if that is what the cell has. The new file has the same
 	 */
 	text: string;
 	hyperlink: string;
@@ -1948,7 +1949,7 @@ export interface XlsxReadOptions {
 
 export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
 	/**
-	 * The option passed to JsZip#generateAsync(options)
+	 * The options of the zip, the same as those of JSZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
 
@@ -2129,8 +2130,8 @@ export interface RowBlock<Value = CellValue> {
 	formulasWithoutResult: number;
 	/**
 	 * what the file has and the read does not, as in `Workbook.warnings`. The same list in each block.
-	 * The feature `encoding` is for a CSV whose letters are wrong, and `delimiter` for one that may have
-	 * other columns
+	 * The feature `encoding` is for a CSV whose letters are wrong, `delimiter` for one that may have other
+	 * columns, and `memory` for a system that refused the second limit of the memory
 	 */
 	warnings: WorkbookWarning[];
 	/** how a CSV was read. Not there for an Excel file */
@@ -2154,7 +2155,12 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
 	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
-): Promise<{sheets: SheetInfo[]; hasMacros: boolean}>;
+): Promise<{
+	sheets: SheetInfo[];
+	hasMacros: boolean;
+	/** only those about the process. `readRows` has those about the file */
+	warnings: WorkbookWarning[];
+}>;
 
 /** The error of `readRows` and `listSheets`. A file that is not there has the code of the system, like ENOENT */
 export class IsolatedReadError extends Error {
