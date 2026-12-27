@@ -461,7 +461,7 @@ describe('what an .xls has around its cells', () => {
         record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
       ];
       const start = [X.font('Arial'), X.xf(), record(0x12, u16(1)), record(0x13, u16(0xbeef)), record(0x5b, u16(1, 0), X.text16('Eva'))];
-      const {workbook, sheet} = await save(records, {globals: start});
+      const {workbook, sheet, parts} = await save(records, {globals: start});
       expect(sheet.model.preserved.elements).to.deep.equal([
         '<protectedRanges><protectedRange password="1234" sqref="A2:B4" name="Mine"/></protectedRanges>',
         '<scenarios current="0" show="0"><scenario name="Best" locked="1" count="1" user="Ana" comment="ok"><inputCells r="C2" val="7.5"/></scenario></scenarios>',
@@ -470,10 +470,12 @@ describe('what an .xls has around its cells', () => {
         '<ignoredErrors><ignoredError sqref="A2:B4" numberStoredAsText="1"/></ignoredErrors>',
       ]);
       expect(sheet.sheetProtection).to.include({sheet: true, password: 'ABCD'});
-      expect(workbook.model.preserved.elements).to.deep.equal([
-        '<fileSharing readOnlyRecommended="1" userName="Eva"/>',
-        '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>',
-      ]);
+      const lock = '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>';
+      expect(workbook.model.preserved.elements).to.deep.equal(['<fileSharing readOnlyRecommended="1" userName="Eva"/>']);
+      expect(parts['xl/workbook.xml']).to.include('<fileSharing readOnlyRecommended="1" userName="Eva"/>').and.to.include(lock);
+      // and after one more time
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect((await partsOf(await again.xlsx.writeBuffer()))['xl/workbook.xml']).to.include(lock);
       expect(warningsOf(workbook)).to.deep.equal([['smartTags', 1]]);
     });
 
