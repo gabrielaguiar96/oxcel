@@ -96,7 +96,9 @@ impl Context {
     /// before it, in the formulas too. Some programs write names that Excel does not take, as one with a space.
     /// `is_own` says which names are not of a macro nor of Excel
     pub fn rename(&mut self, is_own: impl Fn(usize) -> bool) {
-        let is_function = |name: &&String| FUNCTIONS.iter().any(|(known, _)| known.eq_ignore_ascii_case(name));
+        // Those that Excel 2003 had of its own. The later ones were in an add-in: a file has their names too, and Excel
+        // now takes its own function
+        let is_function = |name: &&String| FUNCTIONS[..380].iter().any(|(known, _)| known.eq_ignore_ascii_case(name));
         self.like_functions = self.names.iter().filter(is_function).map(|name| name.to_lowercase()).collect();
         let is_wrong = |(i, name): &(usize, &String)| (is_cell(name) || !is_known_name(name)) && is_own(*i);
         let wrong: Vec<String> = self.names.iter().enumerate().filter(is_wrong).map(|(_, name)| name.clone()).collect();

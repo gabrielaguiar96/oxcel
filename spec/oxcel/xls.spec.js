@@ -668,9 +668,10 @@ describe('the .xls of Excel 97 to 2003', () => {
       it('a macro with the name of a function of Excel', async () => {
         const macro = (text, flags = 0xe) => record(0x18, u16(flags), u8(0, text.length), u16(0, 0, 0), u8(0, 0, 0, 0), X.characters(text));
         const call = (row, number) => X.formula(row, 0, cat(u8(0x23), u16(number, 0), u8(0x1e, 5, 0), u8(0x42, 2), u16(255)));
-        const workbook = await load(X.file([1, 2, 3].map(number => call(number - 1, number)), {after: [...own, macro('Sum'), macro('Mine'), macro('_xlfn.IFERROR', 3)]}));
+        const workbook = await load(X.file([1, 2, 3, 4].map(number => call(number - 1, number)), {after: [...own, macro('Sum'), macro('Mine'), macro('_xlfn.IFERROR', 3), macro('ISEVEN')]}));
         const [sheet] = workbook.worksheets;
-        expect([1, 2, 3].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['_xludf.Sum(5)', 'Mine(5)', 'IFERROR(5)']);
+        // ISEVEN was in an add-in
+        expect([1, 2, 3, 4].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['_xludf.Sum(5)', 'Mine(5)', 'IFERROR(5)', 'ISEVEN(5)']);
       });
 
       it('a name for a cell of the sheet that is open', async () => {
