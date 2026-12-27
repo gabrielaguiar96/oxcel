@@ -123,6 +123,15 @@ const RULES = {
 const LAST_LAPS = 40;
 const isWarm = step => step.endsWith(' warm');
 
+// The same work can also be on the other side of a collection when a program ends. Before a release, load+N or cpu
+// that lost two times is measured once more after 13 different amounts of garbage, made before anything else, and
+// each moves all the collections. innerLinks-read was 3.3% slower without garbage, and 6.7% faster in the mean of
+// all. It is forgiven if this mean is not over the limit, or fewer than 9 of the 13 are. The sizes of `read` move
+// the collections already, so there is no other look at it.
+const SHIFTS = Array.from({length: 13}, (_, i) => i * 5);
+const SHIFT_PAIRS = 5;
+const MOST_SHIFTS = 9;
+
 // 0.1.0 does not read page breaks, so it saves a file without them, and that is less work. Only what has
 // that in it cannot be compared: to write them, or to read the file, it can
 const NO_BREAKS = '93c12f10ad17cee2e5409eae39d735a6fd47ea10';
@@ -186,6 +195,13 @@ const lastLook = ({name, step}, emptied, usual) => {
   return {last, forgiven: last.every(({over, other}) => !over && !other)};
 };
 
+// The changes of a step after each of SHIFTS. runs: for each of them, its pairs
+const shiftedLook = (runs, step, {limit}) => {
+  const shifts = runs.map(pairs => median(changesOf(pairs)[step].changes));
+  const over = shifts.filter(change => change > limit).length;
+  return {shifts, over, change: mean(shifts), forgiven: mean(shifts) <= limit || over < MOST_SHIFTS};
+};
+
 const meanNote = sizes => (sizes > 1 ? `  mean of ${sizes} sizes` : '');
 
 const main = () => {
@@ -204,12 +220,12 @@ const main = () => {
     .filter(program => SPEED_PART === '1/1' || (program === 'read') === (SPEED_PART === 'read'))
     .filter((_, i) => SPEED_PART === 'read' || i % parts === part - 1);
   const sides = {base: checkout(base), head: checkout(head)};
-  const one = (side, program, laps, isEmptied) => {
+  const one = (side, program, laps, {isEmptied, shift = 0} = {}) => {
     const [name, size = 1] = program.split('@');
     const script = path.join(__dirname, 'speed-one.js');
     const flags = isEmptied && runtime === 'node' ? ['--expose-gc'] : [];
     const args = [...prefix, runtime, ...flags, script, sides[side], name, file(caseOf(program)), laps].map(String);
-    const env = {...process.env, NODE_ENV: 'production', SIZE: size, EMPTY_MEMORY: isEmptied ? 'yes' : ''};
+    const env = {...process.env, NODE_ENV: 'production', SIZE: size, EMPTY_MEMORY: isEmptied ? 'yes' : '', SHIFT: shift};
     const options = {env, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
@@ -224,9 +240,9 @@ const main = () => {
     // all the sizes make the same ones, that is what the biggest has time for
     return lapsOf[name] || (lapsOf[name] = release ? long(programsOf(name).pop()) : LAPS);
   };
-  const pair = (program, k, {laps = usualLaps(program), isEmptied}) => {
+  const pair = (program, k, {laps = usualLaps(program), ...how}) => {
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
-    return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, program, laps, isEmptied))]));
+    return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, program, laps, how))]));
   };
   // all the cases in each round, so that a slow minute of the machine is not of one case
   const measure = (list, rule, how = {}) => {
@@ -269,16 +285,34 @@ const main = () => {
     results.push(measure(warm, sure, {laps: LAST_LAPS}));
     slower = slower.map(row => (isWarm(row.step) ? {...row, ...lastLook(row, results[2].rows, results[3].rows)} : row));
   }
+  const canShift = ({name, step}) => release && !isWarm(step) && programsOf(name).length === 1;
+  const moved = [...new Set(slower.filter(canShift).map(({name}) => name))];
+  const shifted = Object.fromEntries(moved.map(name => [name, SHIFTS.map(() => [])]));
+  if (moved.length) {
+    console.log(`\nThe programs that lost two times, after ${SHIFTS.length} amounts of garbage, ${SHIFT_PAIRS} pairs of each:`);
+    for (let k = 0; k < SHIFT_PAIRS; k++) {
+      SHIFTS.forEach((shift, i) => moved.forEach(name => shifted[name][i].push(pair(name, k + i, {shift}))));
+    }
+    slower = slower.map(row => (canShift(row) ? {...row, ...shiftedLook(shifted[row.name], row.step, sure)} : row));
+    slower.filter(canShift).forEach(({name, step, shifts}) =>
+      console.log(`${runtime} ${name.padEnd(21)}${step.padEnd(11)}`, shifts.map(change => `${(change * 100).toFixed(1)}%`).join('  '))
+    );
+  }
   if (output) {
     const cpu = os.cpus()[0].model.trim();
-    fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, results: results.map(({samples}) => samples)}));
+    fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, results: results.map(({samples}) => samples), shifted}));
   }
   const percent = ({change, lost, pairs}) => `${(change * 100).toFixed(1)}% (${lost} of ${pairs})`;
-  slower.forEach(({name, step, sizes, last, forgiven, ...row}) => {
-    const first = slow.find(other => other.name === name && other.step === step);
-    const more = last ? `, with the memory emptied ${percent(last[0])}, the whole lap ${percent(last[1])}` : '';
+  const lookNote = ({last, shifts, over, change}) => {
+    if (last) return `, with the memory emptied ${percent(last[0])}, the whole lap ${percent(last[1])}`;
+    if (!shifts) return '';
+    return `, in the mean of ${shifts.length} amounts of garbage ${(change * 100).toFixed(1)}% (${over} over the limit)`;
+  };
+  slower.forEach(({name, step, sizes, forgiven, ...look}) => {
+    const [first, second] = results.map(({rows}) => rows.find(row => row.name === name && row.step === step));
     const label = forgiven ? 'FORGIVEN, only the garbage collection has moved' : 'SLOWER';
-    console.log(`${label}: ${runtime} ${name} ${step}, ${percent(first)} and then ${percent(row)}${more}${meanNote(sizes)}`);
+    const note = lookNote(look) + meanNote(sizes);
+    console.log(`${label}: ${runtime} ${name} ${step}, ${percent(first)} and then ${percent(second)}${note}`);
   });
   const failed = slower.filter(({forgiven}) => !forgiven);
   if (!failed.length) console.log('\nNot slower');
@@ -286,4 +320,4 @@ const main = () => {
 };
 
 if (require.main === module) main();
-module.exports = {RULES, compare, isComparable, lastLook};
+module.exports = {RULES, compare, isComparable, lastLook, shiftedLook};

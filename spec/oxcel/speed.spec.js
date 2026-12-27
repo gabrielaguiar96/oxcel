@@ -1,4 +1,4 @@
-const {RULES, compare, isComparable, lastLook} = require('../../bench/speed');
+const {RULES, compare, isComparable, lastLook, shiftedLook} = require('../../bench/speed');
 
 // one process: 10 laps where write takes this time in each
 const laps = (time, count = 10) => Array(count).fill(time);
@@ -179,6 +179,49 @@ describe('The speed check of a pull request', () => {
     it('but the whole lap alone is not a loss', () => {
       const rows = compare({links: Array(8).fill({base: runOf([10, 20]), head: runOf([12, 20])})}, RULES.pull[1]);
       expect(rows.find(({step}) => step === 'lap warm')).to.include({over: true, slower: false});
+    });
+  });
+
+  describe('measures a program that lost two times with garbage before it', () => {
+    // the change in percent after each amount of garbage, in 5 pairs. The time of base goes up and down
+    const look = (changes, step = 'load+10') => {
+      const only = time => ({load: [time], cpu: [time * 11], read: laps(time)});
+      const runs = changes.map(change => [100, 104, 98, 101, 99].map(time => ({base: only(time), head: only(time * (1 + change / 100))})));
+      return shiftedLook(runs, step, RULES.release[1]);
+    };
+    // load+20 of innerLinks-read with Node, on two machines of GitHub. The check itself has the first one of the 13
+    const innerLinks = [
+      [3.3, -4.7, -6.3, -8.4, -8.2, -8.5, -11.1, -11.4, -3, -5.3, -1.7, -10.9, -10.2],
+      [-1, -7.9, -5.8, -12.1, -6.6, -11.8, -1.6, -12.2, -2.2, -9, -11.4, -8.3, -2],
+    ];
+    // a real loss: the read of formulas in warm laps, on a machine of GitHub
+    const formulas = [3.6, 7.4, 5.1, 7.7, 2.9, 7.4, 6.5, 7.4, 5, 7.6, 6.3, 4.4, 5.9];
+
+    it('and forgives it if only the garbage collection has moved', () => {
+      innerLinks.forEach((changes, i) => {
+        const {forgiven, change, over, shifts} = look(changes);
+        expect([forgiven, Math.round(change * 1000), over]).to.deep.equal([true, [-66, -71][i], [1, 0][i]]);
+        expect(shifts.map(shift => Math.round(shift * 1000))).to.deep.equal(changes.map(shift => Math.round(shift * 10)));
+      });
+    });
+
+    it('but not if it loses with all of them', () => {
+      ['load+10', 'cpu'].forEach(step => {
+        const {forgiven, over} = look(formulas, step);
+        expect([forgiven, over]).to.deep.equal([false, 13]);
+      });
+    });
+
+    it('and forgives two bad moments when the mean is under the limit', () => {
+      const {forgiven, change, over} = look([6, 5, ...Array(11).fill(0)]);
+      expect([forgiven, change < 0.01, over]).to.deep.equal([true, true, 2]);
+    });
+
+    it('and needs the mean and 9 of the 13 over the limit for a loss', () => {
+      const of = count => look([...Array(count).fill(3), ...Array(13 - count).fill(0)]);
+      expect([8, 9].map(count => [of(count).change > 0.01, of(count).forgiven])).to.deep.equal([[true, true], [true, false]]);
+      // 9 are over the limit, and the mean is not
+      expect(look([...Array(9).fill(1.2), ...Array(4).fill(0)]).forgiven).to.equal(true);
     });
   });
 
