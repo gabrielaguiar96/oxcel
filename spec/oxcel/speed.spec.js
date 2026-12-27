@@ -103,7 +103,7 @@ describe('The speed check of a pull request', () => {
     const look = (emptied, usual, {mode = 'pull', name = 'mergeCells', step = 'read warm'} = {}) => {
       const [, rule] = RULES[mode];
       const rowsOf = list => compare({[name]: list.map(([base, head]) => ({base: runOf(base), head: runOf(head)}))}, rule, isComparable);
-      return lastLook({name, step}, rowsOf(emptied), rowsOf(usual));
+      return lastLook({name, step}, rowsOf(emptied), rowsOf(usual), rule);
     };
     const same = (base, head) => Array(8).fill([base, head]);
 
@@ -151,6 +151,7 @@ describe('The speed check of a pull request', () => {
       expect(last.map(({step, change}) => [step, Math.round(change * 100)])).to.deep.equal([
         ['read warm', 0],
         ['lap warm', -13],
+        ['load+40', -11],
       ]);
     });
 
@@ -169,6 +170,43 @@ describe('The speed check of a pull request', () => {
       expect(look(none, two).forgiven).to.equal(true);
       expect(look(two, none, {mode: 'release'}).forgiven).to.equal(false);
       expect(look(none, two, {mode: 'release'}).forgiven).to.equal(false);
+    });
+
+    it('and looks at the mean of the pairs, and not at how many lost', () => {
+      const none = same([10, 20], [10, 20]);
+      // 3 of 8 pairs with more garbage: the middle one does not have it
+      const some = [...same([10, 20], [13, 20]).slice(0, 3), ...none.slice(0, 5)];
+      const {forgiven, last} = look(none, some);
+      expect([forgiven, last[1].change, last[1].lost]).to.deep.equal([false, 0, 3]);
+      expect(look(some, none).forgiven).to.equal(false);
+    });
+
+    it('but not if the program loses before it is warm', () => {
+      const none = [10, 20];
+      const runs = Array(8).fill({base: runOf(none), head: {...runOf(none), read: [...laps(15, 15), ...laps(10, 25)]}});
+      const rows = compare({mergeCells: runs}, RULES.release[1]);
+      const {forgiven, last} = lastLook({name: 'mergeCells', step: 'read warm'}, rows, rows, RULES.release[1]);
+      expect([forgiven, last.map(({step}) => step), last.map(({mean}) => mean > 0.01)]).to.deep.equal([
+        false,
+        ['read warm', 'lap warm', 'load+40'],
+        [false, false, true],
+      ]);
+    });
+
+    it('and has enough laps for the big collections, that come once in about 50', () => {
+      // a lap of 10 ms, and one of 15 with the collection
+      const read = (count, from, every) => laps(10, count).map((time, k) => (k >= from && (k - from) % every === 0 ? 15 : time));
+      const lap = (count, base, head) => {
+        const only = list => ({load: [90], cpu: [900], read: list});
+        const pair = {base: only(read(count, ...base)), head: only(read(count, ...head))};
+        const rows = compare({validations: Array(8).fill(pair)}, RULES.release[1]);
+        return lastLook({name: 'validations', step: 'read warm'}, rows, rows, RULES.release[1]);
+      };
+      // the same garbage, 20 laps later: it is in laps 21 to 40 of head only
+      expect(lap(40, [4, 50], [30, 50]).forgiven).to.equal(false);
+      expect(lap(240, [4, 50], [30, 50]).forgiven).to.equal(true);
+      // and more garbage
+      expect(lap(240, [4, 50], [4, 10]).forgiven).to.equal(false);
     });
 
     it('and does not forgive with a lap that cannot be compared', () => {
@@ -217,11 +255,10 @@ describe('The speed check of a pull request', () => {
       expect([forgiven, change < 0.01, over]).to.deep.equal([true, true, 2]);
     });
 
-    it('and needs the mean and 9 of the 13 over the limit for a loss', () => {
-      const of = count => look([...Array(count).fill(3), ...Array(13 - count).fill(0)]);
-      expect([8, 9].map(count => [of(count).change > 0.01, of(count).forgiven])).to.deep.equal([[true, true], [true, false]]);
-      // 9 are over the limit, and the mean is not
-      expect(look([...Array(9).fill(1.2), ...Array(4).fill(0)]).forgiven).to.equal(true);
+    it('but not if the mean is over the limit because of some of them', () => {
+      // a collection more that is in the time of 6 of the 13
+      const {forgiven, over} = look([...Array(6).fill(5), ...Array(7).fill(0)]);
+      expect([forgiven, over]).to.deep.equal([false, 6]);
     });
   });
 
