@@ -1375,9 +1375,9 @@ describe('Reading in another process', () => {
 
     it('may take its time with the rows', async () => {
       let count = 0;
-      for await (const {rows} of readRows(file, {timeoutMs: 1500})) {
+      for await (const {rows} of readRows(file, {timeoutMs: 4000})) {
         count += rows.length;
-        if (count <= 4000) await later(500);
+        if (count <= 4000) await later(1300);
       }
       expect(count).to.equal(30000);
     });

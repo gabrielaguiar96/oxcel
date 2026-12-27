@@ -185,6 +185,40 @@ describe('damaged files', function() {
     });
   });
 
+  describe('a file that ends too early', () => {
+    const {crc32, build, list} = require('../../lib/engine/zip');
+    // `book` with the workbook `inner` in it, and the place where that ends
+    const withInner = (book, inner, before = '') => {
+      const entries = list(book).map(entry => ({...entry, data: [entry.data]}));
+      const part = {name: 'xl/embeddings/a.xlsx', method: 0, crc: crc32(inner), size: inner.length, data: [inner]};
+      const bytes = Buffer.concat([Buffer.from(before), build([...entries.slice(0, 4), part, ...entries.slice(4)])]);
+      return {bytes, end: bytes.indexOf(inner) + inner.length};
+    };
+    const book = async name => {
+      const wb = new ExcelJS.Workbook();
+      wb.addWorksheet(name).addRow([name]);
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    };
+
+    it('does not open as the workbook that is inside it', async () => {
+      const {bytes, end} = withInner(await book('outer'), await book('inner'));
+      expect((await load(bytes)).worksheets[0].name).to.equal('outer');
+      for (const more of [0, 1, 20, 300]) {
+        const cut = bytes.subarray(0, end + more);
+        expect((await failure(cut)).message, more).to.match(/^Corrupted zip/);
+        // eslint-disable-next-line no-await-in-loop
+        const error = await ExcelJS.listSheets(cut).then(() => 'it opens', ({message}) => message);
+        expect(error, more).to.match(/Corrupted zip/);
+      }
+    });
+
+    it('opens if it is whole and has something before it', async () => {
+      if (engines.strict) return;
+      const {bytes} = withInner(await book('outer'), await book('inner'), 'MZ and a program');
+      expect((await load(bytes)).worksheets[0].name).to.equal('outer');
+    });
+  });
+
   describe('any other part', () => {
     const DATA = /^xl\/(workbook|styles|sharedStrings|_rels\/workbook\.xml|worksheets\/sheet\d+)\.(xml|rels)$/;
     // a cell gets its picture from these
