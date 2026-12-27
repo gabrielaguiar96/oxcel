@@ -184,25 +184,40 @@ impl Table {
     /// The table where the parts that are missing say that a chain goes on in the next sector, as Excel
     /// writes it. That is not a sector of the table, and a list that starts there is something else
     fn guess(&self, bytes: &[u8]) -> Vec<u32> {
-        let own: HashSet<u32> = self.own.iter().copied().collect();
-        let is_table = |n: u32| {
-            let at = (n as usize + 1) << self.shift;
-            // Excel leaves an old one where it was: almost all the numbers are one more than the one before
-            let bytes = bytes.get(at..at + (1 << self.shift)).unwrap_or(b"");
-            let list: Vec<u32> = numbers(bytes).collect();
-            let usual = list.windows(2).filter(|pair| pair[1] >= SPECIAL || pair[1] == pair[0].wrapping_add(1)).count();
-            !list.is_empty() && usual * 4 >= list.len() * 3
+        // 1 for those of the table, 2 for the others that somebody has looked at
+        let mut known = vec![0u8; self.count + 1];
+        for n in &self.own {
+            if let Some(place) = known.get_mut(*n as usize) {
+                *place = 1;
+            }
+        }
+        let mut is_table = |n: u32| {
+            let Some(place) = known.get_mut(n as usize) else {
+                return false;
+            };
+            if *place == 0 {
+                let at = (n as usize + 1) << self.shift;
+                // Excel leaves an old one where it was: almost all the numbers are one more than the one before
+                let list = || numbers(bytes.get(at..at + (1 << self.shift)).unwrap_or(b""));
+                let is_usual = |(one, next): &(u32, u32)| *next >= SPECIAL || *next == one.wrapping_add(1);
+                let usual = list().zip(list().skip(1)).filter(is_usual).count();
+                *place = if usual > 0 && usual * 4 >= list().count() * 3 { 1 } else { 2 };
+            }
+            *place == 1
         };
         let lists = [u32_at(bytes, 48), u32_at(bytes, 60)];
         let mut fat = self.fat.clone();
         for part in &self.missing {
+            // the next one that is not of the table
             let mut next = part.end as u32;
+            while is_table(next) {
+                next += 1;
+            }
             for i in part.clone().rev() {
-                while own.contains(&next) || is_table(next) {
-                    next += 1;
-                }
                 fat[i] = if lists.contains(&Some(next)) { SPECIAL } else { next };
-                next = i as u32;
+                if !is_table(i as u32) {
+                    next = i as u32;
+                }
             }
         }
         fat

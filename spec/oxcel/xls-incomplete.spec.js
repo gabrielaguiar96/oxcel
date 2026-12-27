@@ -121,6 +121,17 @@ const open = (records, more) => X.container({Workbook: streamOf(records, more)})
     }
   });
 
+  it('takes no long time for a file that says its table is somewhere else', async () => {
+    const whole = X.container({Workbook: streamOf(Array.from({length: 2000}, (_, i) => N(i)))});
+    // each sector after this looks like one of the table, and none of the 109 that the header names is there
+    const bytes = cat(whole.subarray(0, 512 * 50), Buffer.alloc(16 * 1024 * 1024, 255));
+    for (let i = 0; i < 109; i++) bytes.writeUInt32LE(0x00f00000 + i, 76 + 4 * i);
+    const start = Date.now();
+    const workbook = await load(bytes, LEFT);
+    expect(Date.now() - start).to.be.below(3000);
+    expect(workbook.getWorksheet('Sales').rowCount).to.be.above(500);
+  });
+
   it('says that something else is not there, if the file has all the cells', async () => {
     const whole = open([N(0)]);
     const stream = streamOf([N(0)]);
