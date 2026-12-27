@@ -658,6 +658,26 @@ describe('the last things that a file lost', () => {
     });
   });
 
+  // most tools that make one file of a program cannot read a private field, so they do not get that file
+  it('keeps the parts of a ms of a date without the file that has private fields', () => {
+    const script = `
+      require('module').createRequire = undefined;
+      const {excelToDate, dateToExcel} = require('./lib/utils/utils');
+      const numbers = [45000.123456789012, 0.123456789012, 12.3456789012];
+      const dates = numbers.map(number => excelToDate(number));
+      const kept = dates.map(date => dateToExcel(date));
+      dates.forEach(date => date.setSeconds(1, 1));
+      const changed = dates.map(date => dateToExcel(date) === dateToExcel(new Date(date.getTime())));
+      console.log(JSON.stringify([kept, changed]));`;
+    const result = execFileSync(process.execPath, ['-e', script], {cwd: path.join(__dirname, '../..')});
+    expect(JSON.parse(result)).to.deep.equal([[45000.123456789012, 0.123456789012, 12.3456789012], [true, true, true]]);
+  });
+
+  it('says at once that the engine of OXCEL_BINARY is not there', () => {
+    const env = {...process.env, OXCEL_ENGINE: '', OXCEL_BINARY: path.join(__dirname, 'nothing.node')};
+    expect(() => execFileSync(process.execPath, ['-e', "require('./excel')"], {cwd: path.join(__dirname, '../..'), env, stdio: 'pipe'})).to.throw();
+  });
+
   // code that nobody uses takes time too, most of all in a process that opens one small file
   it('loads only the code that a plain file needs', () => {
     const script = `
@@ -674,7 +694,10 @@ describe('the last things that a file lost', () => {
         const names = ['xlsx/keep/usual-names', 'xlsx/keep/pivots', 'xlsx/cell-pictures', 'xlsx/control-characters', 'doc/former-names', 'utils/date-serial'];
         console.log(JSON.stringify([early, ...names.filter(has)]));
       });`;
-    const result = execFileSync(process.execPath, ['-e', script], {cwd: path.join(__dirname, '../..')});
+    const result = execFileSync(process.execPath, ['-e', script], {
+      cwd: path.join(__dirname, '../..'),
+      env: {...process.env, OXCEL_ENGINE: '', OXCEL_BINARY: ''},
+    });
     expect(JSON.parse(result)).to.deep.equal([false]);
   });
 });
