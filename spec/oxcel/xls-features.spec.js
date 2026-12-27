@@ -707,15 +707,26 @@ describe('what an .xls has around its cells', () => {
       expect(xml).to.match(/<sheetView [^>]*showFormulas="1"/);
     });
 
-    it('the color of the lines between the cells is the one that is most like it', async () => {
-      const colorOf = async (records, more) => (/ colorId="(\d+)"/.exec((await save(records, more)).xml) || [])[1];
-      const lines = color => [record(0x23e, u16(0x696, 0, 0, color, 0, 0, 0, 0, 0))];
-      expect(await colorOf(lines(12))).to.equal('12');
-      expect(await colorOf(lines(64))).to.equal(undefined);
-      // the workbook has a color of its own at 12, which is almost green
-      const palette = record(0x92, u16(56), ...Array.from({length: 56}, (_, i) => u32(i === 4 ? 0x01fe02 : 0)));
-      expect(await colorOf(lines(12), {globals: [X.font('Arial'), X.xf(), palette]})).to.equal('11');
-      expect(await colorOf([record(0x23e, u16(0x96, 0, 0, 0xfe01, 0x02))], {version: 0x500, globals: [record(0xe0, Buffer.alloc(16))]})).to.equal('11');
+    it('the color of the lines between the cells is the one that is most like it, with a warning if it is another', async () => {
+      const linesOf = async (records, more) => {
+        const {xml, workbook} = await save(records, more);
+        return [(/ colorId="(\d+)"/.exec(xml) || [])[1], warningsOf(workbook)];
+      };
+      const lines = (color, flags = 0x696) => [record(0x23e, u16(flags, 0, 0, color, 0, 0, 0, 0, 0))];
+      const OLD = {version: 0x500, globals: [record(0xe0, Buffer.alloc(16))]};
+      const LOST = [['gridColors', 1]];
+      expect(await linesOf(lines(12))).to.deep.equal(['12', []]);
+      expect(await linesOf(lines(64))).to.deep.equal([undefined, []]);
+      // the workbook has a color of its own at 12, which is almost green, and at 13, which is green
+      const palette = record(0x92, u16(56), ...Array.from({length: 56}, (_, i) => u32({4: 0x01fe02, 5: 0x00ff00}[i] || 0)));
+      const more = {globals: [X.font('Arial'), X.xf(), palette]};
+      expect(await linesOf(lines(12), more)).to.deep.equal(['11', LOST]);
+      expect(await linesOf(lines(13), more)).to.deep.equal(['11', []]);
+      // the lines do not use it
+      expect(await linesOf(lines(12, 0x6b6), more)).to.deep.equal([undefined, []]);
+      const old = (low, high) => [record(0x23e, u16(0x96, 0, 0, low, high))];
+      expect(await linesOf(old(0xfe01, 0x02), OLD)).to.deep.equal(['11', LOST]);
+      expect(await linesOf(old(0xff00, 0), OLD)).to.deep.equal(['11', []]);
     });
 
     it('a damaged view of a user is a warning, and changes nothing', async () => {
