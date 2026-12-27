@@ -13,6 +13,21 @@ const generate = async (ExcelJS, rows) => {
   return book.xlsx.writeBuffer();
 };
 
+const writeFile = async ExcelJS => fs.writeFileSync(file, Buffer.from(await generate(ExcelJS, asValues())));
+
+const readAll = async (ExcelJS, bytes) => {
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(bytes);
+  let cells = 0;
+  book.worksheets[0].eachRow(row =>
+    row.eachCell(cell => {
+      if (cell.value !== null) cells++;
+    })
+  );
+  if (cells !== ROWS * 20) throw new Error(`${cells} cells`);
+  return book;
+};
+
 module.exports = {
   // addRow and writeBuffer. The values are ready before
   generate: {prepare: asValues, run: generate},
@@ -42,19 +57,24 @@ module.exports = {
   // load, and a look at each cell
   read: {
     // another process wrote it with ExcelJS, so that its memory does not count here
-    before: async ExcelJS => fs.writeFileSync(file, Buffer.from(await generate(ExcelJS, asValues()))),
+    before: writeFile,
     prepare: () => fs.readFileSync(file),
-    run: async (ExcelJS, bytes) => {
-      const book = new ExcelJS.Workbook();
-      await book.xlsx.load(bytes);
-      let cells = 0;
-      book.worksheets[0].eachRow(row =>
-        row.eachCell(cell => {
-          if (cell.value !== null) cells++;
-        })
-      );
-      if (cells !== ROWS * 20) throw new Error(`${cells} cells`);
-      return book;
+    run: readAll,
+  },
+
+  // The same file with a comment in each part, as if another program wrote it. The engines and the fast parser leave it
+  // to the parser that reads all XML. Only for bench/speed.js
+  comments: {
+    prepare: async bytes => {
+      // the package.json of this folder is only for the other libraries
+      // eslint-disable-next-line node/no-extraneous-require
+      const zip = await require('jszip').loadAsync(bytes);
+      for (const {name} of zip.file(/(?:sheet1|sharedStrings|styles)\.xml$/)) {
+        const xml = await zip.file(name).async('string');
+        zip.file(name, xml.replace(/<(?:sheetData|sst|styleSheet)\b[^>]*>/, '$&<!-- x -->'));
+      }
+      return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
     },
+    run: readAll,
   },
 };

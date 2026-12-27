@@ -8,7 +8,9 @@ const {execFileSync} = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const cases = Object.keys(require('./cases'));
+const {hucre} = require('./others');
+// the ones that the other libraries have too
+const cases = Object.keys(require('./cases')).filter(name => hucre[name]);
 
 const [rounds = 7, laps = 4, runtimes = 'node', libraries = 'exceljs,oxcel'] = process.argv.slice(2);
 const libs = libraries.split(',');
