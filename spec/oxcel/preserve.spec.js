@@ -202,6 +202,8 @@ describe('charts and shapes of a file', function() {
   });
 
   it('give the same file when they are written again', async () => {
+    // a picture has another one in each file
+    const withoutIds = text => text.replace(/(<a16:creationId [^>]*id=")[^"]*/g, '$1');
     const wb = await load(await full());
     const first = await write(wb);
     const second = await write(wb);
@@ -210,7 +212,7 @@ describe('charts and shapes of a file', function() {
       expect(file.names).to.deep.equal(first.names);
       file.names
         .filter(name => !name.startsWith('docProps/'))
-        .forEach(name => expect(file.text(name), name).to.equal(first.text(name)));
+        .forEach(name => expect(withoutIds(file.text(name)), name).to.equal(withoutIds(first.text(name))));
     });
   });
 
