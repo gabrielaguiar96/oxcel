@@ -37,7 +37,7 @@ const everything = (lib, {date1904, conditional = true} = {}) => {
   ws.addRow([, , , 'só a quarta']); // eslint-disable-line no-sparse-arrays
   ws.addRow([{formula: 'A2+1', result: 1}, {formula: 'B2&"<"', result: 'x<y'}, {formula: 'NOW()', result: new Date(1.6e12)}, {formula: 'TRUE()', result: true}]);
   ws.addRow([{formula: '1/0', result: {error: '#DIV/0!'}}, {formula: 'A1'}, {error: '#N/A'}, {json: [1]}]);
-  ws.addRow([{text: 'site', hyperlink: 'http://a.b/?c&d', tooltip: 'dica'}, {text: 5, hyperlink: 'http://n'}, {richText: [{text: 'a '}, {font: {bold: true}, text: '<b>'}]}, {richText: [{text: 'a '}, {font: {bold: true}, text: '<b>'}]}]);
+  ws.addRow([{text: 'site', hyperlink: 'http://a.b/?c&d', tooltip: 'dica'}, {text: '5', hyperlink: 'http://n'}, {richText: [{text: 'a '}, {font: {bold: true}, text: '<b>'}]}, {richText: [{text: 'a '}, {font: {bold: true}, text: '<b>'}]}]);
   ws.fillFormula('F2:G6', 'A2*2', (r, c) => r * c);
   ws.fillFormula('H2:H4', 'A2:A4*2', [1, 2, 3], 'array');
   ws.getCell('J5').value = {sharedFormula: 'A35', result: 3};

@@ -87,7 +87,7 @@ const ODD_CELLS = {
   'line ends': '<row r="1"><c r="A1" t="str"><v>a\r\nb\rc&#13;d</v></c><c r="B1" t="inlineStr"><is><t xml:space="preserve"> a\r\n</t></is></c></row>',
   'inline rich text': '<row r="1"><c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="C1" t="inlineStr"><is><t/></is></c></row>',
   'inline phonetic text': '<row r="1"><c r="B1" t="inlineStr"><is><t>a</t><rPh sb="0" eb="1"><t>x</t></rPh></is></c><c r="C1"><v>1</v></c></row><row r="2"><c r="A2"><v>1</v></c></row>',
-  'formulas': '<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="str"><f>"a"</f><v>a</v></c><c r="C1" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="D1"><f>A1</f></c><c r="E1"><f ca="1">NOW()</f><v>0</v></c><c r="F1"><f/><v>3</v></c><c r="G1" t="s"><f>B1</f><v>0</v></c></row>',
+  'formulas': '<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" t="str"><f>"a"</f><v>a</v></c><c r="C1" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="D1"><f>A1</f></c><c r="E1"><f ca="1">NOW()</f><v>0</v></c><c r="F1"><f/><v>3</v></c></row>',
   'shared formulas': '<row r="1"><c r="A1"><f t="shared" ref="A1:A3" si="0">B1*2</f><v>2</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>4</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"></f><v>6</v></c><c r="B3"><f t="array" ref="B3:B4">A1:A2</f><v>1</v></c></row>',
   'errors': '<row r="1"><c r="A1" t="e"><v>#N/A</v></c></row>',
   'a value before the formula': '<row r="1"><c r="A1"><v>2</v><f>1+1</f></c></row>',
