@@ -245,6 +245,11 @@ describe('CSV without fast-csv and Day.js', () => {
       expect(await write([['a\\b', 'c']], {delimiter: '\\'})).to.equal('"a\\b"\\c');
     });
 
+    it('`objectMode: false`, that lost the rows or was an error: it changes nothing', async () => {
+      expect(await read(['a,b\n1,2\n'], {objectMode: false})).to.deep.equal([['a', 'b'], [1, 2]]);
+      expect(await write([['a', 1]], {objectMode: false})).to.equal('a,1');
+    });
+
     it('the message about a quote that never ends: it does not have the whole file', async () => {
       const error = await read(['a\n"', 'some text '.repeat(1e6)]).catch(e => e);
       expect(error.message).to.match(/^Parse Error: missing closing: '"' in line: at '"some text /);
