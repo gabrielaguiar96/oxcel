@@ -703,6 +703,25 @@ describe('the .xls of Excel 97 to 2003', () => {
         await load(await workbook.xlsx.writeBuffer());
       });
 
+      it('columns that go up to IV, the last one, go up to the last one of an .xlsx', async () => {
+        const column = (first, last, flags = 0) => record(0x7d, u16(first, last, 2560, 15, flags, 0));
+        const colsOf = async (records, change = () => {}) => {
+          const workbook = await load(X.file([X.number(0, 0, 1), ...records]));
+          const [sheet] = workbook.worksheets;
+          change(sheet);
+          expect(sheet.columns.length).to.be.at.most(300);
+          const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+          const xml = await zip.file('xl/worksheets/sheet1.xml').async('string');
+          return [...xml.matchAll(/<col min="(\d+)" max="(\d+)"[^>]*?( hidden="1")?[^>]*>/g)].map(([, min, max]) => `${min}-${max}`);
+        };
+        expect(await colsOf([column(0, 1), column(6, 255, 1)])).to.deep.equal(['1-2', '7-16384']);
+        expect(await colsOf([column(0, 254)])).to.deep.equal(['1-255']);
+        expect(await colsOf([column(6, 256, 1)])).to.deep.equal(['7-16384']);
+        // also after a change
+        expect(await colsOf([column(6, 255, 1)], sheet => sheet.spliceColumns(1, 0, []))).to.deep.equal(['8-16384']);
+        expect(await colsOf([column(6, 255, 1)], sheet => { sheet.getColumn(300).width = 5; })).to.deep.equal(['7-256', '300-300']);
+      });
+
       it('a text that is longer than a cell can have stays whole, with a warning', async () => {
         for (const [size, warnings] of [[32767, []], [32768, [['longTexts', 1]]]]) {
           const parts = [];

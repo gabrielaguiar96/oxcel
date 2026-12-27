@@ -313,6 +313,7 @@ All are environment variables, and all are optional.
 - A `\` before a letter, a digit or another character that means something stays in `numFmt`, so `0.00\m` is a number and not a date, and it is the same format when it is written. ExcelJS removes it. Before a space, `/`, `-` and the like it is still removed.
 - The number formats 27 to 36, 50 to 62, 67 to 70 and 81, that Excel has for Chinese, Japanese, Korean and Thai, are read, so their dates are dates. The file does not say the language: `numFmt` is the one for Chinese (China), or for Thai where only Thai has it. In ExcelJS these cells are numbers without a format.
 - A "Strict Open XML" file keeps all that an ordinary one does: its charts, pictures, rules and controls. The new file has the ordinary names for them, as everything that oxcel writes.
+- An hour without a date keeps all its digits: 22:24 is written as `0.933333333333333`, as in Excel, and not as `0.933333333334303`.
 - A date as text (`t="d"`), as Excel writes it in the strict format, is read as a date. ExcelJS takes the year for a number.
 - An invalid date in `created`, `modified` or `lastPrinted` is left out of the file. In ExcelJS `writeFile` stops with an error.
 - If the active sheet is hidden, the first sheet that is not hidden is the active one in the file, because Excel shows the active sheet even when it is hidden. `workbook.views` stays as it is.
