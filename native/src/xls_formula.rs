@@ -8,6 +8,7 @@
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_functions::FUNCTIONS;
 use crate::xls_text::{latin1, utf16, CodePage};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 const ROW_RELATIVE: u16 = 0x8000;
@@ -38,6 +39,10 @@ pub enum Source {
     External,
 }
 
+/// of an .xlsx
+const MAX_ROWS: u32 = 1_048_576;
+const MAX_COLS: u32 = 16_384;
+
 pub struct Book {
     pub source: Source,
     pub names: Vec<String>,
@@ -52,6 +57,11 @@ pub struct Context {
     pub books: Vec<Book>,
     /// a book, and its first and last sheet
     pub sheet_refs: Vec<(u16, i16, i16)>,
+    /// see `rename`: the old name in small letters, and the new one
+    pub renamed: HashMap<String, String>,
+    /// The sheets that are not in the workbook. A formula with one of them is not known, if it is that of
+    /// a name: Excel repairs a file where a name has a sheet that is not there
+    pub gone: HashSet<i16>,
 }
 
 impl Context {
@@ -78,6 +88,47 @@ impl Context {
         Ok((book, *first, *last))
     }
 
+    /// A name like TAX2010 is that of a cell in an .xlsx, that has more columns. Excel then puts a line
+    /// before it, in the formulas too. `is_own` says which names are not of a macro nor of Excel
+    pub fn rename(&mut self, is_own: impl Fn(usize) -> bool) {
+        let is_wrong = |(i, name): &(usize, &String)| is_cell(name) && is_own(*i);
+        let wrong: Vec<String> = self.names.iter().enumerate().filter(is_wrong).map(|(_, name)| name.clone()).collect();
+        if wrong.is_empty() {
+            return;
+        }
+        let mut taken: HashSet<String> = self.names.iter().map(|name| name.to_lowercase()).collect();
+        for name in wrong {
+            let old = name.to_lowercase();
+            if self.renamed.contains_key(&old) {
+                continue;
+            }
+            let mut new = format!("_{name}");
+            while !taken.insert(new.to_lowercase()) {
+                new.insert(0, '_');
+            }
+            self.renamed.insert(old, new);
+        }
+        for i in 0..self.names.len() {
+            if is_own(i) {
+                if let Some(new) = self.renamed.get(&self.names[i].to_lowercase()) {
+                    self.names[i].clone_from(new);
+                }
+            }
+        }
+    }
+
+    /// `#TAX2010`, or `#Sheet1!TAX2010`: a link to a name
+    pub fn renamed_link(&self, link: String) -> String {
+        if self.renamed.is_empty() || !link.starts_with('#') {
+            return link;
+        }
+        let (place, name) = link.split_at(link.rfind('!').unwrap_or(0) + 1);
+        match self.renamed.get(&name.to_lowercase()) {
+            Some(name) => format!("{place}{name}"),
+            None => link,
+        }
+    }
+
     fn name(&self, number: usize) -> Result<&str> {
         number
             .checked_sub(1)
@@ -97,6 +148,22 @@ fn push_column(col: u16, out: &mut String) {
         number = (number - 1) / 26;
     }
     out.extend(letters[at..].iter().map(|letter| char::from(*letter)));
+}
+
+/// If an .xlsx has a cell with this name: A1, or R1C1 with one number or two
+fn is_cell(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let is_in = |digits: &str, max: u32| {
+        digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse().is_ok_and(|number: u32| (1..=max).contains(&number))
+    };
+    let (letters, digits) = upper.split_at(upper.bytes().take_while(u8::is_ascii_uppercase).count());
+    let column = letters.bytes().take(4).fold(0, |col, letter| col * 26 + u32::from(letter - b'A') + 1);
+    if (1..=MAX_COLS).contains(&column) && is_in(digits, MAX_ROWS) {
+        return true;
+    }
+    upper.strip_prefix('R').and_then(|rest| rest.split_once('C')).is_some_and(|(row, col)| {
+        (row.is_empty() || is_in(row, MAX_ROWS)) && (col.is_empty() || is_in(col, MAX_COLS))
+    })
 }
 
 /// Check if Excel quotes a sheet name in a formula.
@@ -549,13 +616,20 @@ impl Decoder<'_> {
             tokens.take(8)?;
             let (first, last) = (tokens.i16()?, tokens.i16()?);
             // a negative number is this workbook
-            return if book < 0 { Ok(self.context.prefix(first, last)) } else { Err(Why::External) };
+            return if book < 0 { self.own_sheets(first, last) } else { Err(Why::External) };
         }
         let (book, first, last) = self.context.sheet_ref(tokens.u16()?)?;
         match book.source {
-            Source::Own => Ok(self.context.prefix(first, last)),
+            Source::Own => self.own_sheets(first, last),
             _ => Err(Why::External),
         }
+    }
+
+    fn own_sheets(&self, first: i16, last: i16) -> Result<String> {
+        if self.context.gone.contains(&first) || self.context.gone.contains(&last) {
+            return Err(Why::Unknown);
+        }
+        Ok(self.context.prefix(first, last))
     }
 
     /// a name of another workbook, or a function that the format does not know
