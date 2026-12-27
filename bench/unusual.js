@@ -1,7 +1,7 @@
-// More work for speed.js, that the other libraries of cases.js do not do: zips and XML that no engine takes, and streams
+// More work for speed.js, that the other libraries of cases.js do not do: zips and XML that no engine takes, streams, and CSV
 const {Readable, Writable} = require('stream');
 const {read} = require('./cases');
-const {ROWS, asValues} = require('./data');
+const {ROWS, headers, asText, asValues} = require('./data');
 
 const generate = async (ExcelJS, rows, options) => {
   const book = new ExcelJS.Workbook();
@@ -75,6 +75,32 @@ module.exports = {
       }
       if (count !== ROWS) throw new Error(`${count} rows`);
       return count;
+    },
+  },
+
+  // Texts, numbers and dates, some in quotes, in pieces as those of a file
+  csvRead: {
+    prepare: () => {
+      const inQuotes = text => (text.includes('e') ? `"${text}"` : text);
+      const text = Buffer.from([headers, ...asText()].map(row => row.map(inQuotes).join(',')).join('\r\n'));
+      return Array.from({length: Math.ceil(text.length / 65536)}, (_, i) => text.slice(i * 65536, (i + 1) * 65536));
+    },
+    run: async (ExcelJS, pieces) => {
+      const sheet = await new ExcelJS.Workbook().csv.read(Readable.from(pieces));
+      if (sheet.rowCount !== ROWS + 1) throw new Error(`${sheet.rowCount} rows`);
+      return sheet;
+    },
+  },
+
+  // the first lap also makes the workbook
+  csvWrite: {
+    prepare: () => ({rows: asValues()}),
+    run: async (ExcelJS, input) => {
+      if (!input.book) {
+        input.book = new ExcelJS.Workbook();
+        input.book.addWorksheet('Data').addRows(input.rows);
+      }
+      return input.book.csv.writeBuffer();
     },
   },
 };

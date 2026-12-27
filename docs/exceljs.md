@@ -2735,9 +2735,7 @@ const worksheet = await workbook.csv.readFile(filename, options);
 // ... use workbook or worksheet
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read the CSV file.
-The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
- Please refer to the fast-csv README.md for details.
+`parserOptions` are the options of [fast-csv](https://c2fo.github.io/fast-csv/docs/parsing/options) 4.3, and all of them work. oxcel reads the file by itself, without that package.
 
 With `parserOptions: {headers: true}` (or a list of names, or a function), the names are the first row of the
  worksheet and the keys of its columns.
@@ -2846,11 +2844,9 @@ await workbook.csv.writeFile(filename, options);
 const buffer = await workbook.csv.writeBuffer();
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to write the CSV file.
- The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
- Please refer to the fast-csv README.md for details.
+`formatterOptions` are the options of [fast-csv](https://c2fo.github.io/fast-csv/docs/formatting/options/) 4.3, and all of them work. oxcel writes the file by itself, without that package.
 
-Dates are formatted using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
+The formats of the dates are those of [Day.js](https://day.js.org/docs/en/display/format), with its plugins `customParseFormat` and `utc`. oxcel has them in itself.
  If no dateFormat is supplied, dayjs.ISO_8601 is used.
  When writing a CSV you can supply the boolean dateUTC as true to have ExcelJS parse the date without automatically
  converting the timezone using `dayjs.utc()`.
