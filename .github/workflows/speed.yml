@@ -1,7 +1,8 @@
 # Is a pull request slower than main? Both do the same work on the same machine, by turns.
 # Before each release it must run by hand against the last one, because many small losses do not show in
 # any of the pull requests: gh workflow run speed.yml -f base=v0.2.0
-# By hand it has more rounds, more laps and a lower limit (bench/speed.js), and 4 machines for each runtime.
+# By hand it has more rounds, more laps and a lower limit (bench/speed.js), and 5 machines for each runtime:
+# one only for `read`, that has files of 13 sizes.
 name: Speed
 on:
   pull_request:
@@ -31,10 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [node, bun]
-        part: ${{ fromJSON(inputs.base && '[1, 2, 3, 4]' || '[1]') }}
-    name: speed (${{ matrix.runtime }}${{ inputs.base && format(', {0} of 4', matrix.part) }})
+        part: ${{ fromJSON(inputs.base && '[1, 2, 3, 4, "read"]' || '[1]') }}
+    name: speed (${{ matrix.runtime }}${{ inputs.base && (matrix.part == 'read' && ', read' || format(', {0} of 4', matrix.part)) }})
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.base && 90 || 30 }}
+    timeout-minutes: ${{ inputs.base && 180 || 30 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,7 +51,7 @@ jobs:
         env:
           BASE: ${{ inputs.base || 'HEAD^1' }}
           RELEASE: ${{ inputs.base && '--release' }}
-          SPEED_PART: ${{ inputs.base && format('{0}/4', matrix.part) || '1/1' }}
+          SPEED_PART: ${{ inputs.base && (matrix.part == 'read' && 'read' || format('{0}/4', matrix.part)) || '1/1' }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

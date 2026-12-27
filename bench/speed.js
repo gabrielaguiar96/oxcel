@@ -4,7 +4,8 @@
 // base and head are commits, or folders that already have a binary. Both run the cases of this
 // folder, one process at a time, and change who goes first.
 // --release is for the last release against the next one: more rounds and laps find smaller losses.
-// SPEED_CASES=links,notes measures only these, and SPEED_PART=2/4 the second of 4 parts of the programs.
+// SPEED_CASES=links,notes measures only these, and SPEED_PART=2/4 the second of 4 parts of the programs without
+// `read`, that has many files: SPEED_PART=read is only that.
 // On Linux, BENCH_PREFIX="taskset -c 1" keeps it on one core.
 const {execFileSync} = require('child_process');
 const fs = require('fs');
@@ -62,9 +63,11 @@ const LAPS = 10;
 // A big file fills the memory, and the lap where the garbage collection comes depends on its size: with files a bit
 // smaller or bigger, the same change of `read` was from 6.6% faster to 6.5% slower. So it reads all of these, as
 // read@0.7 and so on, and what counts is their mean
-const SIZES = [0.7, 0.8, 0.9, 1, 1.1, 1.2];
+const SIZES = {
+  pull: [0.7, 0.8, 0.9, 1, 1.1, 1.2],
+  release: Array.from({length: 13}, (_, i) => (70 + i * 5) / 100),
+};
 const nameOf = program => program.split('@')[0];
-const programsOf = name => (name === 'read' ? SIZES.map(size => `${name}@${size}`) : [name]);
 
 const file = name => path.join(work, `${name}.xlsx`);
 const sum = list => list.reduce((a, b) => a + b, 0);
@@ -103,9 +106,10 @@ const isLoss = step => !/ (2-3|3\+|6-10)$/.test(step);
 // not two times. The numbers come from the same commit on both sides, on 4 machines of GitHub with
 // Node and 4 with Bun: about 1 in 100 runs without a change fails. Bun goes up and down more, so it
 // finds less of the small losses. These machines do not count instructions: all is time.
+// ofSize are the pairs for each of SIZES.
 const RULES = {
-  pull: [{limit: 0.03, pairs: 8, lost: 7}, {limit: 0.03, pairs: 30, lost: 22}],
-  release: [{limit: 0.01, pairs: 10, lost: 7}, {limit: 0.01, pairs: 40, lost: 30}],
+  pull: [{limit: 0.03, pairs: 8, lost: 7, ofSize: 4}, {limit: 0.03, pairs: 30, lost: 22, ofSize: 15}],
+  release: [{limit: 0.01, pairs: 10, lost: 7, ofSize: 5}, {limit: 0.01, pairs: 40, lost: 30, ofSize: 10}],
 };
 
 // 0.1.0 does not read page breaks, so it saves a file without them, and that is less work. Only what has
@@ -167,7 +171,9 @@ const meanNote = sizes => (sizes > 1 ? `  mean of ${sizes} sizes` : '');
 const main = () => {
   const [base, head, runtime = 'node', output] = process.argv.slice(2).filter(arg => arg !== '--release');
   const release = process.argv.includes('--release');
-  const [quick, sure] = RULES[release ? 'release' : 'pull'];
+  const mode = release ? 'release' : 'pull';
+  const [quick, sure] = RULES[mode];
+  const programsOf = name => (name === 'read' ? SIZES[mode].map(size => `${name}@${size}`) : [name]);
   const {SPEED_CASES, SPEED_PART = '1/1'} = process.env;
   const [part, parts] = SPEED_PART.split('/').map(Number);
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
@@ -175,7 +181,8 @@ const main = () => {
   const all = [...cases, ...many, ...edits, 'small'];
   const names = all
     .filter(program => !SPEED_CASES || SPEED_CASES.split(',').includes(caseOf(program)))
-    .filter((_, i) => i % parts === part - 1);
+    .filter(program => SPEED_PART === '1/1' || (program === 'read') === (SPEED_PART === 'read'))
+    .filter((_, i) => SPEED_PART === 'read' || i % parts === part - 1);
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, program, laps) => {
     const [name, size = 1] = program.split('@');
@@ -200,7 +207,7 @@ const main = () => {
   // all the cases in each round, so that a slow minute of the machine is not of one case
   const measure = (list, rule) => {
     const samples = Object.fromEntries(list.flatMap(programsOf).map(program => [program, []]));
-    const isEnough = (program, k) => program.includes('@') && k >= rule.pairs / 2;
+    const isEnough = (program, k) => program.includes('@') && k >= rule.ofSize;
     for (let k = 0; k < rule.pairs; k++) {
       Object.keys(samples).forEach(program => isEnough(program, k) || samples[program].push(pair(program, k)));
     }
