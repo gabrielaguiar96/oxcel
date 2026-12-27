@@ -347,6 +347,17 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
       expect(rels).to.include('Target="https://example.com/?a=1&amp;b=2" TargetMode="External"');
     });
 
+    it('a link to a name that an .xlsx cannot have', async () => {
+      const name = record(0x18, u16(0), u8(0, 7), u16(3, 0, 0), u8(0, 0, 0, 0), X.characters('Tax2010'), u8(0x1e, 5, 0));
+      const linkTo = async text => {
+        const target = wide(text);
+        const link = cat(Buffer.from('d0c9ea79f9bace118c8200aa004ba90b', 'hex'), u32(2, 8, target.length / 2), target);
+        return (await save([X.drawing([box([[898, link]])])], {after: [name]})).rels;
+      };
+      expect(await linkTo('TAX2010')).to.include('Target="#_Tax2010"');
+      expect(await linkTo('Sheet1!TAX2010')).to.include('Target="#Sheet1!_Tax2010"');
+    });
+
     it('the cell of a text follows a sheet with a new name', async () => {
       const tokens = cat(u16(7), u32(0), u8(0x3a, 0, 0, 4, 0, 1, 0), u8(0));
       const text = record(0x1b6, u16(0x12, 0, 0, 0, 0, 0, 0, 0), u16(tokens.length), tokens);
