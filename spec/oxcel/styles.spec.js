@@ -488,6 +488,80 @@ describe('styles', () => {
     }
   });
 
+  // the rows of a file that have the same styles share one list of them
+  describe('of the rows of a file', () => {
+    const [BOLD, RED] = [{bold: true}, {color: {argb: 'FFFF0000'}}];
+    const FORMAT = '0.00';
+    // rows 1 to 4 are the same, 5 has a cell more, and 6 has other styles
+    const book = async () => {
+      const buffer = await fileOf(ws => {
+        for (let r = 1; r <= 6; r++) {
+          ws.addRow(r === 5 ? [r, r, r, r] : [r, r, r]);
+          ws.getCell(r, 1).font = r === 6 ? RED : BOLD;
+          ws.getCell(r, 3).numFmt = FORMAT;
+        }
+        ws.getCell('D5').font = RED;
+      });
+      return load(buffer);
+    };
+    // for each cell: bold, red, number format or nothing
+    const letterOf = ({font, numFmt}) => {
+      if (font && font.bold) return 'b';
+      if (font && font.color && font.color.argb === RED.color.argb) return 'r';
+      return numFmt === FORMAT ? 'n' : '-';
+    };
+    const stylesOf = ws => {
+      const all = [];
+      ws.eachRow(row => all.push([1, 2, 3, 4].map(c => letterOf(row.getCell(c))).join('')));
+      return all;
+    };
+    const [USUAL, LONG, OTHER] = ['b-n-', 'b-nr', 'r-n-'];
+    // the change comes before anybody asks for a cell, and also after a file was written with it
+    const changed = async change => {
+      const wb = await book();
+      const ws = wb.worksheets[0];
+      for (let r = 1; r <= 6; r++) ws.getRow(r);
+      change(ws);
+      const saved = await load(await wb.xlsx.writeBuffer());
+      const all = stylesOf(ws);
+      expect(stylesOf(saved.worksheets[0])).to.deep.equal(all);
+      return all;
+    };
+
+    it('are the ones of each row', async () => {
+      expect(await changed(() => {})).to.deep.equal([USUAL, USUAL, USUAL, USUAL, LONG, OTHER]);
+    });
+
+    it('stay when a row gets another style', async () => {
+      const all = await changed(ws => {
+        ws.getRow(2).font = RED;
+      });
+      expect(all).to.deep.equal([USUAL, 'rrrr', USUAL, USUAL, LONG, OTHER]);
+    });
+
+    it('stay when a cell gets another style, or a row a new cell', async () => {
+      const all = await changed(ws => {
+        ws.getCell('B2').font = RED;
+        ws.getRow(3).getCell(4).value = 1;
+        ws.getRow(4).values = [1, 2];
+      });
+      expect(all).to.deep.equal([USUAL, 'brn-', USUAL, '----', LONG, OTHER]);
+    });
+
+    it('stay when the cells of a row move', async () => {
+      const all = await changed(ws => ws.getRow(2).splice(1, 1));
+      expect(all).to.deep.equal([USUAL, '-n--', USUAL, USUAL, LONG, OTHER]);
+    });
+
+    it('stay when the rows move', async () => {
+      const all = await changed(ws => {
+        ws.spliceRows(2, 1);
+        ws.getRow(2).font = RED;
+      });
+      expect(all).to.deep.equal([USUAL, 'rrrr', USUAL, LONG, OTHER]);
+    });
+  });
+
   describe('and the theme', () => {
     const withoutTheme = async () =>
       patch(await fileOf(ws => ws.addRow([1])), {
