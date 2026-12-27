@@ -1949,7 +1949,7 @@ export interface XlsxReadOptions {
 
 export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
 	/**
-	 * The option passed to JsZip#generateAsync(options)
+	 * The options of the zip, the same as those of JSZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
 

@@ -85,8 +85,6 @@
   "dependencies": {
     "dayjs": "^1.8.34",
     "fast-csv": "^4.3.1",
-    "jszip": "^3.10.1",
-    "readable-stream": "^3.6.0",
     "saxes": "^5.0.1"
   },
   "devDependencies": {
@@ -120,9 +118,11 @@
     "grunt-contrib-watch": "^1.1.0",
     "grunt-exorcise": "^2.1.1",
     "grunt-terser": "^1.0.0",
+    "jszip": "^3.10.1",
     "mocha": "^7.2.0",
     "prettier-eslint": "^11.0.0",
     "prettier-eslint-cli": "^5.0.0",
+    "readable-stream": "^3.6.0",
     "regenerator-runtime": "^0.13.7",
     "sax": "^1.2.4",
     "ts-node": "^8.10.2",
