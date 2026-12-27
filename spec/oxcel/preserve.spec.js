@@ -574,8 +574,9 @@ describe('chart sheets and links to other workbooks', function() {
     'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['chart', '../charts/chart1.xml']}),
     'xl/charts/chart1.xml': [chart({sheet: 'B'}), types.chart],
   };
-  const withChartsheet = () =>
+  const withChartsheet = workbook =>
     build({
+      workbook,
       sheets: [{name: 'A'}, {name: 'Chart1', chartsheet: true, drawing: '../drawings/drawing1.xml'}, {name: 'B'}],
       parts: chartParts,
       names: '<definedName name="_xlnm.Print_Area" localSheetId="2">B!$A$1:$B$4</definedName>',
@@ -603,6 +604,16 @@ describe('chart sheets and links to other workbooks', function() {
     wb.removeWorksheet('A');
     const file = await write(wb);
     expect(file.sheets.map(({name}) => name)).to.deep.equal(['Chart1 (2)', 'B', 'chart1']);
+  });
+
+  it('is still the first sheet of a view of the user if a new sheet takes its number', async () => {
+    const guid = '{11111111-2222-3333-4444-55555555AAAA}';
+    const view = `<customWorkbookView name="Mine" guid="${guid}" windowWidth="9" windowHeight="9" activeSheetId="2"/>`;
+    const wb = await load(await withChartsheet(`<customWorkbookViews>${view}</customWorkbookViews>`));
+    wb.addWorksheet('D');
+    const file = await write(wb);
+    const [, id] = /activeSheetId="(\d+)"/.exec(file.text('xl/workbook.xml'));
+    expect(file.text('xl/workbook.xml')).to.match(new RegExp(`<sheet sheetId="${id}" name="Chart1"`));
   });
 
   it('keeps the chart sheet of a file of Excel', async () => {
