@@ -355,6 +355,17 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(sheet.getCell('A1').formula).to.equal('1');
     });
 
+    // Excel shows 1900-02-28 for 59, and has a day 60 that never was
+    it('reads the first days of 1900', async () => {
+      const values = [1, 59, 61];
+      const one = cat(u8(0x1e), u16(1));
+      const formulas = values.map((result, row) => X.formula(row, 1, one, {result, style: 1}));
+      const sheet = await sheetOf([...values.map((value, row) => X.number(row, 0, value, 1)), ...formulas], {globals: formats});
+      const days = ['1900-01-01', '1900-02-28', '1900-03-01'].map(day => new Date(day));
+      expect([1, 2, 3].map(row => sheet.getCell(row, 1).value)).to.deep.equal(days);
+      expect([1, 2, 3].map(row => sheet.getCell(row, 2).result)).to.deep.equal(days);
+    });
+
     it('reads dates from 1900 and from 1904', async () => {
       const records = [X.number(0, 0, 40000, 1), X.number(1, 0, 40000)];
       const a = await sheetOf(records, {globals: formats});
