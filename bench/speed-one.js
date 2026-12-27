@@ -55,7 +55,8 @@ const main = async () => {
     return;
   }
   if (cases[name]) {
-    const input = name === 'read' ? fs.readFileSync(file) : await cases[name].prepare(ExcelJS);
+    const bytes = fs.readFileSync(file);
+    const input = name === 'read' ? bytes : await cases[name].prepare(ExcelJS, bytes);
     for (let i = 0; i < laps; i++) await measure('run', () => cases[name].run(ExcelJS, input));
   } else {
     const bytes = fs.readFileSync(file);

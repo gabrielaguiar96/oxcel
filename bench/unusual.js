@@ -1,5 +1,6 @@
-// More work for speed.js, that the other libraries of cases.js do not do: zips that no engine takes, and streams
+// More work for speed.js, that the other libraries of cases.js do not do: zips and XML that no engine takes, and streams
 const {Readable, Writable} = require('stream');
+const {read} = require('./cases');
 const {ROWS, asValues} = require('./data');
 
 const generate = async (ExcelJS, rows, options) => {
@@ -25,6 +26,22 @@ module.exports = {
       if (book.worksheets[0].rowCount !== ROWS / 4) throw new Error('not all rows');
       return book;
     },
+  },
+
+  // The file of `read` with a comment in each part, as if another program wrote it. The engines and the fast parser
+  // leave it to the parser that reads all XML
+  comments: {
+    prepare: async (ExcelJS, bytes) => {
+      // the package.json of this folder is only for the other libraries
+      // eslint-disable-next-line node/no-extraneous-require
+      const zip = await require('jszip').loadAsync(bytes);
+      for (const {name} of zip.file(/(?:sheet1|sharedStrings|styles)\.xml$/)) {
+        const xml = await zip.file(name).async('string'); // eslint-disable-line no-await-in-loop
+        zip.file(name, xml.replace(/<(?:sheetData|sst|styleSheet)\b[^>]*>/, '$&<!-- x -->'));
+      }
+      return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+    },
+    run: read.run,
   },
 
   streamWrite: {

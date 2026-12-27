@@ -392,4 +392,4 @@ The API reference is the [ExcelJS documentation](docs/exceljs.md).
 
 ## License
 
-MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).
+MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The parser of XML does the same as [saxes](https://github.com/lddubeau/saxes) by Louis-Dominique Dubeau (ISC), which ExcelJS uses, and its notice is in [the file](lib/utils/sax.js). The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).

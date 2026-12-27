@@ -84,8 +84,7 @@
   ],
   "dependencies": {
     "dayjs": "^1.8.34",
-    "fast-csv": "^4.3.1",
-    "saxes": "^5.0.1"
+    "fast-csv": "^4.3.1"
   },
   "devDependencies": {
     "@babel/cli": "^7.10.5",
@@ -125,6 +124,7 @@
     "readable-stream": "^3.6.0",
     "regenerator-runtime": "^0.13.7",
     "sax": "^1.2.4",
+    "saxes": "^5.0.1",
     "ts-node": "^8.10.2",
     "typescript": "^3.9.7"
   },
