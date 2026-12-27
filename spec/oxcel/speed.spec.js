@@ -1,4 +1,4 @@
-const {RULES, compare, isComparable} = require('../../bench/speed');
+const {RULES, compare, isComparable, lastLook} = require('../../bench/speed');
 
 // one process: 10 laps where write takes this time in each
 const laps = (time, count = 10) => Array(count).fill(time);
@@ -95,6 +95,91 @@ describe('The speed check of a pull request', () => {
     const rows = compare({links: Array.from({length: 8}, () => ({base: run(100), head}))}, RULES.pull[0]);
     expect(rows.find(({step}) => step === 'write 3+').change).to.be.below(0.03);
     expect(rows.filter(row => row.slower).map(({step}) => step)).to.deep.equal(['write warm']);
+  });
+
+  describe('measures a warm step that lost two times once more', () => {
+    // [read, edit and save] of base and head, in laps 21 to 40
+    const runOf = ([read, save]) => ({load: [90], cpu: [900], read: laps(read, 40), save: laps(save, 40)});
+    const look = (emptied, usual, {mode = 'pull', name = 'mergeCells', step = 'read warm'} = {}) => {
+      const [, rule] = RULES[mode];
+      const rowsOf = list => compare({[name]: list.map(([base, head]) => ({base: runOf(base), head: runOf(head)}))}, rule, isComparable);
+      return lastLook({name, step}, rowsOf(emptied), rowsOf(usual));
+    };
+    const same = (base, head) => Array(8).fill([base, head]);
+
+    // mergeCells in a pull request that made save 28% faster, with Bun. save leaves less garbage, and the collection
+    // moves to read. The first time on GitHub:
+    const first = [
+      [[58, 10, 10, 27, 12, 12, 7, 11, 7, 6], [61, 13, 11, 17, 8, 11, 14, 14, 12, 7]],
+      [[57, 10, 11, 10, 10, 11, 6, 6, 5, 9], [61, 12, 11, 18, 11, 11, 10, 10, 4, 4]],
+      [[62, 10, 11, 10, 22, 10, 9, 10, 4, 7], [63, 10, 11, 26, 8, 10, 11, 10, 13, 12]],
+      [[65, 10, 11, 25, 10, 8, 5, 5, 10, 8], [64, 10, 11, 31, 11, 10, 10, 8, 9, 12]],
+      [[63, 10, 11, 11, 14, 12, 6, 6, 10, 7], [62, 13, 11, 11, 11, 11, 13, 11, 17, 5]],
+      [[66, 11, 11, 11, 13, 9, 6, 7, 18, 5], [65, 10, 11, 10, 10, 8, 12, 10, 8, 5]],
+      [[66, 14, 12, 12, 17, 9, 7, 6, 9, 6], [69, 13, 11, 32, 11, 10, 16, 7, 8, 9]],
+      [[63, 11, 11, 10, 19, 10, 7, 5, 9, 4], [63, 13, 11, 8, 10, 12, 10, 11, 7, 7]],
+    ];
+    // and the last one, on a Mac
+    const emptied = [
+      [[4.5, 18.6], [3.53, 12.7]],
+      [[3.01, 13.1], [3.32, 11.3]],
+      [[2.82, 12.7], [2.83, 10.0]],
+      [[3.02, 13.5], [2.76, 9.9]],
+      [[2.86, 12.1], [2.6, 9.3]],
+      [[2.77, 12.3], [2.94, 9.8]],
+      [[2.63, 11.8], [2.8, 9.8]],
+      [[2.6, 11.6], [2.61, 9.4]],
+    ];
+    const usual = [
+      [[2.9, 15.1], [3.17, 13.8]],
+      [[2.71, 14.6], [2.89, 11.1]],
+      [[2.81, 14.8], [2.8, 12.0]],
+      [[2.82, 15.0], [2.92, 13.2]],
+      [[3.53, 17.0], [3.61, 14.9]],
+      [[3.81, 18.9], [3.52, 15.8]],
+      [[3.27, 18.3], [3.55, 15.0]],
+      [[3.33, 17.4], [3.44, 15.0]],
+    ];
+
+    it('and forgives it if only the garbage collection has moved', () => {
+      const only = read => ({load: [90], cpu: [400], read});
+      const rows = compare({mergeCells: first.map(([base, head]) => ({base: only(base), head: only(head)}))}, RULES.pull[0]);
+      expect(rows.filter(row => row.slower).map(({step}) => step)).to.include('read warm');
+      const {forgiven, last} = look(emptied, usual);
+      expect(forgiven).to.equal(true);
+      // the report has both numbers
+      expect(last.map(({step, change}) => [step, Math.round(change * 100)])).to.deep.equal([
+        ['read warm', 0],
+        ['lap warm', -13],
+      ]);
+    });
+
+    it('but not if the step loses also when the memory is empty, even if the lap wins', () => {
+      expect(look(same([10, 20], [10.5, 10]), same([10, 20], [12, 10])).forgiven).to.equal(false);
+    });
+
+    it('but not if the whole lap loses, because a step leaves more garbage', () => {
+      expect(look(same([10, 20], [10, 20]), same([10, 20], [12, 20])).forgiven).to.equal(false);
+    });
+
+    it('with the limit of the mode', () => {
+      const two = same([10, 20], [10.2, 20.4]);
+      const none = same([10, 20], [10, 20]);
+      expect(look(two, none).forgiven).to.equal(true);
+      expect(look(none, two).forgiven).to.equal(true);
+      expect(look(two, none, {mode: 'release'}).forgiven).to.equal(false);
+      expect(look(none, two, {mode: 'release'}).forgiven).to.equal(false);
+    });
+
+    it('and does not forgive with a lap that cannot be compared', () => {
+      const none = same([10, 20], [10, 20]);
+      expect(look(none, none, {name: 'pageBreaks'}).forgiven).to.equal(false);
+    });
+
+    it('but the whole lap alone is not a loss', () => {
+      const rows = compare({links: Array(8).fill({base: runOf([10, 20]), head: runOf([12, 20])})}, RULES.pull[1]);
+      expect(rows.find(({step}) => step === 'lap warm')).to.include({over: true, slower: false});
+    });
   });
 
   it('finds a smaller loss before a release', () => {
