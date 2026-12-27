@@ -1621,12 +1621,12 @@ fn join_rows(cells: &[u16], mut infos: Vec<RowInfo>, default_height: u16, limits
         let height = if info.height & 0x8000 != 0 { 0 } else { info.height };
         let is_own = info.flags & OWN_HEIGHT != 0 || (height != default_height && height > 0);
         let height = if is_own { height } else { 0 };
-        let flags = info.flags & (7 | HIDDEN | OWN_STYLE);
-        if height == 0 && flags == 0 {
+        let flags = info.flags & (7 | HIDDEN | OWN_HEIGHT | OWN_STYLE);
+        if height == 0 && flags & !OWN_HEIGHT == 0 {
             return false;
         }
         let style = if flags & OWN_STYLE != 0 { u32::from(info.style & 0xfff) + 1 } else { 0 };
-        packed.extend([at as u32, u32::from(height), u32::from(flags & (7 | HIDDEN)), style]);
+        packed.extend([at as u32, u32::from(height), u32::from(flags & (7 | HIDDEN | OWN_HEIGHT)), style]);
         true
     };
     loop {
