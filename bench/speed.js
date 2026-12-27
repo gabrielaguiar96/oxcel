@@ -56,8 +56,8 @@ const median = list => {
   return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
 };
 
-// In a pull request. Less of the ones that take long, and still one after the 5 that warm the code
-const LAPS = {small: 1, generate: 8, export: 8, read: 8, merges: 6, manyNames: 6};
+// The laps of a pull request, and the least of a release: 5 that warm the code, and 5 warm ones
+const LAPS = 10;
 
 const file = name => path.join(work, `${name}.xlsx`);
 const sum = list => list.reduce((a, b) => a + b, 0);
@@ -70,23 +70,26 @@ const mean = list => sum(list) / list.length;
 //   cpu is the time of the cores for all of it, that goes up and down less
 // - a step is slower when the code is warm. JavaScriptCore still compiles in laps 6 to 10, on the same
 //   core as the program, so with the 40 laps of --release only the last 20 are warm
-// Some laps before that are printed, but alone they are only the moment when the engine compiles.
+// A garbage collection takes longer than a small lap. In 5 warm laps, one that moves from lap 4 to lap 7
+// looks like a loss. So with few laps the step must also be behind from lap 3 on (3+), where it was before.
+// Some laps before the warm ones are printed, but alone they are only the moment when the engine compiles.
 const steps = ({load, cpu, ...calls}) => {
   const times = Object.entries(calls);
   const laps = times[0][1].length;
-  const isLong = laps > 20;
+  // 5 warm laps or more also here
+  const isLong = laps >= 25;
   const program = count => load[0] + sum(times.map(([, list]) => sum(list.slice(0, count))));
   const part = (label, from, to) =>
     laps > from ? times.map(([step, list]) => [`${step} ${label}`, mean(list.slice(from, to))]) : [];
   return Object.fromEntries([
-    ...(isLong ? [1, 2, 3, 5, 10, 20] : [1, 2, 3]).filter(count => count < laps).map(count => [`load+${count}`, program(count)]),
+    ...(laps > LAPS ? [1, 2, 3, 5, 10, 20] : [1, 2, 3]).filter(count => count < laps).map(count => [`load+${count}`, program(count)]),
     [`load+${laps}`, program(laps)],
     ['cpu', cpu[0]],
     ...part('warm', isLong ? 20 : 5),
-    ...(isLong ? part('6-10', 5, 10) : part('2-3', 1, 3)),
+    ...(isLong ? part('6-10', 5, 10) : [...part('2-3', 1, 3), ...part('3+', 2)]),
   ]);
 };
-const isLoss = step => !/ (2-3|6-10)$/.test(step);
+const isLoss = step => !/ (2-3|3\+|6-10)$/.test(step);
 
 // A time is slower if the middle pair is over the limit, and head loses in this many of the pairs. What
 // looks slower is measured again, with more pairs: of so many steps, some look slower by chance, but
@@ -108,13 +111,21 @@ const isComparable = (name, step) => name !== 'pageBreaks' || !/^(load|cpu|save)
 const compare = (samples, {limit, lost}, canCompare = () => true) =>
   Object.entries(samples).flatMap(([name, runs]) => {
     const [bases, heads] = ['base', 'head'].map(side => runs.map(run => steps(run[side])));
-    return Object.keys(bases[0]).map(step => {
+    const rows = Object.keys(bases[0]).map(step => {
       const changes = heads.map((times, k) => times[step] / bases[k][step] - 1);
       const row = {name, step, time: median(bases.map(times => times[step])), change: median(changes)};
       row.lost = changes.filter(change => change > 0).length;
-      const other = !canCompare(name, step);
-      return {...row, other, slower: !other && isLoss(step) && row.change > limit && row.lost >= lost};
+      return {...row, other: !canCompare(name, step)};
     });
+    // any loss from lap 3 on counts, without the limit: the laps that are not warm yet make it smaller
+    const isBehind = step => {
+      const all = step.endsWith(' warm') && rows.find(row => row.step === step.replace('warm', '3+'));
+      return !all || (all.change > 0 && all.lost >= lost);
+    };
+    return rows.map(row => ({
+      ...row,
+      slower: !row.other && isLoss(row.step) && row.change > limit && row.lost >= lost && isBehind(row.step),
+    }));
   });
 
 const main = () => {
@@ -135,16 +146,14 @@ const main = () => {
     const options = {env: {...process.env, NODE_ENV: 'production'}, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
-  // a pull request has less time, and the programs that only read or only write are many
-  const usual = name => LAPS[caseOf(name)] || (name.includes('-') ? 7 : 10);
   // a release makes 40, or what fits in 20 seconds if the base takes long
   const long = name => {
     const {load, cpu, ...calls} = JSON.parse(one('base', name, 2));
-    return Math.max(6, Math.min(40, Math.floor(20000 / sum(Object.values(calls).map(([, second]) => second)))));
+    return Math.max(LAPS, Math.min(40, Math.floor(20000 / sum(Object.values(calls).map(([, second]) => second)))));
   };
   const lapsOf = {small: 1};
   const pair = (name, k) => {
-    const laps = lapsOf[name] || (lapsOf[name] = release ? long(name) : usual(name));
+    const laps = lapsOf[name] || (lapsOf[name] = release ? long(name) : LAPS);
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
   };

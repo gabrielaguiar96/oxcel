@@ -63,6 +63,40 @@ describe('The speed check of a pull request', () => {
     expect(compare({links}, RULES.pull[0]).filter(row => row.slower).map(({step}) => step)).to.deep.equal(['write warm']);
   });
 
+  // The read of images in 8 of the 30 pairs of a pull request. A garbage collection was in lap 3 of the base and
+  // in lap 7 of head, and all the laps took the same
+  const moved = [
+    [[112, 54, 34, 25, 30, 40, 17], [114, 54, 23, 34, 25, 48, 19]],
+    [[115, 55, 35, 30, 33, 37, 17], [113, 51, 29, 34, 23, 39, 21]],
+    [[113, 47, 30, 34, 34, 30, 26], [114, 51, 22, 33, 28, 41, 29]],
+    [[113, 52, 26, 38, 29, 33, 18], [114, 51, 29, 36, 24, 49, 18]],
+    [[120, 56, 28, 34, 29, 33, 27], [111, 58, 22, 34, 30, 45, 28]],
+    [[111, 52, 27, 38, 32, 38, 18], [112, 53, 30, 30, 35, 41, 24]],
+    [[109, 53, 29, 39, 27, 42, 18], [114, 55, 22, 37, 28, 42, 31]],
+    [[113, 53, 35, 26, 34, 29, 25], [114, 46, 25, 35, 28, 40, 30]],
+  ];
+
+  it('does not take a garbage collection that moves to a warm lap for a loss', () => {
+    const only = read => ({load: [90], cpu: [400], read});
+    const find = more => {
+      const images = moved.map(([base, head]) => ({base: only(base), head: only([...head.slice(0, 5), ...head.slice(5).map(time => time + more)])}));
+      return compare({images}, RULES.pull[0]);
+    };
+    const rows = find(0);
+    const warm = rows.find(({step}) => step === 'read warm');
+    expect([warm.change > 0.2, warm.lost]).to.deep.equal([true, 8]);
+    expect(rows.filter(row => row.slower)).to.deep.equal([]);
+    // and it finds the ones that take longer
+    expect(find(5).filter(row => row.slower).map(({step}) => step)).to.include('read warm');
+  });
+
+  it('finds a small loss of warm laps, that is less than the limit from lap 3 on', () => {
+    const head = {...run(100), write: [...laps(100, 5), ...laps(104, 5)]};
+    const rows = compare({links: Array.from({length: 8}, () => ({base: run(100), head}))}, RULES.pull[0]);
+    expect(rows.find(({step}) => step === 'write 3+').change).to.be.below(0.03);
+    expect(rows.filter(row => row.slower).map(({step}) => step)).to.deep.equal(['write warm']);
+  });
+
   it('finds a smaller loss before a release', () => {
     expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]), RULES.release)).to.have.length(1);
   });
@@ -92,6 +126,16 @@ describe('The speed check of a pull request', () => {
     it('does not mind slower laps from 6 to 10 that the program won before, but it does if it is behind', () => {
       expect(find([50, ...laps(100, 4), ...laps(108, 5), ...laps(100, 30)])).to.deep.equal([]);
       expect(find([...laps(100, 5), ...laps(125, 5), ...laps(100, 30)])).to.deep.equal(['load+10', 'load+20']);
+    });
+
+    it('uses the rule of the few laps for a case that takes long and has only 22', () => {
+      const failed = (base, head) => {
+        const links = Array.from({length: 10}, () => ({base: {...run(100, 22), write: base}, head: {...run(100, 22), write: head}}));
+        return compare({links}, RULES.release[0]).filter(row => row.slower).map(({step}) => step);
+      };
+      // a slow lap that moves from lap 4 to lap 22
+      expect(failed([...laps(100, 3), 150, ...laps(100, 18)], [...laps(100, 21), 150])).to.deep.equal([]);
+      expect(failed(laps(100, 22), [...laps(100, 5), ...laps(103, 17)])).to.include('write warm');
     });
 
     it('finds a program that is behind at any moment, also if it wins later', () => {
