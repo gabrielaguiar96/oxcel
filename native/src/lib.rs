@@ -317,17 +317,32 @@ pub struct WriteRowAttributes {
 }
 
 #[napi(object)]
-pub struct WriteSheet {
-    pub head: String,
-    pub tail: String,
+pub struct WriteColumns {
     pub rows: Uint32Array,
     pub ends: Uint32Array,
     pub spans: Uint32Array,
-    pub attributes: Vec<WriteRowAttributes>,
     pub cols: Uint32Array,
     pub types: Uint8Array,
     pub values: Float64Array,
     pub styles: Uint32Array,
+}
+
+/// The columns of many small sheets, one after the other. `places` has the first row, how many rows, the first cell
+/// and how many cells of each
+#[napi(object)]
+pub struct WriteBlock {
+    pub columns: WriteColumns,
+    pub places: Uint32Array,
+}
+
+#[napi(object)]
+pub struct WriteSheet {
+    pub head: String,
+    pub tail: String,
+    /// where its four numbers are in `places`, or the columns of its own
+    pub place: Option<u32>,
+    pub columns: Option<WriteColumns>,
+    pub attributes: Option<Vec<WriteRowAttributes>>,
     // nothing if there are none, as in most sheets
     pub xml: Option<JoinedTexts>,
     pub strings: Option<JoinedTexts>,
@@ -354,22 +369,31 @@ pub struct WritePart {
 pub struct WriteTask {
     parts: Vec<WritePart>,
     level: u32,
+    block: Option<WriteBlock>,
 }
 
 impl WritePart {
-    fn data(&self) -> write::Data<'_> {
+    fn data<'a>(&'a self, block: Option<&'a WriteBlock>) -> write::Data<'a> {
         if let Some(s) = &self.sheet {
+            let (columns, rows, cells) = match (s.place, block, &s.columns) {
+                (Some(place), Some(block), _) => {
+                    let at = |i: usize| block.places[place as usize + i] as usize;
+                    (&block.columns, at(0)..at(0) + at(1), at(2)..at(2) + at(3))
+                }
+                (_, _, Some(own)) => (own, 0..own.rows.len(), 0..own.cols.len()),
+                _ => panic!("a sheet without columns"),
+            };
             return write::Data::Sheet(write::Sheet {
                 head: &s.head,
                 tail: &s.tail,
-                rows: &s.rows,
-                ends: &s.ends,
-                spans: &s.spans,
-                attributes: &s.attributes,
-                cols: &s.cols,
-                types: &s.types,
-                values: &s.values,
-                styles: &s.styles,
+                rows: &columns.rows[rows.clone()],
+                ends: &columns.ends[rows.clone()],
+                spans: &columns.spans[rows.start * 2..rows.end * 2],
+                attributes: s.attributes.as_deref().unwrap_or(&[]),
+                cols: &columns.cols[cells.clone()],
+                types: &columns.types[cells.clone()],
+                values: &columns.values[cells.clone()],
+                styles: &columns.styles[cells],
                 xml: s.xml.as_ref().map_or_else(Vec::new, JoinedTexts::list),
                 strings: s.strings.as_ref().map_or_else(Vec::new, JoinedTexts::list),
                 formulas: s.formulas.as_ref().map_or_else(Vec::new, JoinedTexts::list),
@@ -405,7 +429,7 @@ impl Task for WriteTask {
             write::write(
                 self.parts
                     .iter()
-                    .map(|part| (part.name.clone(), part.data()))
+                    .map(|part| (part.name.clone(), part.data(self.block.as_ref())))
                     .collect(),
                 self.level,
             )
@@ -418,8 +442,8 @@ impl Task for WriteTask {
 }
 
 #[napi]
-pub fn write(parts: Vec<WritePart>, level: u32) -> AsyncTask<WriteTask> {
-    AsyncTask::new(WriteTask { parts, level })
+pub fn write(parts: Vec<WritePart>, level: u32, block: Option<WriteBlock>) -> AsyncTask<WriteTask> {
+    AsyncTask::new(WriteTask { parts, level, block })
 }
 
 #[napi(object)]
@@ -451,7 +475,7 @@ impl PieceTask {
             quick: self.packing.level == 1,
             is_last: self.packing.is_last,
         };
-        guard(|| Ok(write::piece(self.part.data(), packing)))
+        guard(|| Ok(write::piece(self.part.data(None), packing)))
     }
 }
 
