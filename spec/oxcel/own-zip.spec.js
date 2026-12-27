@@ -11,6 +11,8 @@ const {rawZip, extraField, unicodePath, fields} = require('./raw-zip');
 
 const ZipReader = verquire('utils/zip-reader');
 const ZipBuilder = verquire('utils/zip-builder');
+const ExcelJS = verquire('exceljs');
+const engines = verquire('engine');
 
 // The faults of JSZip that zip-reader.js does not have, put right there too. Each has a test below
 const {readBlockZip64EndOfCentral} = JSZipEntries.prototype;
@@ -442,5 +444,50 @@ describe('zip-builder.js writes as JSZip', () => {
         comment: pick(['', 'é', null]),
       });
     }
+  });
+});
+
+// The engines leave these to zip-reader.js, that has to give the parts to encoding.js
+(engines.engine ? describe : describe.skip)('a workbook that is not UTF-8 and has a damaged part', () => {
+  const {strict} = engines;
+  before(() => {
+    engines.strict = false;
+  });
+  after(() => {
+    engines.strict = strict;
+  });
+
+  const SHEET = 'xl/worksheets/sheet1.xml';
+  const open = async (damaged, change) => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('Série').addRow(['São Paulo', 1]);
+    const {files} = await ZipReader.load(await workbook.xlsx.writeBuffer());
+    const parts = [];
+    for (const file of Object.values(files).filter(({dir}) => !dir)) {
+      const {name} = file;
+      const text = (await file.async('string')).replace('encoding="UTF-8"', 'encoding="UTF-16"');
+      parts.push({name, data: Buffer.from(`\ufeff${text}`, 'utf16le'), ...(name === damaged ? change : {})});
+    }
+    const copy = new ExcelJS.Workbook();
+    await copy.xlsx.load(rawZip(parts));
+    return copy;
+  };
+  const junk = {content: Buffer.from('no deflate'), size: 500};
+
+  it('opens if nothing needs it, and says so', async () => {
+    const {worksheets, warnings} = await open('docProps/app.xml', junk);
+    expect(worksheets[0].name).to.equal('Série');
+    expect(worksheets[0].getRow(1).values.slice(1)).to.deep.equal(['São Paulo', 1]);
+    expect(warnings.map(({message}) => message).join()).to.include('docProps/app.xml cannot be read');
+  });
+
+  it('gives an error with the name of the part', async () => {
+    const {message} = await open(SHEET, junk).catch(error => error);
+    expect(message).to.equal(`The file is damaged: ${SHEET} cannot be read (Bug : uncompressed data size mismatch)`);
+  });
+
+  it('and says that the part ends too early', async () => {
+    const {message} = await open(SHEET, {data: Buffer.from('\ufeff<?xml version="1.0" encoding="UTF-16"?><worksheet><a', 'utf16le')}).catch(error => error);
+    expect(message).to.equal(`The file is damaged: ${SHEET} ends too early`);
   });
 });
