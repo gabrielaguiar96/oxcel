@@ -45,6 +45,50 @@ describe('what Excel had to repair', () => {
     }
   });
 
+  // not a repair: Excel took the spaces away
+  describe('spaces around the text of a cell', () => {
+    const XSI = ' xml:space="preserve"';
+    const fill = sheet => {
+      sheet.addRow([{formula: 'A9', result: ' a'}, {formula: 'A9', result: 'a\n'}, {formula: 'A9', result: 'a b'}, {formula: 'A9', result: ''}]);
+      sheet.addRow([{formula: ' A9', result: 1}, {formula: 'A9 ', result: ' '}, {formula: 'A9', result: ' x', date1904: false}]);
+      // the second one is shared
+      sheet.fillFormula('A3:B3', ' A9 ', [' p', 'q']);
+    };
+    const expected = [
+      `<f>A9</f><v${XSI}> a</v>`, `<f>A9</f><v${XSI}>a\n</v>`, '<f>A9</f><v>a b</v>', '<f>A9</f><v></v>',
+      `<f${XSI}> A9</f><v>1</v>`, `<f${XSI}>A9 </f><v${XSI}> </v>`, `<f>A9</f><v${XSI}> x</v>`,
+    ];
+
+    it('stay in the results and formulas', async () => {
+      const wb = new ExcelJS.Workbook();
+      fill(wb.addWorksheet('a'));
+      const xml = await xmlOf(wb, SHEET);
+      expected.forEach(cell => expect(xml).to.include(cell));
+      expect(xml).to.match(/<f [^>]*xml:space="preserve"[^>]*> A9 <\/f><v xml:space="preserve"> p<\/v>/);
+      const same = await load(await wb.xlsx.writeBuffer());
+      const [sheet] = same.worksheets;
+      expect(sheet.getCell('A1').result).to.equal(' a');
+      expect(sheet.getCell('B1').result).to.equal('a\n');
+      expect(sheet.getCell('A2').formula).to.equal(' A9');
+      expect(sheet.getCell('A3').result).to.equal(' p');
+      expect(await xmlOf(same, SHEET)).to.include(expected[0]).and.include(expected[5]);
+    });
+
+    it('stay in the texts of a stream without a list of texts', async () => {
+      const chunks = [];
+      const {Writable} = require('stream');
+      const stream = new Writable({write: (chunk, _, done) => { chunks.push(chunk); done(); }});
+      const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream, useSharedStrings: false});
+      const ws = wb.addWorksheet('a');
+      ws.addRow([' a', 'a b', 'b ', {text: ' link', hyperlink: 'https://example.com/'}]).commit();
+      await wb.commit();
+      const file = Buffer.concat(chunks);
+      const zip = await require('jszip').loadAsync(file);
+      const xml = await zip.file(SHEET).async('string');
+      expect([...xml.matchAll(/<v[^/]*<\/v>/g)].map(([v]) => v)).to.deep.equal([`<v${XSI}> a</v>`, '<v>a b</v>', `<v${XSI}>b </v>`, `<v${XSI}> link</v>`]);
+    });
+  });
+
   it('a font whose name has no letters', async () => {
     const wb = new ExcelJS.Workbook();
     wb.addWorksheet('a').getCell('A1').value = 1;

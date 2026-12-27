@@ -33,6 +33,12 @@ const correct = load => {
     }
   });
 
+  // the spaces around a formula and around the text of a cell
+  replace(load('utils/xml-stream').prototype, 'leafNode', leafNode => function(name, attributes, text) {
+    const isKept = (name === 'v' || name === 'f') && utils.isSpaced(text);
+    return leafNode.call(this, name, isKept ? {...attributes, 'xml:space': 'preserve'} : attributes, text);
+  });
+
   // _x0041_ in a text
   replace(load('xlsx/xform/strings/text-xform').prototype, 'render', render => function(xmlStream, model) {
     return render.call(this, xmlStream, `${model}`.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
