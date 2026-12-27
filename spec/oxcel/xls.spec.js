@@ -698,6 +698,13 @@ describe('the .xls of Excel 97 to 2003', () => {
         expect(formulas).to.deep.equal(['\'My taxes\'!Rate', '[0]!rate', 'All']);
       });
 
+      it('a number of many digits in a formula, which Excel would cut', async () => {
+        const numbers = [0.9642379999999999, 1 / 3, 0.1, 1e21, 123456789012345680, Number.MIN_VALUE];
+        const workbook = await load(X.file(numbers.map((number, i) => X.formula(i, 0, cat(u8(0x1f), f64(number))))));
+        const formulas = numbers.map((_, i) => workbook.worksheets[0].getCell(i + 1, 1).formula);
+        expect(formulas).to.deep.equal(['0.964238', '0.333333333333333', '0.1', '1E+21', '123456789012346000', '5E-324']);
+      });
+
       it('the functions of the old add-in for analysis', async () => {
         const known = text => record(0x23, u16(0, 0, 0), u8(text.length), X.characters(text), u16(0));
         const after = [

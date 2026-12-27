@@ -391,12 +391,15 @@ pub fn error_text(code: u8) -> &'static str {
     }
 }
 
+/// A number in a formula has 15 digits. Excel cuts the text of a longer one: 0.9642379999999999 would be
+/// 0.964237999999999, and it shows 0.964238 for the same number of an .xls
 fn push_number(value: f64, out: &mut String) -> Result<()> {
     if !value.is_finite() {
         return Err(Why::Unknown);
     }
     let from = out.len();
-    out.push_str(ryu_js::Buffer::new().format_finite(value));
+    let rounded = format!("{value:.14e}").parse().unwrap_or(value);
+    out.push_str(ryu_js::Buffer::new().format_finite(rounded));
     out[from..].make_ascii_uppercase();
     Ok(())
 }
