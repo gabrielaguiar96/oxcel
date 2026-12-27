@@ -490,6 +490,35 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(listOf(sheet)).to.deep.equal([['IV65536', undefined]]);
     });
 
+    it('is the last one if a cell has more, with a warning', async () => {
+      const [one, two] = ['https://example.com/1', 'https://example.com/2'];
+      const blank = (row, col) => record(0x201, u16(row, col, 0));
+      const records = [
+        X.label(0, 0, 'a'),
+        X.formula(1, 0, cat(u8(0x1e), u16(5)), {result: 5}),
+        X.label(4, 1, 'b'),
+        X.label(5, 1, 'c'),
+        X.label(9, 0, 'd'),
+        blank(9, 1),
+        record(0xe5, u16(1, 9, 9, 0, 1)),
+      ];
+      const linksOfFile = [
+        // a text
+        ...[link([0, 0, 0, 0], one), link([0, 0, 0, 0], two), link([0, 0, 0, 0])],
+        // a formula, a cell that is not there and one under a merged one
+        ...[[1, 1, 0, 0], [2, 2, 0, 0], [9, 9, 1, 1]].flatMap(place => [link(place, one), link(place, two)]),
+        // a cell of many
+        ...[link([4, 6, 1, 1], one), link([5, 5, 1, 1], two)],
+        // the same one again, but the last has another text
+        ...[link([7, 7, 0, 0]), link([7, 7, 0, 0]), link([8, 8, 0, 0]), link([8, 8, 0, 0]), tip([8, 8, 0, 0], 'text')],
+      ];
+      const {workbook, sheet} = await save(X.file([...records, ...linksOfFile]));
+      expect(warningsOf(workbook)).to.deep.equal([['overlappingHyperlinks', 7]]);
+      const [{hyperlink}, b, c] = ['A1', 'B5', 'B6'].map(address => workbook.worksheets[0].getCell(address).value);
+      expect([hyperlink, b.hyperlink, c.hyperlink]).to.deep.equal([PAGE, one, two]);
+      expect(listOf(sheet).map(([ref]) => ref).sort()).to.deep.equal(['A1', 'A2', 'A3', 'A8', 'A9', 'B10', 'B5', 'B6']);
+    });
+
     it('of a cell under a merged one is there too', async () => {
       const blank = (row, col) => record(0x201, u16(row, col, 0));
       const merge = record(0xe5, u16(1, 0, 0, 0, 2));
