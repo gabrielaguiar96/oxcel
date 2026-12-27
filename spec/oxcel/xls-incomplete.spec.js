@@ -183,6 +183,8 @@ const open = (records, more) => X.container({Workbook: streamOf(records, more)})
     };
     // no cell
     await same(X.container({Workbook: X.stream({globals: GLOBALS, sheets: [{name: 'a', records: [X.shared(0, 0, 0)].slice(1).concat(record(0x203, u8(1)))}]})}));
+    // cells, and nothing in them
+    await same(open([X.shared(0, 0, 9)], {sheets: [{name: 'a', records: [X.shared(0, 0, 9), X.shared(1, 0, 9)]}]}));
     // the first year of the dates
     await same(open([N(0)], {globals: [...GLOBALS, record(0x22, u8(1))]}));
     // a password
