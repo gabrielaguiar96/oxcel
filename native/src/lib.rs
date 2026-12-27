@@ -328,9 +328,10 @@ pub struct WriteSheet {
     pub types: Uint8Array,
     pub values: Float64Array,
     pub styles: Uint32Array,
-    pub xml: JoinedTexts,
-    pub strings: JoinedTexts,
-    pub formulas: JoinedTexts,
+    // nothing if there are none, as in most sheets
+    pub xml: Option<JoinedTexts>,
+    pub strings: Option<JoinedTexts>,
+    pub formulas: Option<JoinedTexts>,
 }
 
 #[napi(object)]
@@ -369,9 +370,9 @@ impl WritePart {
                 types: &s.types,
                 values: &s.values,
                 styles: &s.styles,
-                xml: s.xml.list(),
-                strings: s.strings.list(),
-                formulas: s.formulas.list(),
+                xml: s.xml.as_ref().map_or_else(Vec::new, JoinedTexts::list),
+                strings: s.strings.as_ref().map_or_else(Vec::new, JoinedTexts::list),
+                formulas: s.formulas.as_ref().map_or_else(Vec::new, JoinedTexts::list),
             });
         }
         if let Some(s) = &self.strings {
