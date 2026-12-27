@@ -109,7 +109,8 @@ const compare = (samples, {limit, lost}) =>
 
 const main = () => {
   const [base, head, runtime = 'node', output] = process.argv.slice(2).filter(arg => arg !== '--release');
-  const [quick, sure] = RULES[process.argv.includes('--release') ? 'release' : 'pull'];
+  const release = process.argv.includes('--release');
+  const [quick, sure] = RULES[release ? 'release' : 'pull'];
   const {SPEED_CASES} = process.env;
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
   const caseOf = program => program.split('-')[0];
@@ -122,7 +123,8 @@ const main = () => {
     return execFileSync(args[0], args.slice(1), options).toString();
   };
   const pair = (name, k) => {
-    const laps = LAPS[caseOf(name)] || 10;
+    // a pull request has less time, and the programs that only read or only write are many
+    const laps = LAPS[caseOf(name)] || (name.includes('-') && !release ? 7 : 10);
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
   };
