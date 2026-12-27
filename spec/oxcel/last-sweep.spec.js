@@ -1,6 +1,8 @@
 // What still changed when a file of Excel, LibreOffice, Google Sheets, WPS, Hancom Office, openpyxl,
 // XlsxWriter or Apache POI was opened and saved: one test for each kind.
 const assert = require('assert');
+const {execFileSync} = require('child_process');
+const path = require('path');
 const {PassThrough, Readable} = require('stream');
 const {inspect} = require('util');
 const JSZip = require('jszip');
@@ -654,5 +656,25 @@ describe('the last things that a file lost', () => {
       const [name] = result.names.filter(part => part.endsWith('.vml'));
       expect(result.text(name)).to.include('<v:stroke color="#3465a4" joinstyle="round" endcap="flat"/>');
     });
+  });
+
+  // code that nobody uses takes time too, most of all in a process that opens one small file
+  it('loads only the code that a plain file needs', () => {
+    const script = `
+      const ExcelJS = require('./excel');
+      const has = name => Object.keys(require.cache).some(file => file.replace(/\\\\/g, '/').endsWith('/lib/' + name + '.js'));
+      const early = has('xlsx/xlsx');
+      const wb = new ExcelJS.Workbook();
+      wb.addWorksheet('S').addRow([1, 'a', new Date(1.6e12)]);
+      wb.xlsx.writeBuffer().then(async data => {
+        const again = new ExcelJS.Workbook();
+        await again.xlsx.load(data);
+        again.getWorksheet('S').getRow(1).eachCell(cell => cell.value);
+        await again.xlsx.writeBuffer();
+        const names = ['xlsx/keep/usual-names', 'xlsx/keep/pivots', 'xlsx/cell-pictures', 'xlsx/control-characters', 'doc/former-names', 'utils/date-serial'];
+        console.log(JSON.stringify([early, ...names.filter(has)]));
+      });`;
+    const result = execFileSync(process.execPath, ['-e', script], {cwd: path.join(__dirname, '../..')});
+    expect(JSON.parse(result)).to.deep.equal([false]);
   });
 });
