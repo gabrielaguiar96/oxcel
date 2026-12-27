@@ -2333,6 +2333,15 @@ export interface WorkbookWarning {
 	 */
 	count: number;
 	/**
+	 * Only for `formulas` of an .xls about a sheet that is not in the file: the first cells that have their last
+	 * value there, such as `B7`. No more than 100 of a sheet
+	 */
+	cells?: string[];
+	/**
+	 * The formulas of `cells`, in the same order
+	 */
+	formulas?: string[];
+	/**
 	 * The same in a sentence
 	 */
 	message: string;

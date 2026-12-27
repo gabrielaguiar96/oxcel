@@ -337,11 +337,21 @@ fn workbook(
     // could be read again for each of many thousands of sheets
     let mut left = stream.len() * 2 + (64 << 10);
     let bounds = std::mem::take(&mut globals.bounds);
+    // the names of those that are not read, for the formulas about them
+    let mut gone = String::new();
+    // for the same: most workbooks have only worksheets, and need no list
+    if bounds.iter().any(|bound| bound.kind != 0 || is_dialog(stream, bound)) {
+        globals.context.used.sheets.resize(globals.context.sheets.len(), Default::default());
+        globals.context.used.names.resize(globals.context.names.len(), Default::default());
+    }
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
             0..=2 => {}
             _ => {
                 globals.not_read.add("macroSheets", 1);
+                gone.push(if gone.is_empty() { '[' } else { ',' });
+                quote(&globals.context.sheets[index], &mut gone);
+                budget.spend(globals.context.sheets[index].len())?;
                 continue;
             }
         }
@@ -354,7 +364,12 @@ fn workbook(
             continue;
         }
         let mut records = Records { stream, at: bound.at };
+        // those of a sheet with macros do not count
+        let used = (bound.kind != 0).then(|| std::mem::take(&mut globals.context.used));
         let sheet = sheet(&mut globals, &mut records, index, bound, limits, budget)?;
+        if let Some(used) = used {
+            globals.context.used = used;
+        }
         let used = records.at.saturating_sub(bound.at);
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
         sheets.push(sheet);
@@ -364,8 +379,30 @@ fn workbook(
     }
 
     let mut meta = std::mem::take(&mut globals.meta);
+    let used = std::mem::take(&mut globals.context.used);
+    if !used.sheets.is_empty() {
+        for (key, list, texts) in [
+            ("usedSheets", used.sheets, &globals.context.sheets),
+            ("usedNames", used.names, &globals.context.names),
+        ] {
+            let _ = write!(meta, ",\"{key}\":[");
+            let mut comma = "";
+            for (_, text) in list.iter().zip(texts).filter(|(is_used, _)| is_used.get()) {
+                budget.spend(text.len() + 3)?;
+                meta.push_str(comma);
+                quote(text, &mut meta);
+                comma = ",";
+            }
+            meta.push(']');
+        }
+    }
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
+    if !gone.is_empty() {
+        meta.push_str(",\"goneSheets\":");
+        meta.push_str(&gone);
+        meta.push(']');
+    }
     meta.push_str(",\"usualShape\":");
     meta.push_str(&drawing::usual(&globals.drawings, budget)?);
     meta.push_str(",\"props\":");
@@ -429,6 +466,7 @@ fn globals<'a>(
             names: Vec::new(),
             books: Vec::new(),
             sheet_refs: Vec::new(),
+            used: formula::Used::default(),
         },
         bounds: Vec::new(),
         names: Vec::new(),

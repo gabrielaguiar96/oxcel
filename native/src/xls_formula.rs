@@ -127,11 +127,33 @@ pub struct Context {
     pub books: Vec<Book>,
     /// a book, and its first and last sheet
     pub sheet_refs: Vec<(u16, i16, i16)>,
+    /// what the formulas of cells are about
+    pub used: Used,
+}
+
+/// One for each sheet and each name, or none if nobody asks
+#[derive(Default)]
+pub struct Used {
+    pub sheets: Vec<std::cell::Cell<bool>>,
+    pub names: Vec<std::cell::Cell<bool>>,
+}
+
+impl Used {
+    #[inline]
+    fn mark(list: &[std::cell::Cell<bool>], at: usize) {
+        if let Some(is_used) = list.get(at) {
+            is_used.set(true);
+        }
+    }
 }
 
 impl Context {
     /// `Sheet1!`, `'My sheet'!` or `First:Last!`
     fn prefix(&self, first: i16, last: i16) -> String {
+        Used::mark(&self.used.sheets, first as usize);
+        if last != first {
+            Used::mark(&self.used.sheets, last as usize);
+        }
         prefix_of(&self.sheets, first, last, "")
     }
 
@@ -142,6 +164,7 @@ impl Context {
     }
 
     fn name(&self, number: usize) -> Result<&str> {
+        Used::mark(&self.used.names, number.wrapping_sub(1));
         number
             .checked_sub(1)
             .and_then(|at| self.names.get(at))
