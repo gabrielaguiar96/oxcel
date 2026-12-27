@@ -20,6 +20,11 @@ const pageSetup = xml => xml.replace(/<pageSetup [^>]*>/, all => all.replace(USU
 const CHANGES = [
   [/^xl\/worksheets\/sheet\d+\.xml$/, pageSetup],
   [/^xl\/workbook\.xml$/, areas],
+  // ExcelJS makes each size fixed. See auto-sizes.spec.js
+  [
+    /^xl\/worksheets\/sheet\d+\.xml$/,
+    xml => xml.replace(/<(?:row|col|sheetFormatPr) [^>]*>/g, all => all.replace(/ custom(Height|Width)="1"/, '')).replace('<sheetFormatPr/>', ''),
+  ],
   // Row.addPageBreak gives another max
   [/^xl\/worksheets\/sheet\d+\.xml$/, xml => xml.replace(/<(row|col)Breaks [^>]*><brk [^>]*max="(16383|1048575)".*?<\/\1Breaks>/g, '').replace(/ alignWithMargins="0"/, '')],
   // ExcelJS forgets these when it reads a file. See `knownOfStyle`

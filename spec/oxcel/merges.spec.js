@@ -224,7 +224,7 @@ describe('columns of a file', () => {
     });
     const wb = await load(buffer);
     expect(wb.worksheets[0].columns.length).to.equal(16384);
-    expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12" customWidth="1"/>');
+    expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12"/>');
   });
 
   it('says which cell has the value and which ones do not', () => {
