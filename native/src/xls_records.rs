@@ -98,6 +98,28 @@ impl<'a> Records<'a> {
         is_good && self.at + 4 + size > self.stream.len()
     }
 
+    /// The next one, if it is a row or a cell that has always the same size, and has it. Most records
+    /// are, and nothing else has to be known of them
+    #[inline(always)]
+    pub fn plain(&mut self) -> Option<Record<'a>> {
+        let kind = u16_at(self.stream, self.at)?;
+        let size = match kind {
+            0x0203 => 14,
+            0x00fd | 0x027e => 10,
+            0x0201 => 6,
+            0x0205 => 8,
+            0x0208 => 16,
+            _ => return None,
+        };
+        let end = self.at + 4 + size;
+        if u16_at(self.stream, self.at + 2) != Some(size as u16) || u16_at(self.stream, end) == Some(CONTINUE) {
+            return None;
+        }
+        let data = self.stream.get(self.at + 4..end)?;
+        self.at = end;
+        Some(Record { kind, data, more: Vec::new() })
+    }
+
     fn take(&mut self) -> Option<(u16, &'a [u8])> {
         let kind = u16_at(self.stream, self.at)?;
         let from = self.at + 4;

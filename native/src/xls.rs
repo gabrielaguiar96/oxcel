@@ -1588,6 +1588,37 @@ pub fn compact(bits: u32) -> f64 {
     }
 }
 
+/// A cell with a number, a text of the workbook, true, false, an error or nothing. `texts` is how many texts
+/// the workbook has
+#[inline(always)]
+fn plain_cell(r: &Record, texts: usize, cells: &mut Cells, strings: &mut Texts, budget: &mut Budget) -> Result<()> {
+    let (at, style) = place(r)?;
+    match r.kind {
+        0x0203 => number(cells, strings, at, style, need(r.f64(6), CUT_CELL)?, budget),
+        0x027e => number(cells, strings, at, style, compact(need(r.u32(6), CUT_CELL)?), budget),
+        0x00fd => {
+            let index = need(r.u32(6), CUT_CELL)?;
+            if index as usize >= texts {
+                return damaged("the text of a cell is not there");
+            }
+            cells.add(at, style, SHARED, f64::from(index), budget)
+        }
+        0x0205 => {
+            let (value, is_error) = (need(r.u8(6), CUT_CELL)?, need(r.u8(7), CUT_CELL)?);
+            if is_error == 0 {
+                return cells.add(at, style, BOOLEAN, f64::from(value.min(1)), budget);
+            }
+            let index = budget.push(strings, error_text(value))?;
+            cells.add(at, style, ERROR, index, budget)
+        }
+        _ => cells.add(at, style, EMPTY, 0.0, budget),
+    }
+}
+
+fn row_info(r: &Record) -> Option<RowInfo> {
+    Some(RowInfo { row: r.u16(0)?, height: r.u16(6)?, flags: r.u16(12)?, style: r.u16(14)? })
+}
+
 /// how much before the place where a sheet breaks may be of something else
 const UNSURE: usize = 2 * 8224;
 const CUT_CELL: &str = "a cell is cut";
@@ -1671,6 +1702,19 @@ fn sheet<'a>(
     // where each of the last records ends, and how many cells there were before it
     let mut trail: VecDeque<(usize, usize)> = VecDeque::new();
     loop {
+        // most records are these, and nothing below is about them
+        while lost.is_none() && gap.is_none() && depth == 0 && !is_other_view && !is_chart {
+            let Some(r) = records.plain() else {
+                break;
+            };
+            previous = r.kind;
+            if r.kind != 0x0208 {
+                plain_cell(&r, g.strings.ends.len(), &mut cells, &mut strings, budget)?;
+                continue;
+            }
+            budget.spend(ROW_SIZE)?;
+            rows.extend(row_info(&r));
+        }
         let r = match (next(records, "the end of a sheet is not there"), &mut lost) {
             (Err(Fail::Damaged(_)), Some(lost)) => {
                 lost.others += 1;
@@ -1833,16 +1877,7 @@ fn sheet<'a>(
             }
 
             // cells
-            0x0203 => {
-                let (at, style) = place(&r)?;
-                let value = need(r.f64(6), CUT_CELL)?;
-                number(&mut cells, &mut strings, at, style, value, budget)?;
-            }
-            0x027e => {
-                let (at, style) = place(&r)?;
-                let value = compact(need(r.u32(6), CUT_CELL)?);
-                number(&mut cells, &mut strings, at, style, value, budget)?;
-            }
+            0x0201 | 0x0203 | 0x0205 | 0x00fd | 0x027e => plain_cell(&r, g.strings.ends.len(), &mut cells, &mut strings, budget)?,
             0x00bd => {
                 let (row, first, cells_here) = several(&r, 6)?;
                 for (i, b) in cells_here.chunks_exact(6).enumerate() {
@@ -1851,24 +1886,12 @@ fn sheet<'a>(
                     number(&mut cells, &mut strings, at, style, compact(bits), budget)?;
                 }
             }
-            0x0201 => {
-                let (at, style) = place(&r)?;
-                cells.add(at, style, EMPTY, 0.0, budget)?;
-            }
             0x00be => {
                 let (row, first, styles) = several(&r, 2)?;
                 for (i, b) in styles.chunks_exact(2).enumerate() {
                     let at = (row, first.saturating_add(i as u16));
                     cells.add(at, u16::from_le_bytes([b[0], b[1]]), EMPTY, 0.0, budget)?;
                 }
-            }
-            0x00fd => {
-                let (at, style) = place(&r)?;
-                let index = need(r.u32(6), CUT_CELL)?;
-                if index as usize >= g.strings.ends.len() {
-                    return damaged("the text of a cell is not there");
-                }
-                cells.add(at, style, SHARED, f64::from(index), budget)?;
             }
             // a text in the cell, and maybe its fonts
             0x0204 | 0x00d6 => {
@@ -1880,16 +1903,6 @@ fn sheet<'a>(
                     cell_fonts(g, &mut reader, index as u32, budget)?;
                 }
                 cells.add(at, style, SHARED, index, budget)?;
-            }
-            0x0205 => {
-                let (at, style) = place(&r)?;
-                let (value, is_error) = (need(r.u8(6), CUT_CELL)?, need(r.u8(7), CUT_CELL)?);
-                if is_error == 0 {
-                    cells.add(at, style, BOOLEAN, f64::from(value.min(1)), budget)?;
-                } else {
-                    let index = budget.push(&mut strings, error_text(value))?;
-                    cells.add(at, style, ERROR, index, budget)?;
-                }
             }
             // the last two are the numbers from before Excel 5.0, which some programs still write
             0x0006 | 0x0206 | 0x0406 => {
@@ -1956,11 +1969,10 @@ fn sheet<'a>(
             // rows and columns
             0x0208 => {
                 budget.spend(ROW_SIZE)?;
-                let (Some(row), Some(height), Some(flags), Some(style)) = (r.u16(0), r.u16(6), r.u16(12), r.u16(14)) else {
-                    not_read.add("sizes", 1);
-                    continue;
-                };
-                rows.push(RowInfo { row, height, flags, style });
+                match row_info(&r) {
+                    Some(info) => rows.push(info),
+                    None => not_read.add("sizes", 1),
+                }
             }
             0x007d => {
                 if r.data.len() < 10 {
