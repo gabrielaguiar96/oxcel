@@ -227,6 +227,12 @@ describe('the macros of an .xls', () => {
     });
   });
 
+  it('may still use the old name of one that has a new name', async () => {
+    const own = record(0x18, u16(0), u8(0, 7), u16(3, 0, 0), u32(0), u8(0), Buffer.from('TAX2010'), u8(0x1e, 5, 0));
+    expect(warningsOf(await load(file(project(), {globals: [own]})))).to.deep.equal([['renamedNames', 1]]);
+    expect(warningsOf(await load(X.file([], {globals: [X.font('Arial'), X.xf(), own]})))).to.deep.equal([]);
+  });
+
   describe('damaged and hostile files', () => {
     const lost = async bytes => {
       const workbook = await load(bytes);
