@@ -171,7 +171,7 @@ pub const FUNCTIONS: [(&str, u8); 485] = [
     ("CLEAN", 1),
     ("MDETERM", 1),
     ("MINVERSE", 1),
-    ("MMULT", 1),
+    ("MMULT", 2),
     ("FILES", 2),
     ("IPMT", 6),
     ("PPMT", 6),
