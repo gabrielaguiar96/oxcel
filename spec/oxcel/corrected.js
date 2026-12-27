@@ -174,8 +174,8 @@ const correct = load => {
       numFmt = format;
       return utils.isDateFmt(format);
     },
-    excelToDate: (value, date1904) => utils.excelToDate(value, date1904, numFmt),
-    dateToExcel: (value, date1904) => utils.dateToExcel(value, date1904, numFmt),
+    excelToDate: (value, date1904) => utils.toDate(value, date1904, numFmt),
+    dateToExcel: (value, date1904) => utils.toNumber(value, date1904, numFmt),
   });
   replace(cell, 'render', render => function(xmlStream, model) {
     numFmt = (model.style && model.style.numFmt) || utils.DATE_FORMAT;
