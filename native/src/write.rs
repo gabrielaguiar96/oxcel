@@ -76,7 +76,7 @@ fn escape(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&bytes[last..]);
 }
 
-/// In a `<t>`, `_x000D_` is the character with that number. A text that looks like that needs another
+/// In a `<t>`, a `<v>` and an `<f>`, `_x000D_` is the character with that number. A text that looks like that needs another
 /// escape for its first character
 fn escape_text(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
@@ -470,7 +470,7 @@ impl Sheet<'_> {
                 mark.value = out.len();
                 match (kind, common.ids) {
                     (EMPTY, _) => {}
-                    (RESULT, _) => escape(out, self.strings[value as usize]),
+                    (RESULT, _) => escape_text(out, self.strings[value as usize]),
                     (SHARED, Some(ids)) => put_integer(out, ids[value as usize]),
                     (SHARED, None) => put_integer(out, value as u32),
                     _ => put_number(out, value),
@@ -501,7 +501,7 @@ impl Sheet<'_> {
             if is_spaced(self.formulas[cursor.formula]) {
                 keep_spaces(out);
             }
-            escape(out, self.formulas[cursor.formula]);
+            escape_text(out, self.formulas[cursor.formula]);
             out.extend_from_slice(b"</f>");
             cursor.formula += 1;
             if result != EMPTY {
@@ -510,7 +510,7 @@ impl Sheet<'_> {
                     if is_spaced(self.strings[value as usize]) {
                         keep_spaces(out);
                     }
-                    escape(out, self.strings[value as usize]);
+                    escape_text(out, self.strings[value as usize]);
                 } else {
                     put_number(out, value);
                 }

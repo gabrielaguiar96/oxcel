@@ -33,14 +33,33 @@ const correct = load => {
     }
   });
 
-  // the spaces around a formula and around the text of a cell
+  // the spaces around a formula and around the text of a cell, and what looks like _x0041_ there
   replace(load('utils/xml-stream').prototype, 'leafNode', leafNode => function(name, attributes, text) {
-    const isKept = (name === 'v' || name === 'f') && utils.isSpaced(text);
-    return leafNode.call(this, name, isKept ? {...attributes, 'xml:space': 'preserve'} : attributes, text);
+    if (typeof text !== 'string' || (name !== 'v' && name !== 'f')) return leafNode.call(this, name, attributes, text);
+    const all = utils.isSpaced(text) ? {...attributes, 'xml:space': 'preserve'} : attributes;
+    return leafNode.call(this, name, all, text.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
   });
 
-  // _x0041_ in a text
-  replace(load('xlsx/xform/strings/text-xform').prototype, 'render', render => function(xmlStream, model) {
+  const charOf = (_all, code) => String.fromCharCode(parseInt(code, 16));
+  const decoded = text => (typeof text === 'string' ? text.replace(/_x([0-9A-Fa-f]{4})_/g, charOf) : text);
+  replace(cell, 'parseClose', parseClose => function(name) {
+    const {model, t, parser} = this;
+    if (name === 'c' && !parser && model) {
+      if (model.formula) model.formula = decoded(model.formula);
+      if (t === 'str' || t === 'inlineStr') model.value = decoded(model.value);
+    }
+    return parseClose.call(this, name);
+  });
+
+  // _x0041_ in a text, and _x000d_ with small letters
+  const {prototype: textXform} = load('xlsx/xform/strings/text-xform');
+  Object.defineProperty(textXform, 'model', {
+    configurable: true,
+    get() {
+      return decoded(this._text.join(''));
+    },
+  });
+  replace(textXform, 'render', render => function(xmlStream, model) {
     return render.call(this, xmlStream, `${model}`.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
   });
 
