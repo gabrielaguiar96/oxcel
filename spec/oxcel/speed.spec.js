@@ -1,8 +1,14 @@
 const {RULES, compare} = require('../../bench/speed');
 
 // one process: 10 laps where write takes this time in each
-const laps = time => Array(10).fill(time);
-const run = time => ({load: [90], write: laps(time), read: laps(150), save: laps(120), cpu: [9000]});
+const laps = (time, count = 10) => Array(count).fill(time);
+const run = (time, count) => ({
+  load: [90],
+  write: laps(time, count),
+  read: laps(150, count),
+  save: laps(120, count),
+  cpu: [9000],
+});
 const slower = (list, [rule] = RULES.pull) => {
   const links = list.map(([base, head]) => ({base: run(base), head: run(head)}));
   return compare({links}, rule).filter(row => row.slower);
@@ -59,5 +65,25 @@ describe('The speed check of a pull request', () => {
 
   it('finds a smaller loss before a release', () => {
     expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]), RULES.release)).to.have.length(1);
+  });
+
+  describe('with the 40 laps of a release', () => {
+    const find = write => {
+      const links = Array.from({length: 8}, () => ({base: run(100, 40), head: {...run(100, 40), write}}));
+      return compare({links}, RULES.release[0]).filter(row => row.slower).map(({step}) => step);
+    };
+
+    it('finds a step that is slower only after 20 laps', () => {
+      expect(find([...laps(90, 20), ...laps(105, 20)])).to.deep.equal(['write warm']);
+    });
+
+    it('does not mind slower laps from 6 to 10 that the program won before, but it does if it is behind', () => {
+      expect(find([50, ...laps(100, 4), ...laps(108, 5), ...laps(100, 30)])).to.deep.equal([]);
+      expect(find([...laps(100, 5), ...laps(125, 5), ...laps(100, 30)])).to.deep.equal(['load+10', 'load+20']);
+    });
+
+    it('finds a program that is behind at any moment, also if it wins later', () => {
+      expect(find([100, 100, 150, ...laps(90, 37)])).to.deep.equal(['load+3', 'load+5']);
+    });
   });
 });

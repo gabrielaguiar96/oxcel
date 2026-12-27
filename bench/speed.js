@@ -3,7 +3,8 @@
 //   node bench/speed.js base head [node|bun] [results.json] [--release]
 // base and head are commits, or folders that already have a binary. Both run the cases of this
 // folder, one process at a time, and change who goes first.
-// --release is for the last release against the next one: more rounds find smaller losses.
+// --release is for the last release against the next one: more rounds and laps find smaller losses.
+// SPEED_CASES=links,notes measures only these, and SPEED_PART=2/4 the second of 4 parts of the programs.
 // On Linux, BENCH_PREFIX="taskset -c 1" keeps it on one core.
 const {execFileSync} = require('child_process');
 const fs = require('fs');
@@ -54,7 +55,7 @@ const median = list => {
   return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
 };
 
-// Less of the ones that take long, and still one after the 5 that warm the code
+// In a pull request. Less of the ones that take long, and still one after the 5 that warm the code
 const LAPS = {small: 1, generate: 8, export: 8, read: 8, merges: 6, manyNames: 6};
 
 const file = name => path.join(work, `${name}.xlsx`);
@@ -64,25 +65,27 @@ const mean = list => sum(list) / list.length;
 
 // The times of one process, in milliseconds. The engine compiles the code while it runs, and a part of
 // the library can load in the first call. So a loss is one of these two:
-// - a program that loads the library and makes 1, 2, 3 or all the laps takes longer. cpu is the time of
-//   the cores for all of it, that goes up and down less
-// - a step is slower after 5 laps, when the code is warm
-// The laps 2 and 3 are printed, but alone they are only the moment when the engine compiles.
+// - a program that loads the library and makes some laps takes longer, for any of these numbers of laps.
+//   cpu is the time of the cores for all of it, that goes up and down less
+// - a step is slower when the code is warm. JavaScriptCore still compiles in laps 6 to 10, on the same
+//   core as the program, so with the 40 laps of --release only the last 20 are warm
+// Some laps before that are printed, but alone they are only the moment when the engine compiles.
 const steps = ({load, cpu, ...calls}) => {
   const times = Object.entries(calls);
   const laps = times[0][1].length;
+  const isLong = laps > 20;
   const program = count => load[0] + sum(times.map(([, list]) => sum(list.slice(0, count))));
   const part = (label, from, to) =>
     laps > from ? times.map(([step, list]) => [`${step} ${label}`, mean(list.slice(from, to))]) : [];
   return Object.fromEntries([
-    ...[1, 2, 3].filter(count => count < laps).map(count => [`load+${count}`, program(count)]),
+    ...(isLong ? [1, 2, 3, 5, 10, 20] : [1, 2, 3]).filter(count => count < laps).map(count => [`load+${count}`, program(count)]),
     [`load+${laps}`, program(laps)],
     ['cpu', cpu[0]],
-    ...part('warm', 5),
-    ...part('2-3', 1, 3),
+    ...part('warm', isLong ? 20 : 5),
+    ...(isLong ? part('6-10', 5, 10) : part('2-3', 1, 3)),
   ]);
 };
-const isLoss = step => !step.endsWith(' 2-3');
+const isLoss = step => !/ (2-3|6-10)$/.test(step);
 
 // A time is slower if the middle pair is over the limit, and head loses in this many of the pairs. What
 // looks slower is measured again, with more pairs: of so many steps, some look slower by chance, but
@@ -111,20 +114,30 @@ const main = () => {
   const [base, head, runtime = 'node', output] = process.argv.slice(2).filter(arg => arg !== '--release');
   const release = process.argv.includes('--release');
   const [quick, sure] = RULES[release ? 'release' : 'pull'];
-  const {SPEED_CASES} = process.env;
+  const {SPEED_CASES, SPEED_PART = '1/1'} = process.env;
+  const [part, parts] = SPEED_PART.split('/').map(Number);
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-speed-'));
   const caseOf = program => program.split('-')[0];
   const all = [...cases, ...many, ...edits, 'small'];
-  const names = SPEED_CASES ? all.filter(program => SPEED_CASES.split(',').includes(caseOf(program))) : all;
+  const names = all
+    .filter(program => !SPEED_CASES || SPEED_CASES.split(',').includes(caseOf(program)))
+    .filter((_, i) => i % parts === part - 1);
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, name, laps) => {
     const args = [...prefix, runtime, path.join(__dirname, 'speed-one.js'), sides[side], name, file(caseOf(name)), laps].map(String);
     const options = {env: {...process.env, NODE_ENV: 'production'}, stdio: ['ignore', 'pipe', 'inherit']};
     return execFileSync(args[0], args.slice(1), options).toString();
   };
+  // a pull request has less time, and the programs that only read or only write are many
+  const usual = name => LAPS[caseOf(name)] || (name.includes('-') ? 7 : 10);
+  // a release makes 40, or what fits in 20 seconds if the base takes long
+  const long = name => {
+    const {load, cpu, ...calls} = JSON.parse(one('base', name, 2));
+    return Math.max(6, Math.min(40, Math.floor(20000 / sum(Object.values(calls).map(([, second]) => second)))));
+  };
+  const lapsOf = {small: 1};
   const pair = (name, k) => {
-    // a pull request has less time, and the programs that only read or only write are many
-    const laps = LAPS[caseOf(name)] || (name.includes('-') && !release ? 7 : 10);
+    const laps = lapsOf[name] || (lapsOf[name] = release ? long(name) : usual(name));
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, name, laps))]));
   };

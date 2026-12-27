@@ -1,7 +1,7 @@
 # Is a pull request slower than main? Both do the same work on the same machine, by turns.
 # Before each release it must run by hand against the last one, because many small losses do not show in
 # any of the pull requests: gh workflow run speed.yml -f base=v0.2.0
-# By hand it has more rounds and a lower limit (bench/speed.js).
+# By hand it has more rounds, more laps and a lower limit (bench/speed.js), and 4 machines for each runtime.
 name: Speed
 on:
   pull_request:
@@ -31,7 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [node, bun]
-    name: speed (${{ matrix.runtime }})
+        part: ${{ fromJSON(inputs.base && '[1, 2, 3, 4]' || '[1]') }}
+    name: speed (${{ matrix.runtime }}${{ inputs.base && format(', {0} of 4', matrix.part) }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.base && 90 || 30 }}
     steps:
@@ -49,9 +50,10 @@ jobs:
         env:
           BASE: ${{ inputs.base || 'HEAD^1' }}
           RELEASE: ${{ inputs.base && '--release' }}
+          SPEED_PART: ${{ inputs.base && format('{0}/4', matrix.part) || '1/1' }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: speed-${{ matrix.runtime }}
+          name: speed-${{ matrix.runtime }}${{ inputs.base && format('-{0}', matrix.part) }}
           path: speed.json
           retention-days: 30
