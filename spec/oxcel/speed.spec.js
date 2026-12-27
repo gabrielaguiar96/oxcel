@@ -1,0 +1,63 @@
+const {RULES, compare} = require('../../bench/speed');
+
+// one process: 10 laps where write takes this time in each
+const laps = time => Array(10).fill(time);
+const run = time => ({load: [90], write: laps(time), read: laps(150), save: laps(120), cpu: [9000]});
+const slower = (list, [rule] = RULES.pull) => {
+  const links = list.map(([base, head]) => ({base: run(base), head: run(head)}));
+  return compare({links}, rule).filter(row => row.slower);
+};
+// 8 pairs, with this change in each
+const pairs = changes => changes.map(change => [100, 100 + change]);
+
+describe('The speed check of a pull request', () => {
+  it('finds the step that is slower, and only that one', () => {
+    const [slow, ...others] = slower(pairs([5, 6, 4, 5, 7, 5, 4, 5]));
+    expect([slow.name, slow.step, Math.round(slow.change * 100), slow.lost]).to.deep.equal(['links', 'write warm', 5, 8]);
+    expect(others).to.deep.equal([]);
+  });
+
+  it('does not mind a machine that gets slower for both, or some bad moments', () => {
+    expect(slower([100, 200, 150, 300, 100, 200, 150, 300].map((time, k) => [time, time + (k % 2)]))).to.deep.equal([]);
+    expect(slower(pairs([300, 200, 100, 0, 0, 0, -1, 1]))).to.deep.equal([]);
+  });
+
+  it('does not take steps that go up and down for a loss', () => {
+    // the middle is over the limit, but head wins in 3 of the 8
+    expect(slower(pairs([20, 20, 10, 10, 10, -10, -20, -20]))).to.deep.equal([]);
+  });
+
+  it('does not mind a faster one, or one inside the limit', () => {
+    expect(slower(pairs([-50, -51, -49, -50, -50, -50, -50, -50]))).to.deep.equal([]);
+    expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]))).to.deep.equal([]);
+  });
+
+  it('does not mind a library that loads a part of itself in the first call', () => {
+    const early = {...run(100), load: [90], write: [130, ...laps(100).slice(1)]};
+    const late = {...run(100), load: [10], write: [210, ...laps(100).slice(1)]};
+    const links = Array.from({length: 8}, () => ({base: early, head: late}));
+    expect(compare({links}, RULES.pull[0]).filter(row => row.slower)).to.deep.equal([]);
+  });
+
+  it('does not mind laps 2 and 3 alone, but finds a program that takes longer because of them', () => {
+    const find = (load, second) => {
+      const head = {...run(100), load: [load], write: [100, second, second, ...laps(100).slice(3)]};
+      const links = Array.from({length: 8}, () => ({base: run(100), head}));
+      const rows = compare({links}, RULES.pull[0]);
+      expect(rows.find(({step}) => step === 'write 2-3').change).to.be.above(0.3);
+      return rows.filter(row => row.slower).map(({step}) => step);
+    };
+    expect(find(10, 140)).to.deep.equal([]);
+    expect(find(90, 180)).to.deep.equal(['load+2', 'load+3', 'load+10']);
+  });
+
+  it('finds a step that is slower only when it is warm', () => {
+    const head = {...run(100), write: [...laps(100).slice(5), ...laps(110).slice(5)]};
+    const links = Array.from({length: 8}, () => ({base: run(100), head}));
+    expect(compare({links}, RULES.pull[0]).filter(row => row.slower).map(({step}) => step)).to.deep.equal(['write warm']);
+  });
+
+  it('finds a smaller loss before a release', () => {
+    expect(slower(pairs([2, 2, 2, 2, 2, 2, 2, 2]), RULES.release)).to.have.length(1);
+  });
+});
