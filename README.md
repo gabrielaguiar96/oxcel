@@ -315,6 +315,7 @@ All are environment variables, and all are optional.
 - A "Strict Open XML" file keeps all that an ordinary one does: its charts, pictures, rules and controls. The new file has the ordinary names for them, as everything that oxcel writes.
 - An hour without a date keeps all its digits: 22:24 is written as `0.933333333333333`, as in Excel, and not as `0.933333333334303`.
 - The spaces at the start and at the end of the result of a formula stay when Excel opens the file. ExcelJS writes them without `xml:space`, and Excel takes them away.
+- What Excel never writes but reads: a text in a `<![CDATA[...]]>`, `true` and `false` as words, and number formats that count from 0. In ExcelJS the text is lost, `false` is `true`, and the format is missing. A file that is not UTF-8 (ISO-8859-1, windows-1252, UTF-16 and others) has the right letters, but not yet with `WorkbookReader`.
 - A date as text (`t="d"`), as Excel writes it in the strict format, is read as a date. ExcelJS takes the year for a number.
 - An invalid date in `created`, `modified` or `lastPrinted` is left out of the file. In ExcelJS `writeFile` stops with an error.
 - If the active sheet is hidden, the first sheet that is not hidden is the active one in the file, because Excel shows the active sheet even when it is hidden. `workbook.views` stays as it is.
