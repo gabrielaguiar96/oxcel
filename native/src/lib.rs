@@ -116,9 +116,10 @@ pub struct ReadSheet {
     pub types: Uint8Array,
     pub values: Float64Array,
     pub styles: Uint32Array,
-    pub strings: Texts,
-    pub formulas: Texts,
-    pub shares: Shares,
+    // nothing if there are none, as in most sheets: a file may have many small ones
+    pub strings: Option<Texts>,
+    pub formulas: Option<Texts>,
+    pub shares: Option<Shares>,
     pub xml: Vec<String>,
 }
 
@@ -137,12 +138,12 @@ impl From<read::Sheet> for ReadSheet {
             types: s.types.into(),
             values: s.values.into(),
             styles: s.styles.into(),
-            strings: s.strings.into(),
-            formulas: s.formulas.into(),
-            shares: Shares {
+            strings: (!s.strings.ends.is_empty()).then(|| s.strings.into()),
+            formulas: (!s.formulas.ends.is_empty()).then(|| s.formulas.into()),
+            shares: (!s.shares.data.is_empty()).then(|| Shares {
                 data: s.shares.data.into(),
                 names: s.shares.names,
-            },
+            }),
             xml: s.xml,
         }
     }
