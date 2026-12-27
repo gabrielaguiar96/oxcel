@@ -21,6 +21,21 @@ describe('XmlStream', () => {
     );
   });
 
+  it('Takes attributes that are a text already', () => {
+    const attributes = {a: 'x & "y"', b: undefined, c: 1};
+    const write = given => {
+      const xmlStream = new XmlStream();
+      xmlStream.openNode('root', given);
+      xmlStream.addAttribute('d', 2);
+      xmlStream.leafNode('leaf', given);
+      return xmlStream.xml;
+    };
+    expect(write(XmlStream.toText(attributes))).to.equal(write(attributes));
+    expect(write(attributes)).to.equal(
+      '<root a="x &amp; &quot;y&quot;" c="1" d="2"><leaf a="x &amp; &quot;y&quot;" c="1"/></root>'
+    );
+  });
+
   it('Writes text in XML doc', () => {
     const xmlStream = new XmlStream();
 
