@@ -585,6 +585,25 @@ describe('tables', () => {
       expect(attribute(xml, 'ref')).to.equal('B2:C5');
     });
 
+    it('is written without a copy if nobody has looked at it, and takes a change after that', async () => {
+      const seen = await loaded();
+      expect(seen.table.rows.length).to.equal(2);
+      const {workbook, sheet, table} = await loaded();
+      const xml = await tableOf(workbook);
+      expect(xml).to.equal(await tableOf(seen.workbook));
+      if (require('../../lib/engine').engine) expect(table._table).to.equal(undefined);
+
+      // the model of the sheet has the rows, and another sheet gets a table of its own
+      expect(sheet.model.tables[0].rows.length).to.equal(2);
+      const other = new ExcelJS.Workbook();
+      other.addWorksheet('T').model = {...sheet.model, name: 'T'};
+      table.name = 'Other';
+      table.addRow(['z', 3]);
+      table.commit();
+      expect(attribute(await tableOf(workbook), 'ref')).to.equal('B2:D6');
+      expect(await tableOf(other)).to.equal(xml);
+    });
+
     it('changes nothing when there is nothing new', async () => {
       const {workbook, sheet, table} = await loaded();
       const before = await xmlOf(workbook, SHEET);

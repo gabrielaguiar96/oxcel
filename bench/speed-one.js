@@ -1,16 +1,21 @@
-/* eslint-disable no-console, import/no-dynamic-require */
+/* eslint-disable no-console, import/no-dynamic-require, import/no-unresolved, node/no-missing-require */
 // One process of bench/speed.js: node bench/speed-one.js folder program file laps
 // A program is a case. The ones of many.js have three: name-write only writes, name-read only reads, and
 // name reads and writes it again. A gain in one of them must not hide a loss in another
-// Prints the time of each call as JSON, in milliseconds. With 0 laps it only writes the file to read
+// Prints the time of each call as JSON, in milliseconds. With 0 laps it only writes the file to read. With
+// `breaks` it reads and saves it, and prints how many page breaks are left
+// With EMPTY_MEMORY it collects all the garbage before each step, outside of its time
 const fs = require('fs');
 const path = require('path');
 
 const [folder, program, file, laps] = process.argv.slice(2);
 const [name, only] = program.split('-');
 
+// Bun.gc(true) also throws away code that is compiled, and this one does not. Node has gc with --expose-gc
+const collect = () => (process.versions.bun ? require('bun:jsc').gcAndSweep() : global.gc());
 const times = {};
 const measure = async (step, work) => {
+  if (process.env.EMPTY_MEMORY) collect();
   const from = process.hrtime.bigint();
   const result = await work();
   (times[step] = times[step] || []).push(Number(process.hrtime.bigint() - from) / 1e6);
@@ -35,6 +40,14 @@ const main = async () => {
     const {generate} = cases;
     const bytes = await (cases[name] ? generate.run(ExcelJS, generate.prepare()) : make().xlsx.writeBuffer());
     fs.writeFileSync(file, Buffer.from(bytes));
+    return;
+  }
+  if (laps === 'breaks') {
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(fs.readFileSync(file));
+    const saved = new ExcelJS.Workbook();
+    await saved.xlsx.load(await book.xlsx.writeBuffer());
+    console.log(saved.getWorksheet('Data').rowBreaks.length);
     return;
   }
   if (cases[name]) {
