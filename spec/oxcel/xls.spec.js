@@ -658,6 +658,21 @@ describe('the .xls of Excel 97 to 2003', () => {
         expect(sheet.getCell('D1').hyperlink).to.equal('#_my_tax');
       });
 
+      it('names that start as the place of a cell, like R2D2', async () => {
+        const olds = ['R2D2', 'c3_x', 'RC5.y', 'r', 'C', 'rc', 'R_1', 'Cost', 'RCx', 'AB3x'];
+        const workbook = await load(X.file([X.number(0, 0, 1)], {after: [...own, ...olds.map((text, i) => name(text, place(i)))]}));
+        const news = [...olds.slice(0, 6).map(text => `_${text}`), ...olds.slice(6)];
+        expect(workbook.model.definedNames.map(one => one.name)).to.deep.equal(news);
+      });
+
+      it('a macro with the name of a function of Excel', async () => {
+        const macro = (text, flags = 0xe) => record(0x18, u16(flags), u8(0, text.length), u16(0, 0, 0), u8(0, 0, 0, 0), X.characters(text));
+        const call = (row, number) => X.formula(row, 0, cat(u8(0x23), u16(number, 0), u8(0x1e, 5, 0), u8(0x42, 2), u16(255)));
+        const workbook = await load(X.file([1, 2, 3].map(number => call(number - 1, number)), {after: [...own, macro('Sum'), macro('Mine'), macro('_xlfn.IFERROR', 3)]}));
+        const [sheet] = workbook.worksheets;
+        expect([1, 2, 3].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['_xludf.Sum(5)', 'Mine(5)', 'IFERROR(5)']);
+      });
+
       it('a name for a cell of the sheet that is open', async () => {
         const after = [...own, name('here', u8(0x24, 0, 0, 0, 0)), name('area', u8(0x25, 0, 0, 1, 0, 0, 0, 1, 0))];
         const workbook = await load(X.file([X.number(0, 0, 1)], {after}));

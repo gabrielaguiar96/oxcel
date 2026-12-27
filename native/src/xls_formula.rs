@@ -59,6 +59,8 @@ pub struct Context {
     pub sheet_refs: Vec<(u16, i16, i16)>,
     /// see `rename`: the old name in small letters, and the new one
     pub renamed: HashMap<String, String>,
+    /// The names of this workbook, in small letters, that Excel has a function for: a macro may have the name `Sum`
+    pub like_functions: HashSet<String>,
     /// see `rename_sheets`: the place of the sheet, and the name that it had
     pub renamed_sheets: HashMap<usize, String>,
     /// The sheets that are not in the workbook. A formula with one of them is not known, if it is that of
@@ -94,6 +96,8 @@ impl Context {
     /// before it, in the formulas too. Some programs write names that Excel does not take, as one with a space.
     /// `is_own` says which names are not of a macro nor of Excel
     pub fn rename(&mut self, is_own: impl Fn(usize) -> bool) {
+        let is_function = |name: &&String| FUNCTIONS.iter().any(|(known, _)| known.eq_ignore_ascii_case(name));
+        self.like_functions = self.names.iter().filter(is_function).map(|name| name.to_lowercase()).collect();
         let is_wrong = |(i, name): &(usize, &String)| (is_cell(name) || !is_known_name(name)) && is_own(*i);
         let wrong: Vec<String> = self.names.iter().enumerate().filter(is_wrong).map(|(_, name)| name.clone()).collect();
         if wrong.is_empty() {
@@ -230,9 +234,15 @@ fn is_in_name(c: char) -> bool {
     if c.is_ascii() { c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?') } else { !c.is_whitespace() && !c.is_control() }
 }
 
-/// If Excel takes this name. One of a cell is not looked at here
+/// If Excel takes this name. One of a cell is not looked at here. It reads R2D2 and C3_x as a row and a column, and
+/// then something that is no name
 fn is_known_name(name: &str) -> bool {
-    name.chars().all(is_in_name) && name.chars().next().is_some_and(|c| !c.is_ascii_digit() && !matches!(c, '.' | '?'))
+    let is_row_or_column = |name: &str| {
+        let upper = name.to_ascii_uppercase();
+        let after = |letters: &str| upper.strip_prefix(letters).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        matches!(&*upper, "R" | "C" | "RC") || after("R") || after("C") || after("RC")
+    };
+    !is_row_or_column(name) && name.chars().all(is_in_name) && name.chars().next().is_some_and(|c| !c.is_ascii_digit() && !matches!(c, '.' | '?'))
 }
 
 /// Check if Excel quotes a sheet name in a formula.
@@ -608,7 +618,12 @@ impl Decoder<'_> {
             .zip(ends)
             .map(|(from, to)| arguments.get(from - start..to - start).unwrap_or(""));
         if id == BY_NAME {
-            self.out.push_str(plain_name(list.next().ok_or(Why::Unknown)?.trim_start()));
+            let name = list.next().ok_or(Why::Unknown)?.trim_start();
+            // so that Excel does not take its own function, which may want other arguments
+            if !self.context.like_functions.is_empty() && self.context.like_functions.contains(&name.to_lowercase()) {
+                self.out.push_str("_xludf.");
+            }
+            self.out.push_str(plain_name(name));
         } else if name.is_empty() {
             return Err(Why::Unknown);
         } else {

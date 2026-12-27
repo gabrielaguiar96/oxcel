@@ -36,6 +36,51 @@ describe('what Excel had to repair', () => {
     expect(wb.worksheets[0].getCell('D1').hyperlink).to.equal('https://example.com/');
   });
 
+  it('a date out of the years that Excel knows, as the day when the file was made', async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('a');
+    for (const [year, isIn] of [[1600, false], [1601, true], [9999, true], [10000, false], [46985, false]]) {
+      wb.created = new Date(Date.UTC(year, 0, 1));
+      expect((await xmlOf(wb, 'docProps/core.xml')).includes('<dcterms:created')).to.equal(isIn);
+    }
+  });
+
+  it('a font whose name has no letters', async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('a').getCell('A1').value = 1;
+    wb.worksheets[0].getCell('A1').font = {name: '', size: 17};
+    expect(await xmlOf(wb, STYLES)).to.match(/<font><sz val="17"\/><\/font>/);
+  });
+
+  describe('names with a function of Excel 4 macros', () => {
+    const names = {
+      color: 'GET.CELL(63,a!$A$1)',
+      sum: 'EVALUATE("1+1")',
+      list: 'INDEX(FILES("*"),1)',
+      text: 'LEN("FILES(1)")',
+      sheet: 'SUM(\'NAMES(1)\'!$A$1,1)',
+      own: '[0]!FILES(1)',
+      other: 'MYFILES(1)',
+    };
+    const xml = Object.entries(names).map(([name, text]) => `<definedName name="${name}">${text}</definedName>`);
+    const buffer = () => simple({'xl/workbook.xml': text => text.replace('</sheets>', `</sheets><definedNames>${xml.join('')}</definedNames>`)});
+    const inFile = text => [...text.matchAll(/<definedName name="(\w+)"/g)].map(([, name]) => name);
+
+    it('are not in an .xlsx, which Excel would not open', async () => {
+      const wb = await load(await buffer());
+      expect(wb.warnings).to.deep.equal([]);
+      expect(inFile(await xmlOf(wb, 'xl/workbook.xml'))).to.deep.equal(['text', 'sheet', 'own', 'other']);
+      expect(wb.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['macros', 3]]);
+    });
+
+    it('are in an .xlsm', async () => {
+      const wb = await load(await buffer());
+      const file = await write(wb, {macros: true});
+      expect(inFile(file.text('xl/workbook.xml'))).to.deep.equal(Object.keys(names));
+      expect(wb.warnings).to.deep.equal([]);
+    });
+  });
+
   describe('pivot tables', () => {
     const RELS = 'xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels';
     const files = file => byType(file, /pivotTable\+xml|pivotCacheDefinition\+xml/);

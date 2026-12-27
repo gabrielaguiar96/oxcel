@@ -427,6 +427,7 @@ fn globals<'a>(
             books: Vec::new(),
             sheet_refs: Vec::new(),
             renamed: HashMap::new(),
+            like_functions: HashSet::new(),
             renamed_sheets: HashMap::new(),
             gone: HashSet::new(),
         },
