@@ -705,6 +705,13 @@ describe('the .xls of Excel 97 to 2003', () => {
         expect(formulas).to.deep.equal(['0.964238', '0.333333333333333', '0.1', '1E+21', '123456789012346000', '5E-324']);
       });
 
+      it('GETPIVOTDATA has its last result, because its pivot table is not read', async () => {
+        const call = X.formula(0, 0, cat(u8(0x1e, 5, 0), u8(0x1e, 5, 0), u8(0x42, 2), u16(358)));
+        const workbook = await load(X.file([call]));
+        expect(workbook.worksheets[0].getCell('A1').value).to.be.a('number');
+        expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['pivotFormulas', 1]]);
+      });
+
       it('the functions of the old add-in for analysis', async () => {
         const known = text => record(0x23, u16(0, 0, 0), u8(text.length), X.characters(text), u16(0));
         const after = [

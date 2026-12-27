@@ -1597,7 +1597,12 @@ fn formulas(
             Err(why) => {
                 cells.types[i] &= !FORMULA;
                 if !is_value {
-                    not_read.add(if why == Why::External { "externalFormulas" } else { "formulas" }, 1);
+                    let feature = match why {
+                        Why::External => "externalFormulas",
+                        Why::Pivot => "pivotFormulas",
+                        Why::Unknown => "formulas",
+                    };
+                    not_read.add(feature, 1);
                 }
             }
         }

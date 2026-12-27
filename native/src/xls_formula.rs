@@ -25,6 +25,8 @@ const BY_NAME: usize = 255;
 pub enum Why {
     /// it uses another workbook
     External,
+    /// it asks a pivot table, that is not read. Excel would find an error
+    Pivot,
     Unknown,
 }
 
@@ -624,6 +626,9 @@ impl Decoder<'_> {
 
     fn call(&mut self, id: usize, count: usize) -> Result<()> {
         let (name, _) = FUNCTIONS.get(id).ok_or(Why::Unknown)?;
+        if *name == "GETPIVOTDATA" && !self.is_name {
+            return Err(Why::Pivot);
+        }
         let first = self.stack.len().checked_sub(count).ok_or(Why::Unknown)?;
         let starts = self.stack.split_off(first);
         let start = starts.first().copied().unwrap_or(self.out.len());

@@ -1,0 +1,833 @@
+
+
+  ✓ reads the note of a cell that is not in the file (86ms)
+  ✓ reads the note of a cell that has nothing else
+  ✓ reads the text of a note that has no parts
+  ✓ a streaming writer writes the note of a cell that has nothing else
+  ✓ a note whose parts are null gets the usual ones (50ms)
+  the .xls of Excel 97 to 2003
+    ✓ writes an .xlsx, and never an .xls
+    a workbook with much formatting
+      ✓ has the same numFmt
+      ✓ has the same border
+      ✓ has the same fill
+      ✓ has the same alignment
+      ✓ has the same fonts
+      ✓ has the same values
+      ✓ has the same rows, columns and merges
+      ✓ has the same paper, names and states
+      ✓ has the same formulas
+      ✓ has nothing to warn about
+      ✓ reads a file, a stream, a Buffer, a Uint8Array and an ArrayBuffer
+    which files are an .xls
+      ✓ an .xlsx with the name .xls is still an .xlsx
+      ✓ other files give an error
+      ✓ a workbook with a password gives an error
+      ✓ a sheet keeps its name, also one that a new sheet may not have
+      ✓ the option ignoreNodes works
+    formatting
+      ✓ reads the patterns and the colors of the palette
+      ✓ reads the alignment
+      ✓ reads the apostrophe before a text
+      ✓ the family of a font is one that an .xlsx can have
+      ✓ reads fonts with a size and a line of their own
+      ✓ reads the default font, and changes the style of one cell without the others
+      ✓ reads frozen and split panes, the zoom and the direction
+      ✓ reads links to a page, a file and a cell
+    values
+      ✓ reads each kind of record
+      ✓ reads the results of formulas
+      ✓ reads dates from 1900 and from 1904
+      ✓ knows which number formats are for dates, also once saved
+      ✓ reads a number format with less characters than it says
+      ✓ reads a text that goes on in other records
+      ✓ puts cells in order, and the last one of a place counts
+      ✓ reads a workbook of Excel 5.0, with the characters of its country
+    formulas
+      ✓ writes a shared formula for each cell
+      ✓ gives the formula of an array to its first cell
+      ✓ keeps the value of a formula that uses another workbook, and says it
+      ✓ keeps the value if the formula has nothing at all
+      ✓ keeps the value if the formula has a reference to a sheet that is not there
+      ✓ keeps the value if the formula has a reference that is cut
+      ✓ keeps the value if the formula has a number that is cut
+      ✓ keeps the value if the formula has a text that is cut
+      ✓ keeps the value if the formula has a function that is not there
+      ✓ keeps the value if the formula has a function of the last number
+      ✓ keeps the value if the formula has a command of a macro
+      ✓ keeps the value if the formula has more arguments than there are
+      ✓ keeps the value if the formula has an operator alone
+      ✓ keeps the value if the formula has the name number zero
+      ✓ keeps the value if the formula has a name that is not there
+      ✓ keeps the value if the formula has an array that is not there
+      ✓ keeps the value if the formula has a jump that is too long
+      ✓ keeps the value if the formula has an unknown token
+      ✓ keeps the value if the formula has two values
+      ✓ keeps the value if the size of the formula is wrong
+    what is not read
+      ✓ is in the warnings of the workbook
+      ✓ the warnings are of the last file, and are not saved
+    files that are broken or hostile
+      ✓ merges that overlap do not end in an error
+      ✓ hidden names, and names of one sheet
+      ✓ names that are a cell in an .xlsx, that has more columns, get a line before them as in Excel
+      ✓ no name of a sheet that is not read, for Excel repairs a file that has one
+      ✓ merges with a wrong count, or without one
+      ✓ gives an error for a list of texts that is cut
+      ✓ gives an error for a list of texts with an empty record after it
+      ✓ gives an error for a text that is not in the list
+      ✓ gives an error for a cell that is cut
+      ✓ gives an error for numbers side by side with the wrong last column
+      ✓ gives an error for empty cells side by side with the wrong last column
+      ✓ gives an error for a sheet that is not where the file says
+      ✓ gives an error for a sheet after the end of the file
+      ✓ gives an error for no end
+      ✓ gives an error for only the start of the container
+      ✓ gives an error for half of the bytes
+      ✓ gives an error for no sheet
+      ✓ does not read the same sheet thousands of times
+      ✓ 500 files broken at random give a workbook or a clear error (3206ms)
+      ✓ 500 files with much around the cells, broken at random, give a workbook or a clear error (6298ms)
+      ✓ the file of seed 106972
+      ✓ the file of seed 112615
+      ✓ the file of seed 114416
+      ✓ stops at OXCEL_MAX_UNPACKED_MB (103ms)
+      what Excel takes in an .xls, and repairs in an .xlsx
+        ✓ names with a space or another sign, and those that start with a number
+        ✓ names that start as the place of a cell, like R2D2
+        ✓ a macro with the name of a function of Excel
+        ✓ a name for a cell of the sheet that is open
+        ✓ a formula with a name of another sheet, or with a name that a sheet has too
+        ✓ a number of many digits in a formula, which Excel would cut
+        ✓ the functions of the old add-in for analysis
+        ✓ sheets with a name that is too long, or with a sign that it cannot have
+        ✓ columns that go up to IV, the last one, go up to the last one of an .xlsx
+        ✓ a text that is longer than a cell can have stays whole, with a warning
+      a new name that something still calls by the old one
+        ✓ has a warning
+        ✓ has none if nothing calls it
+        ✓ takes no time to find (280ms)
+    closed issues of calamine
+      ✓ 150, 195, 806: the size that a sheet declares means nothing
+      ✓ 193: a code page that nobody knows
+      ✓ 262, 719: the sheets are in the order of their list, and a formula names the right one
+      ✓ 279: a text with fonts and other data does not move the next ones
+      ✓ 343: an error that nobody knows
+      ✓ 374, 655: the texts with fonts in the cell, also of Excel 5.0
+      ✓ 678: a text without characters is a text
+      ✓ 731: a text of a formula with two bytes for each character
+      ✓ a formula with the number that its record had before Excel 5.0
+      ✓ 798: a format of the file counts more than the one Excel has with that number
+      ✓ 612, 814: names with the constant of an array, and of a sheet that is not there
+      ✓ 870: the number formats of Excel 5.0
+      ✓ 880: each cell has its number format, also side by side and without a value
+
+  the name of a sheet in formulas
+    ✓ changes only if no other sheet has it
+    ✓ of two sheets that change places is right with moveFormulas, and stays without it
+    ✓ is found in a formula of any form (98ms)
+    ✓ is new in a relative rule for many cells too, and in the rules of a file
+    ✓ is new in a file with everything, and its pivot tables do not read other cells (446ms)
+    ✓ is new in the links of pictures and of the shapes of a file (177ms)
+    ✓ does not make Excel read a pivot table again if its source is a name, or is gone (590ms)
+    ✓ is nowhere in a file with everything, for all the sheets (83ms)
+    ✓ that goes from one sheet to another is read as in the last moment with all the sheets of the formula
+    ✓ is the same rule for names, rules and tables, also after the rows of the sheet move
+    ✓ of a cell that gets a name later is the one of now, also in a name with old ones
+    ✓ gives the warning for a link too, also with moveFormulas
+    ✓ with the names of others in it is not one of them
+    ✓ counts each formula once in the warning
+    ✓ is right after changes in any order, or there is a warning (360ms)
+    ✓ of a sheet that is gone does not keep its cells
+    ✓ is new in what a stream writes after that
+    ✓ gives a warning in a stream too
+    without moveFormulas
+      ✓ is the new one in the file, also twice and after the file is read again
+      ✓ follows the rows and columns of a sheet with a new name
+      ✓ stays if the user writes the formulas
+      ✓ is #REF! if the sheet is gone, and the rest of the formula stays
+      ✓ means the new sheet if the old one is removed and made again
+      ✓ has quotes if it needs them, with accents and quotes in it
+      ✓ goes to another workbook with the model
+    with moveFormulas
+      ✓ is the new one in the file, also twice and after the file is read again
+      ✓ follows the rows and columns of a sheet with a new name
+      ✓ stays if the user writes the formulas
+      ✓ is #REF! if the sheet is gone, and the rest of the formula stays
+      ✓ means the new sheet if the old one is removed and made again
+      ✓ has quotes if it needs them, with accents and quotes in it
+      ✓ goes to another workbook with the model
+
+  charts and shapes of a file
+    ✓ are there after a change
+    ✓ keep all their parts, byte by byte (41ms)
+    ✓ keep their order, with the pictures of the API among them
+    ✓ keep a picture that shows cells, also without other shapes
+    ✓ do not give a picture the place of another
+    ✓ give the same file when they are written again (61ms)
+    ✓ are kept from a drawing with other prefixes
+    ✓ are kept from a drawing that names everything at its start, as openpyxl does
+    ✓ do not go to another place when names collide (42ms)
+    ✓ live with links, notes, tables, a background and a pivot table (49ms)
+    ✓ are not read when the user ignores the drawings
+    ✓ do not show in the model of a file without them
+    ✓ of a pivot chart become a normal chart if the pivot table is not there
+    ✓ keep a SmartArt with the picture that its data points to
+    ✓ that need a part that is lost are lost too
+
+  charts and changes of the sheets
+    ✓ go away with their sheet, with all their parts
+    ✓ follow the new name of a sheet
+    ✓ follow two sheets that change names with each other
+    ✓ leave other references as they are
+    ✓ say #REF! for a sheet that is gone, as Excel does
+    ✓ do not take a new sheet for one that is gone
+    ✓ stay with their sheet when the order changes
+    ✓ are copied with the model of a sheet
+    ✓ go to another workbook with its model (44ms)
+    ✓ go to another workbook with the model of a sheet
+    ✓ survive a model that was JSON
+
+  a file with bad parts
+    ✓ loses the chart when its part is missing
+    ✓ loses the chart when a target leaves the package
+    ✓ loses the chart when a target is a URL
+    ✓ loses the chart when it has no content type that fits
+    ✓ does not take ../workbook.xml as a chart
+    ✓ does not take ../worksheets/sheet1.xml as a chart
+    ✓ does not take ../../[Content_Types].xml as a chart
+    ✓ does not take ../_rels/workbook.xml.rels as a chart
+    ✓ loses the chart when it needs a part that is missing
+    ✓ keeps the chart when nobody uses what is missing
+    ✓ loses parts that go in circles
+    ✓ gets good names for parts with strange ones (49ms)
+    ✓ cannot take the place of a part of oxcel
+    ✓ does not bring a macro into a .xlsx through a chart
+    ✓ respects the limit of the size (71ms)
+    made to take minutes
+      ✓ takes no time for a source of a pivot table with no end (39ms)
+      ✓ takes no time for a formula with a long word
+      ✓ takes no time for a formula with many quotes
+      ✓ takes no time for many rels that go nowhere (217ms)
+
+  chart sheets and links to other workbooks
+    ✓ keeps a chart sheet in its place
+    ✓ finds another name for a chart sheet if a sheet has it
+    ✓ is still the first sheet of a view of the user if a new sheet takes its number
+    ✓ keeps the chart sheet of a file of Excel
+    ✓ keeps the links to other workbooks, in their order
+    ✓ keeps no link if one of them is broken, because the formulas count them
+
+  what the original ExcelJS reads
+    ✓ reads the files with charts, with the pictures of the API
+
+  oxcel: the charts of an .xls
+    of a file that LibreOffice made
+      ✓ are all there, and nothing is lost
+      ✓ say the same as those of the .xlsx
+      ✓ follow the rules of Excel, as the original does
+      ✓ have the colors, lines and fonts
+      ✓ are with the picture and the comment of their sheet
+      ✓ follow a sheet with a new name, and know when it is gone (51ms)
+      ✓ follow their cells when a row comes before them, and are in a copy of their sheet (51ms)
+      ✓ are there after the .xlsx is read and saved once more (117ms)
+      ✓ go away with their sheet, and with ignoreNodes
+    of records that LibreOffice does not write
+      ✓ a bar3DChart
+      ✓ a line3DChart
+      ✓ a area3DChart
+      ✓ a pie3DChart
+      ✓ a doughnutChart
+      ✓ a ofPieChart
+      ✓ a bubbleChart
+      ✓ a surfaceChart
+      ✓ a surface3DChart
+      ✓ and what each of them has of its own
+      ✓ columns with points or with a pie
+      ✓ a picture in the columns, another one in each chart
+      ✓ axes without their labels, as Excel shows them
+      ✓ prices with a line from the highest to the lowest
+      ✓ a chart with a name and a text for the blind, that is hidden
+      ✓ a sheet that is only a chart
+      ✓ a chart of Excel 5.0
+    with what Excel 2007 adds
+      ✓ another base of a logarithm, and other steps
+      ✓ the style, the walls, the turns and the blank cells
+      ✓ the XML of a color, if the old record is still the same
+      ✓ but no XML that is something else
+    that are not all known
+      ✓ have the place of a label that the user moved
+      ✓ are read, with a warning for what is not
+      ✓ and one with nothing to show is a warning
+    of a hostile file
+      ✓ with too many series, or with too much text, are not read (109ms)
+      ✓ with records that are very deep, or never end
+      ✓ with cells in the wrong order, or twice
+
+  tables
+    ✓ write the style of a column under the name that Excel knows
+    ✓ have no filter without a header
+    ✓ without rows have an empty one, as in Excel
+    ✓ can have a line break in a header
+    ✓ have a theme that can change
+    ✓ give their columns a width
+    ✓ take changes in a sheet with the model of another one
+    of a file stay the same when they are written
+      ✓ with the defaults of Excel
+      ✓ without a header, a filter and a style
+      ✓ with calculated columns
+      ✓ with a filter: above average
+      ✓ with a filter: top 10
+      ✓ with a filter: icons
+      ✓ with a filter: dates
+      ✓ with a filter: blanks
+      ✓ with a filter: two conditions
+      ✓ with the styles of its columns, and a filter by colour
+    have names that Excel takes
+      ✓ without spaces and signs, and not like a cell
+      ✓ with a displayName of the user
+      ✓ only once in a file
+      ✓ also after a new name
+      ✓ when others were there, have gone or have another name now, with totals
+      ✓ when others were there, have gone or have another name now, without totals
+      ✓ for the columns too
+    of a file
+      ✓ has its rows and properties
+      ✓ takes a row at the end
+      ✓ takes more than one change, with the cells as they are then
+      ✓ moves the formulas with their rows
+      ✓ takes and loses columns, totals and the header
+      ✓ goes to another place
+      ✓ does not write over other cells
+      ✓ fills the empty row of a table without data
+      ✓ is another table in a sheet with the same model
+      ✓ fills a calculated column
+      ✓ keeps the formulas that look at cells that go away or stay
+      ✓ moves the addresses with the name of its sheet, and of no other
+      ✓ knows its sheet by a name with quotes
+      ✓ takes a copy of a row, rows in another order, and all the rows
+      ✓ moves an array formula
+      ✓ does not go over another table
+      ✓ takes a style, a filter and a total that the file does not have
+      ✓ is written without a copy if nobody has looked at it, and takes a change after that
+      ✓ changes nothing when there is nothing new
+      ✓ takes no time with many rows, or with a formula made to be slow (204ms)
+      ✓ has no limit by accident, and no rows without end
+
+  damaged files
+    a part with data
+      ✓ gives an error with the name of xl/worksheets/sheet1.xml if it is empty
+      ✓ gives an error with the name of xl/worksheets/sheet1.xml if it is cut in a tag
+      ✓ gives an error with the name of xl/worksheets/sheet1.xml if it is cut after a tag
+      ✓ gives an error with the name of xl/worksheets/sheet1.xml if it has another end
+      ✓ gives an error with the name of xl/worksheets/sheet1.xml if it is a page of the web
+      ✓ gives an error with the name of xl/workbook.xml if it is empty
+      ✓ gives an error with the name of xl/workbook.xml if it is cut in a tag
+      ✓ gives an error with the name of xl/workbook.xml if it is cut after a tag
+      ✓ gives an error with the name of xl/workbook.xml if it has another end
+      ✓ gives an error with the name of xl/workbook.xml if it is a page of the web
+      ✓ gives an error with the name of xl/sharedStrings.xml if it is empty
+      ✓ gives an error with the name of xl/sharedStrings.xml if it is cut in a tag
+      ✓ gives an error with the name of xl/sharedStrings.xml if it is cut after a tag
+      ✓ gives an error with the name of xl/sharedStrings.xml if it has another end
+      ✓ gives an error with the name of xl/sharedStrings.xml if it is a page of the web
+      ✓ gives an error with the name of xl/styles.xml if it is empty
+      ✓ gives an error with the name of xl/styles.xml if it is cut in a tag
+      ✓ gives an error with the name of xl/styles.xml if it is cut after a tag
+      ✓ gives an error with the name of xl/styles.xml if it has another end
+      ✓ gives an error with the name of xl/styles.xml if it is a page of the web
+      ✓ gives an error if the texts of the cells are missing
+      ✓ has the words and the error of the parser, that say the place
+      ✓ opens if no cell needs a text or a style that is not there
+      ✓ opens without styles, as ExcelJS does, and says so
+      ✓ opens without a sheet that is not there, as ExcelJS does, and says so
+      ✓ opens without xl/workbook.xml, as ExcelJS does, says so, and writes
+      ✓ knows which file is the only sheet, and does not guess with more
+    a file that ends too early
+      ✓ does not open as the workbook that is inside it (349ms)
+      ✓ opens if it is whole and has something before it
+    any other part
+      ✓ opens with its data and a warning, and writes a good file (6261ms)
+      ✓ finds an error in the middle of a part that it only keeps
+      ✓ says the same of a chart that addChart made (52ms)
+      ✓ opens if a part cannot be unpacked
+      ✓ says the name of the part and of its sheet
+      ✓ takes nothing that is wrong for damaged (483ms)
+    in a stream
+      ✓ gives the rows that are there, and says what is not
+      ✓ says that the texts of the cells are not there
+      ✓ gives an error with the name of the part
+    broken at random
+      ✓ 100 files with everything give a workbook that can be written, or a clear error (2179ms)
+      ✓ 200 usual files give a workbook that can be written, or a clear error (956ms)
+
+  the parts of a note
+    ✓ can be anywhere in the file
+    ✓ can be missing (76ms)
+    ✓ can have the shapes in another order, or shapes of something else
+
+  the size of a note
+    ✓ is what the user says, in pixels (557ms)
+    ✓ is there after load when the note is more than text
+    ✓ is there in a streaming writer
+    ✓ of an .xls is only there when it can be written
+    ✓ has to be a number
+
+  the author of a note
+    ✓ is there after load and write (68ms)
+    ✓ is there in a streaming writer
+    ✓ can be missing in a file
+
+  the shapes of a sheet that are not notes
+    ✓ do not change the notes, as a picture in the header (73ms)
+    ✓ are not looked for when the sheet has only one drawing, whatever the prefix of its id is
+    ✓ do not change the notes, as a control (40ms)
+
+  the margins of a note
+    ✓ can be missing in a file (81ms)
+    ✓ can have any unit
+    ✓ are numbers in the file, whatever the user gives
+
+  a note that is only text
+    ✓ keeps its margins, its lock and where it goes with the cells
+    ✓ does not get the lock of the note before it
+
+  a note that is always visible
+    ✓ stays so, and the others stay hidden
+    ✓ can say it as other programs do
+
+  conditional formatting
+    of a file stays
+      ✓ duplicates
+      ✓ unique values
+      ✓ text at the start
+      ✓ text at the end
+      ✓ no text
+      ✓ text
+      ✓ blanks
+      ✓ standard deviations
+      ✓ equal to the average
+      ✓ the last rule
+      ✓ formulas as limits
+      ✓ icons with an open limit
+      ✓ formats that take something away, and are the same in the model
+      ✓ with its values in the model
+      a bar of Excel 2007, without extensions
+        ✓ with nothing else
+        ✓ with minLength="5" maxLength="70"
+        ✓ with showValue="0"
+        ✓ with minLength="0" maxLength="100" showValue="0"
+        ✓ gets one for what only the extensions know
+        ✓ keeps the lengths of Excel when it gets one
+        ✓ also with an id for a part that is not there
+    of the extensions of Excel stays
+      ✓ a formula with another sheet
+      ✓ two values of another sheet
+      ✓ a text of another sheet
+      ✓ a scale of colours
+      ✓ icons of more than one set
+      ✓ beside other rules for the same cells
+      ✓ a number format, which has its number in the styles too
+      ✓ a bar with limits that Excel finds
+    made by a program
+      ✓ can have texts, with their formulas
+      ✓ can use the type of the file
+      ✓ is not in the file without what the rule needs
+      ✓ has a bar like the one of Excel
+      ✓ has the colours of a bar in the order of the format
+      ✓ can have its first rule of the extensions after a write
+      ✓ is the same with the streaming writer
+      ✓ takes the number format of a cell away
+      ✓ has its style without useStyles too, in a stream
+      ✓ has its style without useStyles too, in a file
+
+  the shapes in a chart of an .xls
+    ✓ grow with the chart or do not, and are in its box
+    ✓ are where Excel 2007 has them
+    ✓ have lines that hold on to them, and a text that looks like XML
+    ✓ have a macro, a link and the cell of a text, that follows its sheet
+    ✓ have the forms of Excel 97, with their handles and turn
+    ✓ may be WordArt
+    ✓ look as Excel 2007 says
+    ✓ are in a sheet that is only a chart, and each chart has its own
+    ✓ are in the warnings if an .xlsx has no place for them
+    ✓ give a warning if they were not locked or not printed
+    ✓ that are damaged do not stop the rest of the file
+    ✓ are an .xlsx if the chart has no size or one that is damaged
+    from an .xlsx, by LibreOffice
+      ✓ are all there, in the same order, with the group and what is in it
+      ✓ have the same place and size, but for the border of the chart
+      ✓ have the same text, colors, line and picture
+      ✓ are the same after the file is read, changed and saved again
+
+  writing
+    ✓ gives the same parts for a workbook with everything (161ms)
+    ✓ gives the same parts for an empty workbook
+    ✓ gives the same parts for many kinds of tables (3466ms)
+    ✓ gives the same shared strings for many kinds of texts (2750ms)
+    ✓ gives the same style to a date that has the style object of its row
+    ✓ keeps each emoji of a long file, which the original does not
+    ✓ gives the same parts after random operations (2436ms)
+    ✓ gives the same parts for 1519293514-KRISHNAPATNAM_LINE_UP.xlsx (192ms)
+    ✓ gives the same parts for 1904.xlsx
+    ✓ gives the same parts for bogus-defined-name.xlsx
+    ✓ gives the same parts for chart-sheet.xlsx
+    ✓ gives the same parts for dateIssue.xlsx
+    ✓ gives the same parts for duplicateRowTest.xlsx
+    ✓ gives the same parts for fibonacci.xlsx
+    ✓ gives the same parts for formulas.xlsx
+    ✓ gives the same parts for gold.xlsx
+    ✓ gives the same parts for images.xlsx
+    ✓ gives the same parts for invalid-xml.xlsx
+    ✓ gives the same parts for many-columns.xlsx
+    ✓ gives the same parts for missing-bits.xlsx
+    ✓ gives the same parts for shared_string_with_escape.xlsx
+    ✓ gives the same parts for test-issue-1364.xlsx
+    ✓ gives the same parts for test-issue-1575.xlsx
+    ✓ gives the same parts for test-issue-163.xlsx
+    ✓ gives the same parts for test-issue-1669.xlsx
+    ✓ gives the same parts for test-issue-176.xlsx
+    ✓ gives the same parts for test-issue-257.xlsx
+    ✓ gives the same parts for test-issue-623.xlsx
+    ✓ gives the same parts for test-issue-771.xlsx
+    ✓ gives the same parts for test-issue-877.xlsx (538ms)
+    ✓ gives the same parts for test-issue-880.xlsx (894ms)
+    ✓ gives the same parts for test-issue-988.xlsx
+    ✓ gives the same parts for test-pr-1204.xlsx
+    ✓ gives the same parts for test-pr-1220.xlsx (130ms)
+    ✓ gives the same parts for test-pr-567.xlsx
+    ✓ gives the same parts for test-pr-728.xlsx
+    ✓ gives the same parts for test-row-styles.xlsx
+    ✓ gives the same parts for its own file, with nothing to keep
+    ✓ writes the edits made after the first write (41ms)
+    ✓ takes the content of the time of the call with undefined
+    ✓ takes the content of the time of the call with {"zip":{"comment":"x"}}
+    ✓ writes small sheets, empty ones and big ones in one workbook (198ms)
+    ✓ ends the stream and gives back the xlsx object
+    ✓ writes a file, and fails like the original for a bad path
+
+  data validations
+    ✓ leave out a range of a file that is not one
+    ✓ of many cells become one range
+    ✓ do not write a cell without a rule
+    ✓ keep a list without its arrow, and the input method
+    ✓ take no time for a text made to be slow (716ms)
+    of whole columns
+      ✓ take no memory for each cell
+      ✓ are there for each cell
+      ✓ have a limit for many ranges together, in all the sheets (258ms)
+      ✓ take a rule of one cell, and lose one (136ms)
+      ✓ go to another sheet
+      ✓ can be added, in any form that Excel knows
+      ✓ of whole rows
+      ✓ refuse a range that is not one, when they are written
+    with a formula
+      ✓ of a file keep it (113ms)
+      ✓ of a file still have numbers and dates
+      ✓ take a date or a formula for a date
+      ✓ take a time
+      ✓ do not become one rule when only the date is different
+    with a relative formula
+      ✓ of a file stay the same
+      ✓ go with the rest of a range that loses its first cells
+    with the values of a list in the formula
+      ✓ can have as many characters as Excel takes
+      ✓ keep a longer one of a file, until it changes
+      ✓ have the same limit in the streaming writer
+    of the extensions of Excel
+      ✓ are read and written
+      ✓ are left out with ignoreNodes
+
+  Files of other programs
+    ✓ reads a file with unknown properties, or with empty ones
+    with a prefix in the names of the elements
+      ✓ reads xl/worksheets/sheet1.xml
+      ✓ reads xl/worksheets/sheet2.xml
+      ✓ reads xl/sharedStrings.xml
+      ✓ reads xl/styles.xml
+      ✓ reads xl/workbook.xml
+      ✓ reads docProps/app.xml
+      ✓ reads xl/_rels/workbook.xml.rels
+      ✓ reads a file with a prefix in all of its parts, whatever it is
+      ✓ reads the prefix with the names of the strict format
+      ✓ reads the prefix when the root has none
+      ✓ reads the properties with the other prefixes that they may have
+      ✓ is quick with a prefix that never ends (44ms)
+    without the numbers of rows and cells
+      ✓ puts them after the ones before
+      ✓ finds the link and the note of such a cell
+      ✓ counts the rows of a long sheet, with and without XML that the engines do not know (563ms)
+    with something missing, or that Excel does not write
+      ✓ reads a file without styles, or with some parts of them
+      ✓ streams a file with something else in the place of the styles
+      ✓ keeps the names of sheets that a new sheet may not have
+      ✓ does not read two sheets with the same name
+      ✓ reads a string with a text before its parts, and with phonetic text
+      ✓ reads the drawing of a button or a note with <br>
+      ✓ reads a drawing that is not one of a sheet
+
+  the print area
+    ✓ is one name for each sheet, called S (178ms)
+    ✓ is one name for each sheet, called It's & 100% (167ms)
+    ✓ of a file can be anything (80ms)
+    ✓ is there with the titles
+
+  the properties of a sheet
+    ✓ are in the order of the format
+
+  headers and footers
+    ✓ can be set on a sheet of a file that has none
+    ✓ for the first page and the even pages are there when addWorksheet gets them (39ms)
+    ✓ are the same after load and write
+
+  page breaks
+    ✓ are the same after load and write
+    ✓ of columns are kept, and those that Excel made are not manual
+    ✓ of a file do not come back when the user takes them away
+    ✓ that make no sense are left out
+
+  the page setup of a file
+    ✓ gets nothing that was not there (84ms)
+    ✓ can be read as before, and changed
+    ✓ numbers the pages from the number that a new sheet says
+
+  the lock of a sheet
+    ✓ keeps an old password
+
+  yes and no in a file
+    ✓ can be `true` and `false`, as in files of LibreOffice
+
+  reading
+    ✓ gives the same workbook for 1519293514-KRISHNAPATNAM_LINE_UP.xlsx (166ms)
+    ✓ gives the same workbook for 1904.xlsx
+    ✓ gives the same workbook for bogus-defined-name.xlsx
+    ✓ gives the same workbook for chart-sheet.xlsx
+    ✓ gives the same workbook for dateIssue.xlsx
+    ✓ gives the same workbook for duplicateRowTest.xlsx
+    ✓ gives the same workbook for fibonacci.xlsx
+    ✓ gives the same workbook for formulas.xlsx
+    ✓ gives the same workbook for gold.xlsx
+    ✓ gives the same workbook for images.xlsx
+    ✓ gives the same workbook for invalid-xml.xlsx
+    ✓ gives the same workbook for many-columns.xlsx
+    ✓ gives the same workbook for missing-bits.xlsx
+    ✓ gives the same workbook for shared_string_with_escape.xlsx
+    ✓ gives the same workbook for test-issue-1364.xlsx
+    ✓ gives the same workbook for test-issue-1575.xlsx
+    ✓ gives the same workbook for test-issue-163.xlsx
+    ✓ gives the same workbook for test-issue-1669.xlsx
+    ✓ gives the same workbook for test-issue-176.xlsx
+    ✓ gives the same workbook for test-issue-257.xlsx
+    ✓ gives the same workbook for test-issue-623.xlsx
+    ✓ gives the same workbook for test-issue-771.xlsx
+    ✓ gives the same workbook for test-issue-877.xlsx (607ms)
+    ✓ gives the same workbook for test-issue-880.xlsx (984ms)
+    ✓ gives the same workbook for test-issue-988.xlsx
+    ✓ gives the same workbook for test-pr-1204.xlsx
+    ✓ gives the same workbook for test-pr-1220.xlsx (89ms)
+    ✓ gives the same workbook for test-pr-567.xlsx
+    ✓ gives the same workbook for test-pr-728.xlsx
+    ✓ gives the same workbook for test-row-styles.xlsx
+    ✓ gives the same cells: empty values
+    ✓ gives the same cells: numbers
+    ✓ gives the same cells: dates
+    ✓ gives the same cells: booleans
+    ✓ gives the same cells: entities
+    ✓ gives the same cells: line ends
+    ✓ gives the same cells: inline rich text
+    ✓ gives the same cells: inline phonetic text
+    ✓ gives the same cells: formulas
+    ✓ gives the same cells: shared formulas
+    ✓ gives the same cells: errors
+    ✓ gives the same cells: a value before the formula
+    ✓ gives the same cells: a cell twice
+    ✓ gives the same cells: rows out of order
+    ✓ gives the same cells: row attributes
+    ✓ gives the same cells: single quotes and spaces
+    ✓ gives the same cells: single quotes and odd spaces
+    ✓ gives the same cells: single quotes
+    ✓ gives the same cells: attributes with > inside
+    ✓ gives the same cells: comments
+    ✓ gives the same cells: a comment in a cell
+    ✓ gives the same cells: cdata
+    ✓ gives the same cells: a cell without a reference
+    ✓ gives the same cells: an address of another row
+    ✓ gives the same cells: a big gap
+    ✓ gives the same cells: an unknown entity
+    ✓ gives the same cells: bad xml
+    ✓ gives the same cells: no such style
+    ✓ gives the same cells: nothing
+    ✓ gives the same shared strings: plain
+    ✓ gives the same shared strings: rich
+    ✓ gives the same shared strings: phonetic
+    ✓ gives the same shared strings: escapes
+    ✓ gives the same shared strings: pretty
+    ✓ gives the same shared strings: unicode
+    ✓ gives the same cells for links and comments
+    ✓ gives the same limits (228ms)
+    ✓ fails like the original for something that is not a workbook
+    ✓ reads the same from every type of input
+    ✓ gives back unusual files to the original code
+    ✓ keeps the same rows after random edits of a file (1494ms)
+    ✓ reads the last cell that a sheet can have
+    ✓ does not make the rows that nobody asks for
+
+  WorkbookWriter, the bytes on their way
+    ✓ sends most of the rows before the end (43ms)
+    ✓ sends a committed row if the next one takes long (1012ms)
+    ✓ sends most of the rows before the end, with zlib options (82ms)
+    ✓ sends a committed row if the next one takes long, with zlib options (1013ms)
+    ✓ keeps a small sheet in one piece
+    ✓ sends many rows only after a slow destination took the others (1535ms)
+    ✓ sends the rows of a sheet as soon as the one before it ends (725ms)
+    ✓ commit fails if the file cannot be made (101ms)
+    ✓ commit fails if the destination failed before it
+    ✓ commit fails if the destination closes before it (134ms)
+    ✓ commit fails if the destination closes during it (109ms)
+    ✓ commit fails if the destination was closed from the start
+    ✓ writes to a file and to memory as before
+    a workbook that nobody commits
+      ✓ has no clock after some time, nor if the destination closes (754ms)
+      ✓ leaves the memory (571ms)
+    a destination that is slower than the rows
+      ✓ commit of a row says when to wait, and waitForDrain waits (454ms)
+      ✓ waitForDrain does not wait if there is room, nor for a sheet that must wait for another (99ms)
+      ✓ waitForDrain fails if the destination does (73ms)
+
+  links
+    ✓ keeps the part after the #
+    ✓ reads and writes the links to a place in the workbook
+    ✓ knows which links are places
+    ✓ does not double what ExcelJS wrote
+    ✓ gives a link of many cells to each one that has a value
+    ✓ keeps what is left of a link of many cells (113ms)
+    ✓ opens a file with a link outside of the sheet
+    ✓ keeps the tooltip
+    ✓ reads many links of whole columns in little time (184ms)
+    ✓ reads many links to pages in little time (584ms)
+    ✓ streams the same
+
+  Dates and number formats
+    ✓ knows a date by the parts of the format that are not a text
+    ✓ reads the number formats that Excel has for some languages
+    ✓ leaves an invalid date out of the properties of a file
+    ✓ writes an hour without a date as Excel has it
+    the character after a \ in a number format
+      ✓ is not lost, and does not make a date of a number
+    as text (ISO 8601), of a file in the strict format
+      ✓ reads dates, times and the results of formulas
+      ✓ gives the same dates in a file that counts from 1904, and writes them
+
+  dynamic array formulas
+    ✓ are still dynamic when the file is written again
+    ✓ are not, if the file does not say it or its list is broken
+    ✓ can be new
+    ✓ are array formulas for the streaming writer, that has no list of them
+
+  what-if data tables
+    ✓ are there when the file is written again
+    ✓ move with their cells, and a copy of the row has only the result
+
+  the usual form of a formula
+    ✓ reads a formula in the same way with other white space in its tag
+
+  values
+    ✓ a file with all of them is whole
+    that are not a number
+      ✓ NaN is an error in the cell, and the file is good
+      ✓ Infinity is an error in the cell, and the file is good
+      ✓ -Infinity is an error in the cell, and the file is good
+      ✓ an invalid date is an error in the cell, and the file is good
+      ✓ do not change the shared strings of the other cells
+    of a formula in a cell with a date format
+      ✓ stay a text, a boolean or an error, and only a number is a date
+      ✓ is the same with a note or a link in the row
+    that look like an escape of the format
+      ✓ come back as they were
+      ✓ have the escape that Excel writes
+      ✓ come back from a file without shared strings too
+      ✓ take no time in a long text
+      ✓ are read from a file of Excel in every reader
+    with characters that XML does not allow
+      ✓ lose U+FFFE and U+FFFF, and nothing else
+
+  the documentation of charts
+    ✓ has examples that make good files (49ms)
+    ✓ has a streaming example whose chart has all the values (48ms)
+    ✓ has an example in the README
+    ✓ has all the options, and so have the types
+
+  nothing gets lost
+    ✓ of a file with everything (95ms)
+    ✓ when it is written again, or after a second round (154ms)
+    ✓ when the model was JSON, or is of another workbook (126ms)
+    ✓ and nothing is kept of a file of oxcel or ExcelJS
+    ✓ and the user can ignore it (52ms)
+    of the files that people sent to ExcelJS
+      ✓ 1519293514-KRISHNAPATNAM_LINE_UP.xlsx (113ms)
+      ✓ 1904.xlsx
+      ✓ bogus-defined-name.xlsx
+      ✓ chart-sheet.xlsx
+      ✓ duplicateRowTest.xlsx
+      ✓ fibonacci.xlsx
+      ✓ formulas.xlsx
+      ✓ gold.xlsx
+      ✓ images.xlsx
+      ✓ many-columns.xlsx
+      ✓ shared_string_with_escape.xlsx
+      ✓ test-issue-1364.xlsx
+      ✓ test-issue-1575.xlsx
+      ✓ test-issue-1669.xlsx
+      ✓ test-issue-257.xlsx
+      ✓ test-issue-623.xlsx
+      ✓ test-issue-877.xlsx (517ms)
+      ✓ test-issue-880.xlsx (3076ms)
+      ✓ test-issue-988.xlsx
+      ✓ test-pr-1204.xlsx
+      ✓ test-pr-1220.xlsx (196ms)
+      ✓ test-pr-567.xlsx
+      ✓ test-pr-728.xlsx
+      ✓ test-row-styles.xlsx
+
+  the protection of a workbook
+    ✓ is the same after load and write
+    ✓ is only there when the file has it
+
+  the name of a filter
+    ✓ is in the file, for Excel sorts with it
+    ✓ is in the file of a streaming writer
+
+  Hidden sheets
+    ✓ Excel opens the first sheet that is not hidden, if the active one is
+    ✓ and the same for WorkbookWriter
+
+  broken files
+    ✓ reads 300 files broken at random like the original (3835ms)
+    ✓ reads the file of seed 4 like the original
+    ✓ reads the file of seed 7 like the original
+    ✓ reads the file of seed 99 like the original
+    ✓ reads the file of seed 114 like the original
+    ✓ reads the file of seed 130 like the original
+    ✓ reads the file of seed 275 like the original
+    ✓ reads the file of seed 318 like the original
+    ✓ reads the file of seed 325 like the original
+    ✓ reads the file of seed 366 like the original
+    ✓ reads the file of seed 457 like the original
+    ✓ reads the file of seed 459 like the original
+    ✓ reads the file of seed 550 like the original
+    ✓ reads the file of seed 566 like the original
+    ✓ reads the file of seed 666 like the original
+    ✓ reads the file of seed 719 like the original
+    ✓ reads the file of seed 1053 like the original
+    ✓ reads the file of seed 1221 like the original
+    ✓ reads the file of seed 1386 like the original
+    ✓ reads the file of seed 1628 like the original
+    ✓ reads the file of seed 1637 like the original
+    ✓ reads the file of seed 10893 like the original
+    ✓ reads the file of seed 21095 like the original
+    ✓ reads the file of seed 22556 like the original
+    ✓ reads the file of seed 50019 like the original
+
+
+  694 passing (1m)
+
