@@ -31,7 +31,9 @@ const checkout = ref => {
   const folder = path.join(work, commit);
   if (fs.existsSync(folder)) return folder;
   fs.mkdirSync(folder);
-  execFileSync('tar', ['x', '-C', folder], {input: git('archive', commit)});
+  // m: the files are from now, and not from the time of the commit. Both sides have one target folder, and cargo takes
+  // the library of the other side if the files are older than it
+  execFileSync('tar', ['xm', '-C', folder], {input: git('archive', commit)});
   const dependencies = from => JSON.stringify(JSON.parse(fs.readFileSync(path.join(from, 'package.json'))).dependencies);
   if (dependencies(folder) === dependencies(root)) {
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(folder, 'node_modules'));
