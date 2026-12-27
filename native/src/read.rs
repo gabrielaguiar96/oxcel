@@ -793,12 +793,16 @@ fn parse_cell(
             }
         } else if let (true, Some(text)) = (known, inline) {
             kind = STRING;
-            if formula.is_some() {
+            if formula.is_some() || has_code(text.as_bytes()) {
                 known = false;
             } else {
                 value = s.strings.push(&text) as f64;
             }
         }
+
+        // the text of _x000D_ is not in the bytes
+        known &= !text.is_some_and(|text| t == T::Str && has_code(text));
+        known &= !formula.as_deref().is_some_and(|formula| has_code(formula.as_bytes()));
 
         // attributes that a cell without a formula keeps
         known &= share.is_none() || has_formula;
@@ -825,6 +829,13 @@ fn parse_cell(
     s.values.push(value);
     s.styles.push(style);
     Ok(i)
+}
+
+/// If a text has a character that is written as its number: `_x000D_`
+fn has_code(text: &[u8]) -> bool {
+    memchr::memchr_iter(b'_', text).any(|at| {
+        matches!(&text[at..text.len().min(at + 7)], [b'_', b'x', digits @ .., b'_'] if digits.len() == 4 && digits.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 /// the text of `<t>text</t>`, or None if there is anything else

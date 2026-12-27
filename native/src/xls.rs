@@ -424,9 +424,13 @@ fn globals<'a>(
             page: CodePage::new(1252),
             sheets: Vec::new(),
             names: Vec::new(),
+            scopes: Vec::new(),
+            of_sheets: HashSet::new(),
             books: Vec::new(),
             sheet_refs: Vec::new(),
             renamed: HashMap::new(),
+            like_functions: HashSet::new(),
+            renamed_sheets: HashMap::new(),
             gone: HashSet::new(),
         },
         bounds: Vec::new(),
@@ -557,6 +561,7 @@ fn globals<'a>(
                 let source = match (r.data.len(), r.u16(2)) {
                     (4, Some(0x0401)) => Source::Own,
                     (4, Some(0x3a01)) => Source::AddIn,
+                    _ if g.context.string(&mut r.reader(2), false).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
                     _ => Source::External,
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
@@ -586,6 +591,7 @@ fn globals<'a>(
                 let source = match r.u8(1) {
                     Some(0x3a) => Source::AddIn,
                     Some(0x02 | 0x03) => Source::Own,
+                    _ if g.context.string(&mut r.reader(0), true).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
                     _ => Source::External,
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
@@ -607,6 +613,8 @@ fn globals<'a>(
     let names = &g.names;
     // the name of a macro of VBA is in its code
     g.context.rename(|i| names.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
+    g.context.find_names_of_sheets();
+    g.context.rename_sheets();
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
@@ -695,6 +703,9 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     Some(())
 }
 
+/// The letters that Excel takes in a cell. Some programs write more
+const MAX_TEXT: usize = 32_767;
+
 /// All the texts of the cells
 fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
     // the counts at the start are often wrong
@@ -708,6 +719,9 @@ fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
         let runs = if flags & 8 != 0 { need(reader.u16(), what)? } else { 0 };
         let extra = if flags & 4 != 0 { need(reader.u32(), what)? } else { 0 };
         need(reader.wide(usize::from(count), flags & 1 != 0, &mut text), what)?;
+        if text.len() > MAX_TEXT && formula::size(&text) > MAX_TEXT {
+            g.not_read.add("longTexts", 1);
+        }
         let index = budget.push(&mut g.strings, &text)?;
         if runs > 0 {
             budget.spend(usize::from(runs) * 100)?;
@@ -756,6 +770,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     // only a formula of many thousands of tokens goes on in another record
     let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
     g.context.names.push(text);
+    g.context.scopes.push(sheet);
     g.names.push(Name {
         is_hidden: flags & 1 != 0,
         is_built_in,
@@ -776,7 +791,7 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         if i > 0 {
             meta.push(',');
         }
-        let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0));
+        let text = formula::decode_name(&g.context, name.tokens, name.extra);
         let own = &g.context.names[i];
         budget.spend(own.len() + text.as_ref().map_or(0, String::len) + 64)?;
         meta.push('[');
@@ -958,6 +973,11 @@ fn sheet<'a>(
     let mut meta = String::from("{\"name\":");
     quote(&g.context.sheets[index], &mut meta);
     let _ = write!(meta, ",\"index\":{index},\"state\":{}", bound.state);
+    if let Some(was) = g.context.renamed_sheets.get(&index) {
+        budget.spend(was.len())?;
+        meta.push_str(",\"was\":");
+        quote(was, &mut meta);
+    }
 
     let mut not_read = NotRead::default();
     let mut cells = Cells {
@@ -1577,7 +1597,12 @@ fn formulas(
             Err(why) => {
                 cells.types[i] &= !FORMULA;
                 if !is_value {
-                    not_read.add(if why == Why::External { "externalFormulas" } else { "formulas" }, 1);
+                    let feature = match why {
+                        Why::External => "externalFormulas",
+                        Why::Pivot => "pivotFormulas",
+                        Why::Unknown => "formulas",
+                    };
+                    not_read.add(feature, 1);
                 }
             }
         }
