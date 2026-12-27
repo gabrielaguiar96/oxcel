@@ -31,7 +31,7 @@ sheet.addRow({client: 'Ana', total: 10.5}).getCell('total').numFmt = '#,##0.00';
 await workbook.xlsx.writeFile('sales.xlsx');
 ```
 
-It needs Node 18 or Bun. There are binaries for Linux (x64 and ARM, glibc and musl), macOS (ARM and Intel) and Windows (x64). On any other system, a faster JavaScript engine takes their place. In the browser you get the original ExcelJS code, so nothing is faster there.
+It needs Node 18 or Bun, and it has no dependencies: npm installs oxcel and the binary for your system, and no package of anybody else. ExcelJS 4.4.0 brings almost 200. There are binaries for Linux (x64 and ARM, glibc and musl), macOS (ARM and Intel) and Windows (x64). On any other system, a faster JavaScript engine takes their place. In the browser you get the original ExcelJS code, so nothing is faster there.
 
 ## How much faster
 
@@ -299,6 +299,8 @@ All are environment variables, and all are optional.
 - `addPivotTable` also works on a sheet that came from a file. In ExcelJS it is an error.
 - When it reads a stream (`WorkbookReader`), ExcelJS breaks some characters like `é` in a large file, can lose the shared strings, and waits for ever if the input closes too early. oxcel gives the right text and an error.
 - The streaming classes have a zip reader and writer of their own, so `archiver`, `unzipper`, `tmp` and `uuid` are gone. `workbook.zip` of `WorkbookWriter` is not an archiver any more. With a path, `WorkbookReader` makes no temporary files; with a stream, its temporary files cannot be left behind.
+- `load` and `writeBuffer` have one of their own too, without `jszip`. All the options of `zip` still work. An option that is wrong, such as an unknown `compression`, or a picture without its data is an error of `writeBuffer`; with ExcelJS that call never ends. Its `type` may also be `uint8array` or `array`, that give an empty file in ExcelJS. The result is always a Buffer.
+- The streams are those of Node, not of the package `readable-stream`. `WorkbookReader` takes one of any version of that package.
 - A number that Excel does not have (`NaN`, `Infinity`) or an invalid date is the error `#NUM!` in the file, and as the result of a formula it is left out. The file of ExcelJS is damaged for Excel.
 - The result of a formula in a cell with a date format is a date only if it is a number. ExcelJS makes an invalid date of a text, and then writes a damaged file.
 - A text that looks like an escape of the format, such as `CODE_x0041_1`, comes back as it was (in ExcelJS it is `CODEA1`), and `WorkbookReader` reads those escapes. They may have small letters too, as `_x000d_`, and are also in a formula, in its result and in a text that is in the cell.
@@ -328,6 +330,8 @@ All are environment variables, and all are optional.
 - `useSharedStrings: false` works in `xlsx.writeFile`, `write` and `writeBuffer`: the texts are in the sheets.
 - `WorkbookReader` gives what ExcelJS loses: the names of the sheets in files of openpyxl, the dates (with `styles: 'cache'`) if the styles come after the sheets, `hidden` of rows and columns, `worksheet.columns`, and the result of a formula that is an error or `true`/`false` (there it is `NaN`, 1 or 0).
 - In CSV, `parserOptions.headers` works (there it is an error), a field with nothing but spaces stays a text (there it is 0), and `encoding` can be `latin1` or `utf16le` in all three ways to write (there it is always UTF-8).
+- oxcel reads and writes a CSV without `fast-csv` and Day.js. All the options of `fast-csv` 4.3 and the formats of Day.js still work. A few things are better than there: columns with the same empty name keep their values, a byte order mark in the middle of a file is a letter, a `\r\n` after a comment is always one end of a line, a `quote` or `delimiter` like `.` or `\` works, an option that is `undefined` is as if it was not there, `objectMode: false` loses nothing, and the message about a quote that never ends has 10,000 letters of the file, not all the rest of it.
+- What your program does to its own Day.js does not reach a CSV any more. If npm had only one Day.js for both, `dayjs.locale('pt-br')` also changed the names of the months in `dateFormat` and `dateFormats` of ExcelJS, and a plugin could give them more letters. In oxcel the names are always in English. For others, write the text in `map`.
 - In the clones of a shared formula, ExcelJS also changes what only looks like a cell: `'Q1 2024'!A1` becomes `'Q2 2024'!A2`, and so do texts and names of table columns. oxcel changes only the cells, and a cell out of the sheet is `#REF!`. It also moves whole columns and rows (`B:C` becomes `C:D`), which ExcelJS leaves as they are.
 - With a sheet that has an error in the middle, `WorkbookReader` may give a few more rows than ExcelJS before the error.
 - An image with invalid base64 text may give other bytes.
@@ -390,4 +394,4 @@ The API reference is the [ExcelJS documentation](docs/exceljs.md).
 
 ## License
 
-MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).
+MIT. oxcel is a fork of ExcelJS, Copyright (c) 2014-2019 Guyon Roche. The full commit history and the original license are kept. It exists because of the work of its authors and contributors. The reader of the `.xls` started from the code of [calamine](https://github.com/tafia/calamine), Copyright (c) 2016 Johann Tuffe, also MIT. The parser of XML does the same as [saxes](https://github.com/lddubeau/saxes) by Louis-Dominique Dubeau (ISC), which ExcelJS uses, and its notice is in [the file](lib/utils/sax.js). The zip does the same as [JSZip](https://github.com/Stuk/jszip), (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger and António Afonso, and the dates of a CSV the same as [Day.js](https://github.com/iamkun/dayjs), Copyright (c) 2018-present iamkun, both MIT. The licenses of the Rust code in the binaries are in [THIRD-PARTY-LICENSES.txt](native/THIRD-PARTY-LICENSES.txt).

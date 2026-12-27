@@ -28,7 +28,7 @@ const measure = async (step, work) => {
 
 const main = async () => {
   const ExcelJS = await measure('load', () => require(folder));
-  const cases = require('./cases');
+  const cases = {...require('./cases'), ...require('./unusual')};
   const many = require('./many');
   const edits = require('./edits');
   const make = () => {
@@ -55,7 +55,8 @@ const main = async () => {
     return;
   }
   if (cases[name]) {
-    const input = name === 'read' ? fs.readFileSync(file) : cases[name].prepare();
+    const bytes = fs.readFileSync(file);
+    const input = name === 'read' ? bytes : await cases[name].prepare(ExcelJS, bytes);
     for (let i = 0; i < laps; i++) await measure('run', () => cases[name].run(ExcelJS, input));
   } else {
     const bytes = fs.readFileSync(file);

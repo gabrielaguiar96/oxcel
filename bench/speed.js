@@ -11,7 +11,8 @@ const {execFileSync} = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const cases = Object.keys(require('./cases'));
+
+const cases = Object.keys({...require('./cases'), ...require('./unusual')});
 // each of these in three programs (speed-one.js)
 const many = Object.keys(require('./many')).flatMap(name => [`${name}-write`, `${name}-read`, name]);
 const edits = Object.keys(require('./edits'));
