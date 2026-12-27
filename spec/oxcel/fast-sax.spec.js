@@ -161,6 +161,18 @@ describe('the fast parser', () => {
     });
   });
 
+  it('reads a text of any number of tags', () => {
+    for (let n = 60; n < 70; n++) {
+      const all = `<a>${'<b c="1"/>'.repeat(n)}</a>`;
+      expect(check(all), `${n}`).to.equal(true);
+      expect(check(`<a>${'<b>x</b>'.repeat(n)}</a>`), `${n}`).to.equal(true);
+      ['</b>', '<b', '<b c=1/>', '<a>'].forEach(wrong => {
+        expect(check(all.replace('</a>', `${wrong}</a>`)), `${n} ${wrong}`).to.equal(false);
+      });
+      expect(check(`${all}<a/>`), `${n}`).to.equal(false);
+    }
+  });
+
   it('reads a text to its end when an xform has all that it wants', () => {
     const names = [];
     const xform = {parseOpen: ({name}) => names.push(name), parseText() {}, parseClose: name => name !== 'b'};
