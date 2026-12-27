@@ -640,6 +640,66 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(['D1', 'E1', 'F1'].map(cell => sheet.getCell(cell).hyperlink)).to.deep.equal(['#__TAX2010', '#Sheet1!__TAX2010', '#TAX2010!A1']);
     });
 
+    describe('what Excel takes in an .xls, and repairs in an .xlsx', () => {
+      const own = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0))];
+      const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters(text), tokens);
+      const place = row => cat(u8(0x3a), u16(0, row, 0));
+      const link = (col, to) => record(0x1b8, u16(0, 0, col, col), Buffer.alloc(16), u32(2, 8, to.length + 1), Buffer.from(`${to}\0`, 'utf16le'));
+
+      it('names with a space or another sign, and those that start with a number', async () => {
+        const olds = ['my tax', 'my_tax', 'a-b', '1st', '.x', 'Preço?', 'a.b\\c'];
+        const after = [...own, ...olds.map((text, i) => name(text, place(i)))];
+        const use = X.formula(0, 0, cat(u8(0x43), u16(1, 0)));
+        const workbook = await load(X.file([use, X.number(0, 3, 1), link(3, 'my tax')], {after}));
+        const news = ['_my_tax', 'my_tax', 'a_b', '_1st', '_.x', 'Preço?', 'a.b\\c'];
+        expect(workbook.model.definedNames.map(one => one.name)).to.deep.equal(news);
+        const [sheet] = workbook.worksheets;
+        expect(sheet.getCell('A1').formula).to.equal('_my_tax');
+        expect(sheet.getCell('D1').hyperlink).to.equal('#_my_tax');
+      });
+
+      it('a name for a cell of the sheet that is open', async () => {
+        const after = [...own, name('here', u8(0x24, 0, 0, 0, 0)), name('area', u8(0x25, 0, 0, 1, 0, 0, 0, 1, 0))];
+        const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
+        expect(workbook.model.definedNames.map(({formula}) => formula)).to.deep.equal(['!$A$1', '!$A$1:$B$2']);
+      });
+
+      it('sheets with a name that is too long, or with a sign that it cannot have', async () => {
+        const long = '301. exposures by cpty and agreement';
+        const olds = [`${long}_1`, `${long}_2`, 'a/b[c]', 'a_b_c_', '\'x\'', 'Good'];
+        const uses = olds.map((_, i) => X.formula(i, 0, cat(u8(0x3a), u16(i, 0, 1))));
+        const links = [link(3, `'${olds[1]}'!A1`), link(4, '\'\'\'x\'\'\'!A1'), link(5, 'Good!A1')];
+        const cells = [3, 4, 5].map(col => X.number(0, col, 1));
+        const sheets = olds.map((text, i) => ({name: text, records: i ? [] : [uses[0], ...cells, ...uses.slice(1), ...links]}));
+        const after = [record(0x1ae, u16(olds.length, 0x401)), record(0x17, u16(olds.length, ...olds.flatMap((_, i) => [0, i, i])))];
+        const file = X.container({Workbook: X.stream({sheets, after})});
+        const workbook = await load(file);
+        const news = ['301. exposures by cpty and agre', '301. exposures by cpty and ag~2', 'a_b_c_~2', 'a_b_c_', 'x', 'Good'];
+        expect(workbook.worksheets.map(sheet => sheet.name)).to.deep.equal(news);
+        const [sheet] = workbook.worksheets;
+        expect(olds.map((_, i) => sheet.getCell(i + 1, 1).formula)).to.deep.equal([
+          `'${news[0]}'!$B$1`, `'${news[1]}'!$B$1`, '\'a_b_c_~2\'!$B$1', 'a_b_c_!$B$1', 'x!$B$1', 'Good!$B$1',
+        ]);
+        expect(['D1', 'E1', 'F1'].map(cell => sheet.getCell(cell).hyperlink)).to.deep.equal([`#'${news[1]}'!A1`, '#x!A1', '#Good!A1']);
+        const told = workbook.warnings.map(({feature, worksheet, count}) => [feature, worksheet, count]);
+        expect(told).to.deep.equal([0, 1, 2, 4].map(i => ['renamedSheets', news[i], 1]));
+        expect(workbook.warnings[1].message).to.include(`"${olds[1]}"`);
+        await load(await workbook.xlsx.writeBuffer());
+      });
+
+      it('a text that is longer than a cell can have stays whole, with a warning', async () => {
+        for (const [size, warnings] of [[32767, []], [32768, [['longTexts', 1]]]]) {
+          const parts = [];
+          for (let left = size; left > 0; left -= 8000) parts.push(Buffer.alloc(Math.min(left, 8000), 'x'));
+          const [first, ...rest] = parts;
+          const texts = [record(0xfc, u32(1, 1), u16(size), u8(0), first), ...rest.map(part => record(0x3c, u8(0), part))];
+          const workbook = await load(X.file([X.shared(0, 0, 0)], {after: texts}));
+          expect(workbook.worksheets[0].getCell('A1').value).to.have.length(size);
+          expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal(warnings);
+        }
+      });
+    });
+
     describe('a new name that something still calls by the old one', () => {
       const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters(text), tokens);
       const place = cat(u8(0x3a), u16(0, 0, 0));
@@ -885,7 +945,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       const workbook = await load(X.file([X.number(0, 0, 1)], {after}));
       expect(workbook.model.definedNames).to.deep.equal([
         {name: 'list', ranges: [], formula: '{1,2}'},
-        {name: 'far', ranges: [], formula: '#REF!$A$1'},
+        {name: 'far', ranges: [], formula: '#REF!'},
       ]);
       expect(workbook.warnings).to.deep.equal([]);
     });

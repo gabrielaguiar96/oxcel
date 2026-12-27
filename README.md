@@ -119,7 +119,6 @@ workbook.warnings.forEach(({worksheet, message}) => console.log(worksheet, messa
   - the order in which Excel calculates the formulas (`calcChain`): Excel makes it again;
   - the folder where the file was, and its version in the cloud;
   - what needs a part that is missing in the file, is damaged or has a wrong type;
-  - all of this in a "Strict Open XML" file, where it has other names;
   - a conversation whose note you change or remove, and a slicer whose table is gone.
 - **`workbook.warnings`** says which of these were in your file, after you read it and after you write it: `{feature, worksheet, count, message}`. Nothing is there for `calcChain` and the folder.
 - The streaming classes (`WorkbookReader` and `WorkbookWriter`) keep none of this.
@@ -152,6 +151,7 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 - **Form controls**, like buttons, check boxes, option buttons, lists, scroll bars and spinners, become those of an `.xlsx`, with their cell, their list or items, their macro, what they show now, their text and colors. One that was in a group comes out of it and stays where it was, with a warning: it is behind the group if it was behind all that is in it, and in front of it if not. Those of Excel 5.0 and 95 are not read. A dialog sheet becomes an ordinary sheet with its controls, with a warning.
 - **It does not read** tables, pivot tables, documents of other programs and ActiveX controls, images in a header, queries to other data, what-if data tables and the views of one user. Their cells are there, and the pictures of the documents and controls. A formula that uses another workbook becomes its last value. `workbook.warnings` tells you when a file has one of these.
 - **Names that an `.xlsx` cannot have**, like `TAX2010`, which is now a cell because there are more columns, get a line before them as in Excel: `_TAX2010`. The formulas and the links have the new name. The code of a macro, and a text that a formula with `INDIRECT` uses, still have the old one: there is a warning with the feature `renamedNames` if the file has macros, or if the old name is a text in such a formula, or in a cell while there is one. A name that a formula puts together out of pieces, like `INDIRECT("TAX"&2010)`, is only found if a cell has it as a result.
+- **Names that Excel does not take.** Some programs write them, and Excel opens such an `.xls`, but it has to repair an `.xlsx` with them. A name with a space or another sign gets a line there: `my tax` is `my_tax`. A sheet with more than 31 letters, or with one of `* ? : / \ [ ]`, gets a shorter name or a line. The formulas and links follow, and `workbook.warnings` has the old name of the sheet (`renamedSheets`). It also tells of a text with more than the 32,767 letters that Excel takes in a cell (`longTexts`): oxcel keeps it whole, and Excel cuts it.
 - **Not everything that is lost has a warning yet.** These have none: the names of the cell styles, like "Title" (the cells look the same), the reading aids of Japanese text, the settings that only one printer has (the paper, margins and scale are there), how a sheet was last sorted, the history and users of a shared workbook, and XML data in the file. A picture of Excel 97 to 2003 loses the color behind it and its shadow. What this list calls close and not the same has no warning either. There may be more that we do not know of, so look at the new file before you throw the old one away.
 - As with an `.xlsx`, the saved file has Calibri 11 as its default font, and Excel measures the columns with that font. So if the default font of the old file is wider, its columns come out narrower.
 - A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
@@ -235,7 +235,7 @@ const visible = sheets.filter(({state, type}) => state === 'visible' && type ===
 for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 ```
 
-The list has the sheets in the order of Excel, also those without rows: their `type` is `chartsheet`, `dialogsheet` or `macrosheet`. A `readRows` without `sheets` leaves these out, and `maxSheets` does not count them. In a "Strict Open XML" file they are not in the list.
+The list has the sheets in the order of Excel, also those without rows: their `type` is `chartsheet`, `dialogsheet` or `macrosheet`. A `readRows` without `sheets` leaves these out, and `maxSheets` does not count them.
 
 `hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
@@ -312,6 +312,7 @@ All are environment variables, and all are optional.
 - A button with `<br>` in its text does not stop the reading of the file.
 - A `\` before a letter, a digit or another character that means something stays in `numFmt`, so `0.00\m` is a number and not a date, and it is the same format when it is written. ExcelJS removes it. Before a space, `/`, `-` and the like it is still removed.
 - The number formats 27 to 36, 50 to 62, 67 to 70 and 81, that Excel has for Chinese, Japanese, Korean and Thai, are read, so their dates are dates. The file does not say the language: `numFmt` is the one for Chinese (China), or for Thai where only Thai has it. In ExcelJS these cells are numbers without a format.
+- A "Strict Open XML" file keeps all that an ordinary one does: its charts, pictures, rules and controls. The new file has the ordinary names for them, as everything that oxcel writes.
 - A date as text (`t="d"`), as Excel writes it in the strict format, is read as a date. ExcelJS takes the year for a number.
 - An invalid date in `created`, `modified` or `lastPrinted` is left out of the file. In ExcelJS `writeFile` stops with an error.
 - If the active sheet is hidden, the first sheet that is not hidden is the active one in the file, because Excel shows the active sheet even when it is hidden. `workbook.views` stays as it is.

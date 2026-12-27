@@ -59,6 +59,8 @@ pub struct Context {
     pub sheet_refs: Vec<(u16, i16, i16)>,
     /// see `rename`: the old name in small letters, and the new one
     pub renamed: HashMap<String, String>,
+    /// see `rename_sheets`: the place of the sheet, and the name that it had
+    pub renamed_sheets: HashMap<usize, String>,
     /// The sheets that are not in the workbook. A formula with one of them is not known, if it is that of
     /// a name: Excel repairs a file where a name has a sheet that is not there
     pub gone: HashSet<i16>,
@@ -89,9 +91,10 @@ impl Context {
     }
 
     /// A name like TAX2010 is that of a cell in an .xlsx, that has more columns. Excel then puts a line
-    /// before it, in the formulas too. `is_own` says which names are not of a macro nor of Excel
+    /// before it, in the formulas too. Some programs write names that Excel does not take, as one with a space.
+    /// `is_own` says which names are not of a macro nor of Excel
     pub fn rename(&mut self, is_own: impl Fn(usize) -> bool) {
-        let is_wrong = |(i, name): &(usize, &String)| is_cell(name) && is_own(*i);
+        let is_wrong = |(i, name): &(usize, &String)| (is_cell(name) || !is_known_name(name)) && is_own(*i);
         let wrong: Vec<String> = self.names.iter().enumerate().filter(is_wrong).map(|(_, name)| name.clone()).collect();
         if wrong.is_empty() {
             return;
@@ -102,7 +105,10 @@ impl Context {
             if self.renamed.contains_key(&old) {
                 continue;
             }
-            let mut new = format!("_{name}");
+            let mut new: String = name.chars().map(|c| if is_in_name(c) { c } else { '_' }).collect();
+            if is_cell(&name) || !is_known_name(&new) {
+                new.insert(0, '_');
+            }
             while !taken.insert(new.to_lowercase()) {
                 new.insert(0, '_');
             }
@@ -117,15 +123,47 @@ impl Context {
         }
     }
 
-    /// `#TAX2010`, or `#Sheet1!TAX2010`: a link to a name
+    /// Some programs give a sheet a name that is too long for Excel, or that has a sign that Excel does not take.
+    /// Excel opens such an .xls, but it repairs an .xlsx
+    pub fn rename_sheets(&mut self) {
+        let is_wrong = |name: &String| {
+            name.is_empty() || name.contains(is_out_of_sheet_name) || name.starts_with('\'') || name.ends_with('\'') || size(name) > MAX_SHEET_NAME
+        };
+        if !self.sheets.iter().any(is_wrong) {
+            return;
+        }
+        let mut taken: HashSet<String> = self.sheets.iter().map(|name| name.to_lowercase()).collect();
+        for (i, name) in self.sheets.iter_mut().enumerate() {
+            if !is_wrong(name) {
+                continue;
+            }
+            let plain = if name.is_empty() { format!("Sheet{}", i + 1) } else { name.replace(is_out_of_sheet_name, "_") };
+            let plain = plain.trim_matches('\'');
+            let plain = if plain.is_empty() { "_" } else { plain };
+            let mut new = cut(plain, MAX_SHEET_NAME).trim_end_matches('\'').to_string();
+            let mut number = 1;
+            while !taken.insert(new.to_lowercase()) {
+                number += 1;
+                let end = format!("~{number}");
+                new = format!("{}{end}", cut(plain, MAX_SHEET_NAME - end.len()));
+            }
+            self.renamed_sheets.insert(i, std::mem::replace(name, new));
+        }
+    }
+
+    /// `#TAX2010`, or `#Sheet1!TAX2010`: a link to a name. Or to a sheet with another name now
     pub fn renamed_link(&self, link: String) -> String {
-        if self.renamed.is_empty() || !link.starts_with('#') {
+        if (self.renamed.is_empty() && self.renamed_sheets.is_empty()) || !link.starts_with('#') {
             return link;
         }
         let (place, name) = link.split_at(link.rfind('!').unwrap_or(0) + 1);
-        match self.renamed.get(&name.to_lowercase()) {
-            Some(name) => format!("{place}{name}"),
-            None => link,
+        let name = self.renamed.get(&name.to_lowercase()).map_or(name, String::as_str);
+        let old = place[1..].trim_end_matches('!');
+        let old = old.strip_prefix('\'').and_then(|old| old.strip_suffix('\'')).map_or_else(|| old.to_string(), |old| old.replace("''", "'"));
+        let is_it = |(_, was): &(&usize, &String)| !old.is_empty() && was.to_lowercase() == old.to_lowercase();
+        match self.renamed_sheets.iter().find(is_it).and_then(|(at, _)| i16::try_from(*at).ok()) {
+            Some(at) => format!("#{}{name}", self.prefix(at, at)),
+            None => format!("{place}{name}"),
         }
     }
 
@@ -164,6 +202,37 @@ fn is_cell(name: &str) -> bool {
     upper.strip_prefix('R').and_then(|rest| rest.split_once('C')).is_some_and(|(row, col)| {
         (row.is_empty() || is_in(row, MAX_ROWS)) && (col.is_empty() || is_in(col, MAX_COLS))
     })
+}
+
+const MAX_SHEET_NAME: usize = 31;
+
+fn is_out_of_sheet_name(c: char) -> bool {
+    matches!(c, '*' | '?' | ':' | '/' | '\\' | '[' | ']')
+}
+
+/// How long Excel and JavaScript say that it is
+pub fn size(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The first `max` letters, as `size` counts them
+fn cut(text: &str, max: usize) -> &str {
+    let mut left = max;
+    let end = text.char_indices().find(|(_, c)| {
+        let is_in = c.len_utf16() <= left;
+        left = left.saturating_sub(c.len_utf16());
+        !is_in
+    });
+    &text[..end.map_or(text.len(), |(at, _)| at)]
+}
+
+fn is_in_name(c: char) -> bool {
+    if c.is_ascii() { c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?') } else { !c.is_whitespace() && !c.is_control() }
+}
+
+/// If Excel takes this name. One of a cell is not looked at here
+fn is_known_name(name: &str) -> bool {
+    name.chars().all(is_in_name) && name.chars().next().is_some_and(|c| !c.is_ascii_digit() && !matches!(c, '.' | '?'))
 }
 
 /// Check if Excel quotes a sheet name in a formula.
@@ -239,6 +308,8 @@ pub struct Decoder<'c> {
     context: &'c Context,
     /// the cell of the formula: the references of a shared formula start from it
     anchor: (u16, u16),
+    /// the formula of a name, where a cell without a sheet is one of the sheet that uses the name: `!A1`
+    is_name: bool,
     out: String,
     /// where each operand starts in `out`
     stack: Vec<usize>,
@@ -248,9 +319,19 @@ pub struct Decoder<'c> {
 
 /// `extra` is what comes after the tokens: the values of the array constants
 pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
+    read(context, tokens, extra, anchor, false)
+}
+
+/// The same for a name. Excel repairs a file where a cell in it says no sheet
+pub fn decode_name(context: &Context, tokens: &[u8], extra: &[u8]) -> Result<String> {
+    read(context, tokens, extra, (0, 0), true)
+}
+
+fn read(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16), is_name: bool) -> Result<String> {
     let mut decoder = Decoder {
         context,
         anchor,
+        is_name,
         out: String::with_capacity(tokens.len() * 2),
         stack: Vec::new(),
         spaces: Spaces::default(),
@@ -398,11 +479,13 @@ impl Decoder<'_> {
             }
             0x24 | 0x2c => {
                 self.operand();
+                self.push_active();
                 let cell = self.cell(tokens, id == 0x2c)?;
                 self.push_cell(cell);
             }
             0x25 | 0x2d => {
                 self.operand();
+                self.push_active();
                 self.area(tokens, id == 0x2d)?;
             }
             // the bytes of these are the size of what comes next, which is there as usual
@@ -435,6 +518,7 @@ impl Decoder<'_> {
                 self.operand();
                 let prefix = self.sheets(tokens)?;
                 self.out.push_str(&prefix);
+                let start = self.out.len();
                 match id {
                     0x3a => {
                         let cell = self.cell(tokens, false)?;
@@ -448,10 +532,12 @@ impl Decoder<'_> {
                             (_, true) => 8,
                             (_, false) => 6,
                         })?;
-                        if !prefix.starts_with('#') {
-                            self.out.push_str("#REF!");
-                        }
+                        self.out.push_str("#REF!");
                     }
+                }
+                // the sheet is gone, and Excel does not open #REF!$A$1
+                if prefix.starts_with('#') {
+                    self.out.truncate(start);
                 }
             }
             _ => return Err(Why::Unknown),
@@ -576,6 +662,12 @@ impl Decoder<'_> {
             self.out.push('$');
         }
         let _ = write!(self.out, "{}", u32::from(cell.row) + 1);
+    }
+
+    fn push_active(&mut self) {
+        if self.is_name {
+            self.out.push('!');
+        }
     }
 
     fn push_cell(&mut self, cell: Cell) {

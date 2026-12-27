@@ -1,0 +1,102 @@
+// Files that Excel opens, and that came out of oxcel so that Excel had to repair them. Each one is as a program wrote it
+const {Readable} = require('stream');
+const {load, write, loadAll, byType} = require('./kept');
+const {patch, xmlOf, SHEET} = require('./patch');
+
+const ExcelJS = verquire('exceljs');
+
+const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const APP = 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties';
+const STYLES = 'xl/styles.xml';
+
+const simple = async (changes, fill = sheet => sheet.addRow([1])) => {
+  const wb = new ExcelJS.Workbook();
+  fill(wb.addWorksheet('a'));
+  return patch(await wb.xlsx.writeBuffer(), changes);
+};
+
+describe('what Excel had to repair', () => {
+  it('the version of a program with a prefix that the new file does not have', async () => {
+    const app = `<ap:Properties xmlns:ap="${APP}"><ap:Application>Other</ap:Application><ap:AppVersion>15.0300</ap:AppVersion></ap:Properties>`;
+    const text = await xmlOf(await load(await simple({'docProps/app.xml': () => app})), 'docProps/app.xml');
+    expect(text).to.include('<AppVersion>15.0300</AppVersion>').and.not.include('ap:');
+  });
+
+  it('a sheet whose rel has another prefix, and it was not in the workbook', async () => {
+    const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const other = xml => xml.replace(/ r:id="/g, ` xmlns:d3p1="${REL}" d3p1:id="`);
+    const buffer = await simple({'xl/workbook.xml': other, [SHEET]: other}, sheet => {
+      sheet.addTable({name: 'T', ref: 'A1', columns: [{name: 'x'}], rows: [[1]]});
+      sheet.getCell('D1').value = {text: 'x', hyperlink: 'https://example.com/'};
+    });
+    const wb = await load(buffer);
+    expect(wb.warnings).to.deep.equal([]);
+    expect(wb.worksheets.map(({name}) => name)).to.deep.equal(['a']);
+    expect(wb.worksheets[0].getTable('T').name).to.equal('T');
+    expect(wb.worksheets[0].getCell('D1').hyperlink).to.equal('https://example.com/');
+  });
+
+  describe('pivot tables', () => {
+    const RELS = 'xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels';
+    const files = file => byType(file, /pivotTable\+xml|pivotCacheDefinition\+xml/);
+
+    it('with a rel that says nothing, as Google Sheets writes it', async () => {
+      const usual = files(await write(await loadAll()));
+      const wb = await loadAll(parts => {
+        parts[RELS] = parts[RELS].replace('</Relationships>', '<Relationship Type="x" TargetMode="External"/></Relationships>');
+      });
+      expect(files(await write(wb))).to.deep.equal(usual);
+      expect(usual).to.have.length.above(1);
+    });
+
+    it('without their data, which stayed as a table of nothing', async () => {
+      const wb = await loadAll(parts => {
+        delete parts['xl/pivotCache/pivotCacheDefinition1.xml'];
+        delete parts[RELS];
+      });
+      expect(wb.warnings).to.have.length.above(0);
+      const file = await write(wb);
+      expect(byType(file, /pivotTable\+xml/).filter(name => !file.text(name.replace(/[^/]*$/, '_rels/$&.rels')).includes('pivotCacheDefinition'))).to.deep.equal([]);
+      expect(file.names.filter(name => /pivotCacheDefinition1\.xml$/.test(name))).to.deep.equal([]);
+    });
+  });
+
+  describe('formats in two forms', () => {
+    const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+    const HANCOM = 'http://schemas.haansoft.com/office/spreadsheet/8.0';
+    const EXCEL = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main';
+    const both = (space, choice, fallback) =>
+      `<mc:AlternateContent xmlns:mc="${MC}"><mc:Choice xmlns:p="${space}" Requires="p">${choice}</mc:Choice>` +
+      `${fallback === undefined ? '' : `<mc:Fallback>${fallback}</mc:Fallback>`}</mc:AlternateContent>`;
+    const font = (name, more = '') => `<font><sz val="11"/><name val="${name}"/>${more}</font>`;
+    const dxf = color => `<dxf><font><color rgb="${color}"/></font></dxf>`;
+    const sheet = `<styleSheet xmlns="${MAIN}">
+      <fonts count="4">${font('A')}${both(HANCOM, font('no', '<p:size val="1"/>'), font('B'))}${both(EXCEL, font('C'), font('no'))}${font('D')}</fonts>
+      <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${both(HANCOM, '<fill/>', '<fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill>')}</fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${both(HANCOM, '<xf/>', '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>')}<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>
+      <dxfs count="2">${both(HANCOM, dxf('FF111111'), dxf('FF222222'))}${dxf('FF333333')}</dxfs>
+      <tableStyles count="1"><tableStyle name="x" pivot="0" count="1"><tableStyleElement type="headerRow" dxfId="1"/></tableStyle></tableStyles></styleSheet>`;
+    const cells = '<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>1</v></c><c r="C1" s="2"><v>1</v></c><c r="D1" s="3"><v>1</v></c></row></sheetData>';
+    const file = () => simple({[STYLES]: () => sheet, [SHEET]: xml => xml.replace(/<sheetData>.*<\/sheetData>/, cells)});
+
+    it('have the one that Excel takes', async () => {
+      const wb = await load(await file());
+      const row = wb.worksheets[0].getRow(1);
+      expect([2, 3, 4].map(n => row.getCell(n).font.name)).to.deep.equal(['B', 'C', 'D']);
+      expect(row.getCell(2).fill.fgColor).to.deep.equal({argb: 'FF00FF00'});
+      const text = await xmlOf(wb, STYLES);
+      const [, list] = /<dxfs count="2">(.*)<\/dxfs>/.exec(text);
+      expect(list.match(/rgb="\w+"/g)).to.deep.equal(['rgb="FF222222"', 'rgb="FF333333"']);
+      expect(text).to.include('dxfId="1"').and.not.include('AlternateContent');
+    });
+
+    it('and so have those of a stream', async () => {
+      const names = [];
+      const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([await file()]), {worksheets: 'emit', styles: 'cache'});
+      for await (const worksheet of reader) for await (const row of worksheet) row.eachCell(({style}) => names.push((style.font || {}).name));
+      expect(names).to.deep.equal([undefined, 'B', 'C', 'D']);
+    });
+  });
+});

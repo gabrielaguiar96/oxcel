@@ -427,6 +427,7 @@ fn globals<'a>(
             books: Vec::new(),
             sheet_refs: Vec::new(),
             renamed: HashMap::new(),
+            renamed_sheets: HashMap::new(),
             gone: HashSet::new(),
         },
         bounds: Vec::new(),
@@ -607,6 +608,7 @@ fn globals<'a>(
     let names = &g.names;
     // the name of a macro of VBA is in its code
     g.context.rename(|i| names.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
+    g.context.rename_sheets();
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
@@ -695,6 +697,9 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     Some(())
 }
 
+/// The letters that Excel takes in a cell. Some programs write more
+const MAX_TEXT: usize = 32_767;
+
 /// All the texts of the cells
 fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
     // the counts at the start are often wrong
@@ -708,6 +713,9 @@ fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
         let runs = if flags & 8 != 0 { need(reader.u16(), what)? } else { 0 };
         let extra = if flags & 4 != 0 { need(reader.u32(), what)? } else { 0 };
         need(reader.wide(usize::from(count), flags & 1 != 0, &mut text), what)?;
+        if text.len() > MAX_TEXT && formula::size(&text) > MAX_TEXT {
+            g.not_read.add("longTexts", 1);
+        }
         let index = budget.push(&mut g.strings, &text)?;
         if runs > 0 {
             budget.spend(usize::from(runs) * 100)?;
@@ -776,7 +784,7 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         if i > 0 {
             meta.push(',');
         }
-        let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0));
+        let text = formula::decode_name(&g.context, name.tokens, name.extra);
         let own = &g.context.names[i];
         budget.spend(own.len() + text.as_ref().map_or(0, String::len) + 64)?;
         meta.push('[');
@@ -958,6 +966,11 @@ fn sheet<'a>(
     let mut meta = String::from("{\"name\":");
     quote(&g.context.sheets[index], &mut meta);
     let _ = write!(meta, ",\"index\":{index},\"state\":{}", bound.state);
+    if let Some(was) = g.context.renamed_sheets.get(&index) {
+        budget.spend(was.len())?;
+        meta.push_str(",\"was\":");
+        quote(was, &mut meta);
+    }
 
     let mut not_read = NotRead::default();
     let mut cells = Cells {
