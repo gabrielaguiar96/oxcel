@@ -18,6 +18,7 @@ use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_macros;
+use crate::xls_password;
 use crate::xls_props;
 use crate::xls_records::{is_impossible, is_of_cells, is_strange, least, size_of, Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
@@ -341,9 +342,10 @@ fn budget(input: &[u8], limits: Limits) -> Budget {
 fn with_stream<T>(input: &[u8], may_lack: bool, work: impl FnOnce(&[u8], Option<&Container>) -> Result<T>) -> Result<T> {
     if !input.starts_with(&MAGIC) {
         // some old programs write the records without a container, and only one sheet
-        return work(input, None).map_err(|fail| in_stream(fail, "Workbook"));
+        let open = xls_password::open(input);
+        return work(open.as_ref().map_or(input, |open| &open.stream), None).map_err(|fail| in_stream(fail, "Workbook"));
     }
-    let container = match Container::open(input) {
+    let mut container = match Container::open(input) {
         Some(container) => container,
         None => return without_list(input, may_lack, work, "the list of its parts is wrong"),
     };
@@ -357,7 +359,11 @@ fn with_stream<T>(input: &[u8], may_lack: bool, work: impl FnOnce(&[u8], Option<
         return error("The file is not a workbook of Excel. It may be a document of another old Office program");
     };
     let stream = if may_lack { container.read_left(entry) } else { container.read(entry) };
-    work(&stream, Some(&container)).map_err(|fail| in_stream(fail, name))
+    let Some(open) = xls_password::open(&stream) else {
+        return work(&stream, Some(&container)).map_err(|fail| in_stream(fail, name));
+    };
+    container.others = open.key.map_or(Vec::new(), |key| xls_props::hidden(&container, &key));
+    work(&open.stream, Some(&container)).map_err(|fail| in_stream(fail, name))
 }
 
 /// The list of the parts is often at the end of the file, and the workbook before it
@@ -368,7 +374,10 @@ fn without_list<T>(input: &[u8], may_lack: bool, work: impl FnOnce(&[u8], Option
         newest.or_else(|| Container::search(input, is_workbook))
     };
     match may_lack.then(search).flatten() {
-        Some(stream) => work(&stream, None).map_err(|fail| in_stream(fail, "Workbook")),
+        Some(stream) => {
+            let open = xls_password::open(&stream);
+            work(open.as_ref().map_or(&stream, |open| &open.stream), None).map_err(|fail| in_stream(fail, "Workbook"))
+        }
         None => damaged(why),
     }
 }
@@ -461,6 +470,7 @@ fn workbook(
             globals.not_read.add("macros", 1);
         }
         attached = xls_props::attached(container, budget)?;
+        globals.not_read.add("properties", container.others.iter().filter(|(_, bytes)| bytes.is_empty()).count());
     }
     let mut sheets = Vec::new();
     // each sheet has a part of the stream for itself. If they say something else, the same bytes
@@ -745,7 +755,7 @@ fn globals<'a>(
         match r.kind {
             EOF if !r.data.is_empty() => return damaged(WRONG_END),
             EOF => break,
-            0x002f => return error("The file has a password, or its workbook is protected, so it is encrypted. Remove the password or the protection and try again"),
+            0x002f => return error("The file has a password. Remove the password and try again"),
             0x0042 => {
                 has_page = true;
                 let page = r.u16(0);

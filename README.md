@@ -154,7 +154,7 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 - **Not everything that is lost has a warning yet.** These have none: the paper, margins and header that a chart in a sheet has for when it is printed alone, and whether a sheet that is a chart fills its page. A picture of Excel 97 to 2003 loses the color behind it and its shadow. There may be more that we do not know of, so look at the new file before you throw the old one away.
 - As with an `.xlsx`, the saved file has Calibri 11 as its default font, and Excel measures the columns with that font. So if the default font of the old file is wider, its columns come out narrower.
 - **A damaged file** opens if its data is there, as with an `.xlsx`. A bad piece of a drawing, a chart, a comment, a rule, a name, a format, a row or the setup of the paper is left out, and `workbook.warnings` says so. A sheet that is not where the file says is found. If a cell, its number format, the texts of the cells or the end of a sheet are not whole, you get an error, because data that is missing must not look like data that was never there. It says the sheet, and the cell if it is known: `The .xls file is damaged or incomplete: a cell is cut, in the cell B7 of the sheet "Sales"`. `error.part` is `Workbook/Sales`, or `Workbook` if it is about all of the sheets. If you want what is left of it, see [What is left of a damaged file](#what-is-left-of-a-damaged-file).
-- A file with a password gives an error, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
+- **A workbook that is protected** is encrypted by Excel, with a password that Excel tries by itself, so nobody is asked for one. Such an `.xls` opens here too, and the new file has the same protection but is not encrypted. A file with any other password gives an error. So does each `.xlsx` that is encrypted, and so do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
 - Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
 
 ## What is left of a damaged file
@@ -172,7 +172,7 @@ workbook.warnings.filter(({feature}) => feature === 'incomplete').forEach(consol
 - `cells` has the cells before `lastCell` that are not whole: the first 1,000 of each sheet, and 100,000 of a file. **The value is `null`** if it is not there. **A number whose format is lost is a plain number**, also if it was a date. The texts and the number formats of an `.xlsx` are in parts of their own, and Excel writes these after the sheets. So a file that ends too early often has numbers and no texts.
 - A sheet that is lost is there without cells, with its warning.
 - No value of an `.xlsx` is a guess. A part of it whose bytes are not those that somebody wrote is lost as a whole, because nobody knows which of them are wrong. But that check is only for a file that does not open without the option: one that still opens, with another byte in a value, gives that other value and no warning. An `.xls` has no such check at all: there, a byte that is wrong inside a number gives another number, with or without this option. And if an `.xls` lost the table that says where its pieces are, they are read one after the other, as Excel almost always writes them.
-- It is still an error if no value is left, if the file has a password or goes over a limit, or if the part with the names of the sheets is lost. Excel writes that part at the start of an `.xlsx`, but LibreOffice, openpyxl and others write it near the end, so little can be done for a file of theirs that ends too early.
+- It is still an error if no value is left, if the file has a password that is not the one of Excel, if it goes over a limit, or if the part with the names of the sheets is lost. Excel writes that part at the start of an `.xlsx`, but LibreOffice, openpyxl and others write it near the end, so little can be done for a file of theirs that ends too early.
 - It changes nothing for a file that opens without it, and takes no time there. `readRows` and `listSheets` have it too. The browser and `WorkbookReader` (streaming) do not.
 - If you save the workbook, the new file is a good one, and nothing in it says what was lost.
 
@@ -237,7 +237,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_TIMEOUT` | It took longer than `timeoutMs` |
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
 | `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for, or that sheet has no rows |
-| `OXCEL_PASSWORD` | It has a password |
+| `OXCEL_PASSWORD` | It has a password, and not the one that Excel tries by itself on an `.xls` |
 | `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word. The message says if it is an .ods, an .xlsb, a web page with the name of an .xls, or a CSV without `format` |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
 | `OXCEL_BUSY` | There was no turn for it in `timeoutMs` |

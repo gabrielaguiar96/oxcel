@@ -52,6 +52,8 @@ pub struct Container<'a> {
     /// workbook of its own
     pub entries: Vec<usize>,
     all: Vec<Entry>,
+    /// Streams that were in another one, because of a password. Empty: it is not there, or damaged
+    pub others: Vec<(&'static str, Vec<u8>)>,
 }
 
 impl Entry {
@@ -263,12 +265,21 @@ impl<'a> Container<'a> {
             is_whole,
             entries,
             all,
+            others: Vec::new(),
         })
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
         let mut entries = self.entries.iter().map(|id| &self.all[*id]);
         entries.find(|entry| entry.name.eq_ignore_ascii_case(name))
+    }
+
+    /// the bytes of a stream with this name
+    pub fn stream(&self, name: &str) -> Option<Cow<'_, [u8]>> {
+        match self.others.iter().find(|(other, bytes)| *other == name && !bytes.is_empty()) {
+            Some((_, bytes)) => Some(Cow::Borrowed(bytes)),
+            None => Some(self.read(self.find(name)?)),
+        }
     }
 
     /// what is in a folder
