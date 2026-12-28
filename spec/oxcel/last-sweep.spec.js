@@ -708,6 +708,21 @@ describe('the last things that a file lost', () => {
     expect(JSON.parse(result)).to.deep.equal([false]);
   });
 
+  it('does not load the code that makes files to read one', async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('S').addRow([1, 'a']);
+    const script = `
+      const ExcelJS = require('./excel');
+      const book = new ExcelJS.Workbook();
+      book.xlsx.load(Buffer.from(process.argv[1], 'base64')).then(() => {
+        const files = Object.keys(require.cache).map(file => file.replace(/\\\\/g, '/'));
+        console.log(files.filter(file => /\\/lib\\/.*writer[.]js$/.test(file)).length, files.some(file => file.endsWith('/lib/xlsx/xlsx.js')));
+      });`;
+    const args = ['-e', script, Buffer.from(await wb.xlsx.writeBuffer()).toString('base64')];
+    const result = execFileSync(process.execPath, args, {cwd: path.join(__dirname, '../..'), encoding: 'utf8'});
+    expect(result.trim()).to.equal('0 true');
+  });
+
   it('does not keep the text of a file for one shared formula of it', () => {
     const script = `
       const ExcelJS = require('./excel');
