@@ -66,7 +66,7 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
       expect(consolidationIn(parts)).to.match(/^<dataConsolidate[^>]* function="average" leftLabels="1" topLabels="1" link="1" ?><dataRefs count="9">/);
       expect(refsOf(parts)).to.deep.equal([
         'ref="A1:C5" sheet="My &amp; data"',
-        'ref="B4" sheet="sheet1"',
+        'ref="B4" sheet="Sheet1"',
         'ref="B:C" sheet="Sheet1"',
         'ref="B1:C16384" sheet="Sheet1"',
         'ref="A1:B10" sheet="North" r:id',
@@ -102,6 +102,18 @@ const builtIn = (id, file) => record(0x1b5, u8(id, 0, 0, 0), ...(file ? [X.text1
       sheet.name = 'New';
     });
     for (const parts of all) expect(refsOf(parts)).to.deep.equal(['ref="B6:C10" sheet="New"', 'ref="A5:B9" sheet="Sheet1" r:id', 'ref="C:D" sheet="New"']);
+  });
+
+  it('has the new names of a sheet and of a name that Excel cannot have', async () => {
+    const tokens = cat(u8(0x3b), u16(0, 0, 3, 0, 2));
+    const name = record(0x18, u16(0), u8(0, 7), u16(tokens.length, 0, 0), u8(0, 0, 0, 0), X.characters('TAX2010'), tokens);
+    const after = [record(0x1ae, u16(3, 0x401)), record(0x17, u16(1, 0, 0, 0)), name];
+    const records = [how(8, 0, 0, 0), range(0, 4, 0, 2, '\u0002a[1]'), named('Tax2010')];
+    const {lost, all, workbook} = await save(fileOf(records, {after, more: [{name: 'A[1]', records: []}]}));
+    const now = workbook.worksheets[2].name;
+    expect(now).not.to.equal('A[1]');
+    expect(lost.map(([feature]) => feature)).not.to.include('consolidation');
+    for (const parts of all) expect(refsOf(parts)).to.deep.equal([`ref="A1:C5" sheet="${now}"`, 'name="_TAX2010"']);
   });
 
   it('is there in Excel 5.0', async () => {

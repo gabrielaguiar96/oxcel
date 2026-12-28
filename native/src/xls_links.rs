@@ -141,9 +141,8 @@ impl Links {
                 let Ok(path) = context.string(&mut reader, false) else {
                     return Ok(book);
                 };
-                // one that no formula uses any more, or the sheet of the formula
                 if matches!(&*path, "" | " " | "\0") {
-                    book.source = Source::Unused;
+                    book.source = if path == "\0" { Source::Same } else { Source::Unused };
                     return Ok(book);
                 }
                 let count = usize::from(r.u16(0).unwrap_or(0));
@@ -178,6 +177,7 @@ impl Links {
         match r.u8(1) {
             Some(0x3a) => book.source = Source::AddIn,
             Some(0x02 | 0x03) => book.source = Source::Own,
+            Some(0x00) => book.source = Source::Same,
             _ => {
                 let Ok(mut path) = context.string(&mut r.reader(0), true) else {
                     return Ok(book);
@@ -210,15 +210,16 @@ impl Links {
         Ok(book)
     }
 
-    /// A name of the last book, or an item of a program
-    pub fn name(&mut self, context: &mut Context, r: &Record, budget: &mut Budget) -> Result<()> {
+    /// A name of the last book, or an item of a program. False if its values are not whole
+    pub fn name(&mut self, context: &mut Context, r: &Record, budget: &mut Budget) -> Result<bool> {
         let Some(book) = context.books.last() else {
-            return Ok(());
+            return Ok(true);
         };
+        let mut is_whole = true;
         let mut reader = r.reader(6);
         let mut text = match context.string(&mut reader, true) {
             Ok(text) => text,
-            Err(Fail::Error(_)) => String::new(),
+            Err(Fail::Error(_) | Fail::Damaged(_)) => String::new(),
             Err(other) => return Err(other),
         };
         budget.spend(text.len() * 2 + VALUE_SIZE)?;
@@ -233,13 +234,15 @@ impl Links {
                 quote(&text, &mut link.names);
                 let _ = write!(link.names, ",{flags}");
                 link.is_ole |= flags & 0x10 != 0;
-                // the last values, if there are some. An .xlsx has no place for those of a document
-                if flags & 0x18 == 0 && !reader.is_end() {
+                // the last values, if there are some
+                if flags & 0x08 == 0 && !reader.is_end() {
+                    is_whole = false;
                     if let (Some(cols), Some(rows)) = (reader.u8(), reader.u16()) {
                         let (rows, cols) = (usize::from(rows) + 1, usize::from(cols) + 1);
                         let start = link.names.len();
                         let _ = write!(link.names, ",{rows},{cols},");
-                        if !values(context, &mut reader, rows * cols, budget, &mut link.names)? {
+                        is_whole = values(context, &mut reader, rows * cols, budget, &mut link.names)?;
+                        if !is_whole {
                             link.names.truncate(start);
                         }
                     }
@@ -266,7 +269,7 @@ impl Links {
             book.names.push(text);
             book.scopes.push(scope);
         }
-        Ok(())
+        Ok(is_whole)
     }
 
     /// the sheet whose values come next

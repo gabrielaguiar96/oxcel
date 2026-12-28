@@ -175,7 +175,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         C1: '\'[1]It\'\'s 3\'!A1',
         D1: '[2]Sheet1!A1',
         E1: 'Sheet1!A1',
-        F1: '#REF!A1',
+        F1: '#REF!',
         A2: '[1]!Total',
         B2: '\'[1]It\'\'s 3\'!Local',
       };
@@ -312,7 +312,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(again.warnings).to.deep.equal([]);
     });
 
-    it('reads a link to a document of another program (OLE), and says what it leaves out', async () => {
+    it('reads a link to a document of another program (OLE), with its last values', async () => {
       const item = (text, flags, more = u8()) => record(0x23, u16(flags), u32(7), X.text8(text), more);
       const values = cat(u8(0), u16(0), u8(1), f64(5));
       const places = {
@@ -325,13 +325,40 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         const globals = [...styles, book(`Word.Document.8\x03${place}`), item('!OLE_LINK1', 0x8012, values), refs([0, 0xfffe, 0xfffe])];
         const {workbook, link, texts, again} = await save(X.file([X.formula(0, 0, nameOf(0, 1), {result: 5})], {globals}));
         expect(workbook.worksheets[0].getCell('A1').value).to.deep.equal({formula: '[1]!\'!OLE_LINK1\'', result: 5});
-        expect(link).to.match(/<oleLink xmlns:r="[^"]*" r:id="rId1" progId="Word.Document.8"><oleItems><oleItem name="!OLE_LINK1" icon="1" advise="1"\/><\/oleItems><\/oleLink>/);
+        expect(link).to.match(/<oleLink xmlns:r="[^"]*" r:id="rId1" progId="Word.Document.8"><oleItems><mc:AlternateContent /);
+        const about = 'name="!OLE_LINK1" icon="1" advise="1"';
+        expect(link).to.contain(`<mc:Choice Requires="x14"><x14:oleItem ${about}><x14:values rows="1" cols="1"><value t="n"><val>5</val></value></x14:values></x14:oleItem></mc:Choice>`);
+        // Excel 2007 does not know the values
+        expect(link).to.contain(`<mc:Fallback><oleItem ${about}/></mc:Fallback></mc:AlternateContent></oleItems></oleLink>`);
         const rels = texts['xl/externalLinks/_rels/externalLink1.xml.rels'];
         expect(rels).to.contain(`/relationships/oleObject" Target="${target}" TargetMode="External"`);
-        expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 1]]);
+        expect(warningsOf(workbook)).to.deep.equal([]);
         expect(formulasOf(again)).to.deep.equal(formulasOf(workbook));
         expect(again.warnings).to.deep.equal([]);
       }
+    });
+
+    it('says that the values of a document are cut, or that Excel had a copy of it', async () => {
+      const values = cat(u8(1), u16(1), ...[1, 2, 3, 4].map(value => cat(u8(1), f64(value))));
+      const linkOf = async (bytes, streams = {}) => {
+        const item = record(0x23, u16(0x10), u32(7), X.text8('all'), bytes);
+        const globals = [...styles, book('Word.Document.8\x03a.doc'), item, refs([0, 0xfffe, 0xfffe])];
+        const Workbook = X.stream({sheets: [{name: 'Sheet1', records: [X.formula(0, 0, nameOf(0, 1), {result: 5})]}], globals});
+        return save(X.container({Workbook, ...streams}));
+      };
+      const whole = await linkOf(values);
+      expect(warningsOf(whole.workbook)).to.deep.equal([]);
+      expect(whole.link).to.match(/<x14:values rows="2" cols="2">(<value t="n"><val>\d<\/val><\/value>){4}<\/x14:values>/);
+      for (const size of [1, 5, values.length - 1]) {
+        const {workbook, link, again} = await linkOf(values.subarray(0, size));
+        expect(warningsOf(workbook)).to.deep.equal([['externalValues', 1]]);
+        expect(link).to.contain('<oleItems><oleItem name="all"/></oleItems>');
+        expect(warningsOf(again)).to.deep.equal([]);
+      }
+      const copies = {LNK00000007: {Contents: u8(1)}, LNK0000000A: {Contents: u8(1)}, LNKS: {Contents: u8(1)}, LNK00000009: u8(1)};
+      const {workbook, again} = await linkOf(values, copies);
+      expect(warningsOf(workbook)).to.deep.equal([['externalDocuments', 2]]);
+      expect(warningsOf(again)).to.deep.equal([]);
     });
 
     it('a sheet does not have a name that is too long', async () => {
@@ -403,7 +430,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       it('a workbook that nothing uses any more is not one', async () => {
         const globals = [...styles, book(' ', 'Sheet1'), book('\x01a.xls', 'Sheet1'), refs([0, 0, 0], [1, 0, 0])];
         const {workbook, texts} = await save(X.file([X.formula(0, 0, cellOf(0, 0, 0)), X.formula(1, 0, cellOf(1, 0, 0))], {globals}));
-        expect(formulasOf(workbook)).to.deep.equal({A1: '#REF!$A$1', A2: '[1]Sheet1!$A$1'});
+        expect(formulasOf(workbook)).to.deep.equal({A1: '#REF!', A2: '[1]Sheet1!$A$1'});
         expect(linksOf(texts)).to.have.length(1);
         expect(workbook.warnings).to.deep.equal([]);
       });
@@ -488,6 +515,35 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       const {workbook, sheet} = await save(X.file([X.label(0, 0, 'a'), link([0, 0, 0, 0xff00]), link([0, 0, 0xff00, 0xff00]), link([0xffff, 0xffff, 255, 255]), link([3, 2, 0, 0]), tip([3, 2, 0, 0], 'of no cell')]));
       expect(warningsOf(workbook)).to.deep.equal([['hyperlinks', 3]]);
       expect(listOf(sheet)).to.deep.equal([['IV65536', undefined]]);
+    });
+
+    it('is the last one if a cell has more, with a warning', async () => {
+      const [one, two] = ['https://example.com/1', 'https://example.com/2'];
+      const blank = (row, col) => record(0x201, u16(row, col, 0));
+      const records = [
+        X.label(0, 0, 'a'),
+        X.formula(1, 0, cat(u8(0x1e), u16(5)), {result: 5}),
+        X.label(4, 1, 'b'),
+        X.label(5, 1, 'c'),
+        X.label(9, 0, 'd'),
+        blank(9, 1),
+        record(0xe5, u16(1, 9, 9, 0, 1)),
+      ];
+      const linksOfFile = [
+        // a text
+        ...[link([0, 0, 0, 0], one), link([0, 0, 0, 0], two), link([0, 0, 0, 0])],
+        // a formula, a cell that is not there and one under a merged one
+        ...[[1, 1, 0, 0], [2, 2, 0, 0], [9, 9, 1, 1]].flatMap(place => [link(place, one), link(place, two)]),
+        // a cell of many
+        ...[link([4, 6, 1, 1], one), link([5, 5, 1, 1], two)],
+        // the same one again, but the last has another text
+        ...[link([7, 7, 0, 0]), link([7, 7, 0, 0]), link([8, 8, 0, 0]), link([8, 8, 0, 0]), tip([8, 8, 0, 0], 'text')],
+      ];
+      const {workbook, sheet} = await save(X.file([...records, ...linksOfFile]));
+      expect(warningsOf(workbook)).to.deep.equal([['overlappingHyperlinks', 7]]);
+      const [{hyperlink}, b, c] = ['A1', 'B5', 'B6'].map(address => workbook.worksheets[0].getCell(address).value);
+      expect([hyperlink, b.hyperlink, c.hyperlink]).to.deep.equal([PAGE, one, two]);
+      expect(listOf(sheet).map(([ref]) => ref).sort()).to.deep.equal(['A1', 'A2', 'A3', 'A8', 'A9', 'B10', 'B5', 'B6', 'B7']);
     });
 
     it('of a cell under a merged one is there too', async () => {

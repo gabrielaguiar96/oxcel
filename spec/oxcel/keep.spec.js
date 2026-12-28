@@ -214,6 +214,43 @@ describe('notes, conversations and controls of a file', function() {
   });
 });
 
+describe('many sheets that are almost the same', function() {
+  this.timeout(20000);
+
+  // more than there is a list for in keep/xml.js, and some are the same
+  const COUNT = 50;
+  const own = i => `<ignoredErrors><ignoredError sqref="A${10 + (i % 40)}" numberStoredAsText="1"/></ignoredErrors>`;
+  const make = async () => {
+    const wb = new ExcelJS.Workbook();
+    for (let i = 0; i < COUNT; i++) wb.addWorksheet(`Sheet ${10 + i}`).getCell('A1').value = i;
+    const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+    for (let i = 0; i < COUNT; i++) {
+      const name = `xl/worksheets/sheet${i + 1}.xml`;
+      const text = await zip.file(name).async('string');
+      zip.file(name, text.replace('</worksheet>', `${own(i)}</worksheet>`));
+    }
+    return zip.generateAsync({type: 'nodebuffer'});
+  };
+  const ownOf = async buffer => {
+    const zip = await JSZip.loadAsync(buffer);
+    const texts = await Promise.all(Array.from({length: COUNT}, (_, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`).async('string')));
+    return texts.map(text => (/<ignoredErrors>.*<\/ignoredErrors>/.exec(text) || [])[0]);
+  };
+
+  it('keep what each one has, also when two files are read at once', async () => {
+    const file = await make();
+    const each = Array.from({length: COUNT}, (_, i) => own(i));
+    expect(await ownOf(file)).to.deep.equal(each);
+    const books = await Promise.all([0, 1, 2].map(async () => {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(file);
+      return wb;
+    }));
+    for (const wb of books) expect(await ownOf(await wb.xlsx.writeBuffer())).to.deep.equal(each);
+    expect(verquire('xlsx/keep/xml').indexes.places).to.equal(undefined);
+  });
+});
+
 describe('sheets, rows and columns that change', function() {
   this.timeout(20000);
 
@@ -542,6 +579,204 @@ describe('a bad file with much to keep', function() {
   });
 });
 
+describe('a sheet with macros of Excel 4.0', function() {
+  this.timeout(20000);
+  const RICH = '<r><t xml:space="preserve">one </t></r><r><rPr><b/></rPr><t>two</t></r>';
+  const cells = [
+    '<cols><col min="1" max="1" width="30" style="2" customWidth="1"/></cols>',
+    '<sheetData><row r="1" s="2" customFormat="1"><c r="A1" s="2" t="s"><v>3</v></c><c r="B1" t="s"><v>2</v></c><c r="C1" t="s"><v>3</v></c></row>',
+    '<row r="2"><c r="A2" s="1"><f>ALERT(Data!A2,2)</f><v>3</v></c><c r="B2" s="99"><v>3</v></c><c r="C2" t="str"><v>3</v></c></row></sheetData>',
+  ].join('');
+  const read = () =>
+    loadAll(parts => {
+      replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', cells);
+      replace(parts, 'xl/sharedStrings.xml', '</sst>', `<si>${RICH}</si><si><t>Macro &amp; co</t></si></sst>`);
+    });
+  // what each cell says in the new file, and its look
+  const seen = file => {
+    const text = only(file, /macrosheet/);
+    const strings = allOf(file.text('xl/sharedStrings.xml'), /<si>(.*?)<\/si>/g);
+    const styles = file.text('xl/styles.xml');
+    const fonts = allOf(styles, /<font>(.*?)<\/font>/g);
+    const formats = allOf(/<cellXfs.*<\/cellXfs>/.exec(styles)[0], /<xf ([^>]*)>/g);
+    const lookOf = id => ({isBold: /<b\/>/.test(fonts[/fontId="(\d+)"/.exec(formats[id])[1]]), numFmtId: /numFmtId="(\d+)"/.exec(formats[id])[1]});
+    const found = {row: lookOf(/<row r="1" s="(\d+)"/.exec(text)[1]), col: lookOf(/<col [^>]*style="(\d+)"/.exec(text)[1])};
+    text.replace(/<c r="(\w+)"(?: s="(\d+)")?(?: t="(\w+)")?>(?:<f>(.*?)<\/f>)?<v>(\d+)<\/v>/g, (_all, address, style, type, formula, value) => {
+      found[address] = {...(style && lookOf(style)), formula, value: type === 's' ? strings[value] : +value};
+    });
+    return found;
+  };
+  const allOf = (text, pattern) => Array.from(text.matchAll(pattern), ([, found]) => found);
+  const HEADING = {isBold: true, numFmtId: '0'};
+  const PLAIN = {isBold: false, numFmtId: '0'};
+  const expected = {
+    row: HEADING,
+    col: HEADING,
+    A1: {...HEADING, formula: undefined, value: '<t>Macro &amp; co</t>'},
+    C1: {formula: undefined, value: '<t>Macro &amp; co</t>'},
+    A2: {isBold: false, numFmtId: '14', formula: 'ALERT(Data!A2,2)', value: 3},
+    // this one is not in the file
+    B2: {...PLAIN, formula: undefined, value: 3},
+    C2: {formula: undefined, value: 3},
+  };
+
+  it('has the same texts and looks when the other sheets have others', async () => {
+    const changes = [
+      () => {},
+      // the same texts in many rows go together at the end
+      ({worksheets: [sheet]}) => {
+        for (let i = 0; i < 6000; i++) sheet.getCell(i + 10, 20).value = `text ${i % 3000}`;
+        sheet.getCell('T9').value = 'Macro & co';
+        for (let i = 0; i < 50; i++) sheet.getCell(i + 10, 21).font = {size: i + 5, italic: true};
+      },
+    ];
+    for (const change of changes) {
+      const wb = await read();
+      change(wb);
+      const [first, second] = [await write(wb), await write(wb)].map(seen);
+      const {B1, ...others} = first;
+      expect(others).to.deep.equal(expected);
+      expect(B1.value).to.match(/^<r>.*one .*<b\/>.*two<\/t><\/r>$/);
+      expect(second).to.deep.equal(first);
+      const again = seen(await write(await load(await wb.xlsx.writeBuffer(MACROS))));
+      expect(again).to.deep.equal(first);
+    }
+  });
+
+  it('follows a sheet with a new name, and knows its texts without a list of them', async () => {
+    const wb = await read();
+    wb.getWorksheet('Data').name = 'New';
+    expect(seen(await write(wb)).A2.formula).to.equal('ALERT(New!A2,2)');
+    const {A1} = seen(await write(await read(), {...MACROS, useSharedStrings: false}));
+    expect(A1).to.deep.equal(expected.A1);
+    const plain = seen(await write(await read(), {...MACROS, useStyles: false}));
+    expect([plain.row, plain.col, plain.A2.numFmtId]).to.deep.equal([PLAIN, PLAIN, '0']);
+    expect(plain.A1.value).to.equal(expected.A1.value);
+  });
+
+  it('has formulas about itself, another one and any sheet, that stay as they are', async () => {
+    const formula = 'Macro1!B2+Dialog1!A1+!A5+[1]Data!A2+B2+Data!A2+Pivot!A1+\'Macro1\'!$B$2:$B$3+SET.VALUE(!R1C1,Data!B3)';
+    const formulaIn = async change => {
+      const wb = await loadAll(parts => {
+        replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', `<sheetData><row r="1"><c r="A1"><f>${formula}</f></c></row></sheetData>`);
+      });
+      change(wb);
+      return /<f>(.*)<\/f>/.exec(only(await write(wb), /macrosheet/))[1].replace(/&apos;/g, '\'');
+    };
+    expect(await formulaIn(() => {})).to.equal(formula);
+    expect(await formulaIn(wb => (wb.getWorksheet('Data').name = 'New'))).to.equal(formula.replace(/([+,])Data!/g, '$1New!'));
+    expect(await formulaIn(wb => wb.getWorksheet('Data').spliceRows(2, 0, [], []))).to.equal(formula.replace('+Data!A2', '+Data!A4').replace('Data!B3', 'Data!B5'));
+    expect(await formulaIn(wb => wb.removeWorksheet('Pivot'))).to.equal(formula.replace('Pivot!A1', '#REF!'));
+  });
+
+  it('has its names: those of its macros, and those that only it has', async () => {
+    const macros = '<definedName name="Start" function="1" xlm="1" functionGroupId="14">Macro1!$A$1</definedName><definedName name="Run" xlm="1" shortcutKey="r">Macro1!$B$2</definedName>';
+    const own = '<definedName name="_xlnm.Print_Area" localSheetId="2">Macro1!$A$1:$B$9</definedName><definedName name="Loop" localSheetId="2">Macro1!$A$5</definedName><definedName name="Loop" localSheetId="2" hidden="1">Data!$A$2</definedName><definedName name="Box" localSheetId="3">Data!$A$2+1</definedName>';
+    const wb = await loadAll(parts => replace(parts, 'xl/workbook.xml', '</definedNames>', `<definedName name="Loop">Data!$A$2</definedName>${macros}${own.replace('name="Loop" localSheetId="2" hidden', 'name="Other" localSheetId="2" hidden')}</definedNames>`));
+    const namesOf = async options => {
+      const text = (await write(wb, options)).text('xl/workbook.xml');
+      return Array.from(text.matchAll(/<definedName name="([^"]*)"([^>]*)>([^<]*)</g), ([, name, attributes, formula]) =>
+        [name, (/localSheetId="(\d+)"/.exec(attributes) || [])[1], formula, attributes.replace(/ localSheetId="\d+"/, '')]
+      ).filter(([name]) => !/^(ExternalData|Slicer|_xlnm._Filter)/.test(name));
+    };
+    const expectedNames = [
+      ['Loop', undefined, 'Data!$A$2', ''],
+      ['Start', undefined, 'Macro1!$A$1', ' function="1" functionGroupId="14" xlm="1"'],
+      ['Run', undefined, 'Macro1!$B$2', ' shortcutKey="r" xlm="1"'],
+      ['_xlnm.Print_Area', '2', 'Macro1!$A$1:$B$9', ''],
+      ['Loop', '2', 'Macro1!$A$5', ''],
+      ['Other', '2', 'Data!$A$2', ' hidden="1"'],
+      ['Box', '3', 'Data!$A$2+1', ''],
+    ];
+    expect(await namesOf()).to.deep.equal(expectedNames);
+    expect(await namesOf({})).to.deep.equal([expectedNames[0]]);
+    // the places of the sheets change, and so do the cells and the names of the others
+    wb.addWorksheet('Last');
+    wb.removeWorksheet('Pivot');
+    wb.getWorksheet('Data').spliceRows(1, 0, []);
+    wb.getWorksheet('Data').name = 'New';
+    const moved = (await namesOf()).filter(([, place]) => place !== undefined);
+    expect(moved).to.deep.equal([
+      ['_xlnm.Print_Area', '1', 'Macro1!$A$1:$B$9', ''],
+      ['Loop', '1', 'Macro1!$A$5', ''],
+      ['Other', '1', 'New!$A$3', ' hidden="1"'],
+      ['Box', '2', 'New!$A$3+1', ''],
+    ]);
+  });
+
+  it('a name with its sheet anywhere in the formula goes with the sheet, and others stay', async () => {
+    const gone = ['OFFSET(Macro1!$A$1,1,0)', 'Data!$A$1:MACRO1!$B$2', "SUM('Data:Macro1'!$A$1)", "1+'Macro1'!$A$1", 'Data!$A$1,Macro1!$A$1'];
+    const stay = ['"Macro1!"&amp;Data!$A$1', 'Macro1+1', "'It''s Macro1'!$A$1", '#REF!+Data!$A$1'];
+    const wb = await loadAll(parts => {
+      const names = [...gone, ...stay].map((formula, i) => `<definedName name="n${i}">${formula}</definedName>`).join('');
+      replace(parts, 'xl/workbook.xml', '</definedNames>', `${names}</definedNames>`);
+    });
+    const namesOf = async options =>
+      [...(await write(wb, options)).text('xl/workbook.xml').matchAll(/<definedName name="n\d+">([^<]*)</g)].map(([, formula]) => formula);
+    const kept = (await namesOf({})).map(text => text.replace(/&quot;/g, '"').replace(/&apos;/g, "'"));
+    expect(kept).to.deep.equal(stay);
+    expect(await namesOf()).to.have.length(gone.length + stay.length);
+  });
+
+  it('a formula made to take minutes does not', () => {
+    const {sheetsOf} = verquire('xlsx/xform/book/defined-name-xform');
+    const start = Date.now();
+    ['a', "'", '"', '[', "''", 'a:', '!', "'a'"].forEach(text => sheetsOf(text.repeat(300000)));
+    expect(Date.now() - start).to.be.below(2000);
+    expect(sheetsOf("Jan:Mar!A1+'My ''x'''!A1+A1:Last!B2")).to.deep.equal(['jan', 'mar', "my 'x'", 'last']);
+    expect(sheetsOf("[1]Macro1!A1+'[1]Macro1'!A1+Table1[[#All],[x]]")).to.deep.equal([]);
+  });
+
+  it('has its comments', async () => {
+    const note = '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Bia</author></authors><commentList><comment ref="A1" authorId="0"><text><t>of a macro</t></text></comment></commentList></comments>';
+    const shape = '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s9001"><x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>';
+    const wb = await loadAll(parts => {
+      replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', '<sheetData/><legacyDrawing r:id="rId1"/>');
+      parts['xl/macrosheets/_rels/sheet1.xml.rels'] = rels({rId1: [`${REL}/vmlDrawing`, '../drawings/vmlDrawing9.vml'], rId2: [`${REL}/comments`, '../comments9.xml']});
+      parts['xl/drawings/vmlDrawing9.vml'] = [shape, 'application/vnd.openxmlformats-officedocument.vmlDrawing'];
+      parts['xl/comments9.xml'] = [note, 'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml'];
+    });
+    const file = await write(await load(await wb.xlsx.writeBuffer(MACROS)));
+    const texts = byType(file, /comments\+xml/).map(name => file.text(name));
+    expect(texts.filter(text => text === note)).to.have.length(1);
+    expect(texts.length).to.be.above(1);
+    expect(wb.warnings.map(({feature}) => feature)).to.not.include('parts');
+  });
+
+  it('finds its conditional formats', async () => {
+    const wb = await load(await build({
+      sheets: [{name: 'Data'}],
+      parts: {
+        'xl/macrosheets/sheet1.xml': [
+          '<xm:macrosheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><sheetData/><conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="1" priority="1"><formula>1</formula></cfRule></conditionalFormatting></xm:macrosheet>',
+          'application/vnd.ms-excel.macrosheet+xml',
+        ],
+        'xl/styles.xml': [
+          '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="1"><xf/></cellXfs><dxfs count="2"><dxf><font><b/></font></dxf><dxf><font><i/></font></dxf></dxfs></styleSheet>',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml',
+        ],
+      },
+      workbookRels: {
+        rId8: ['http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet', 'macrosheets/sheet1.xml'],
+        rId9: ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles', 'styles.xml'],
+      },
+      others: '<sheet name="Macro1" sheetId="8" r:id="rId8"/>',
+    }));
+    const file = await write(wb);
+    expect(only(file, /macrosheet/)).to.include('dxfId="1"');
+    expect(file.text('xl/styles.xml')).to.match(/<dxf><font><b\/><\/font><\/dxf><dxf><font><i\/>/);
+  });
+
+  it('with a lot of broken cells does not take minutes', async () => {
+    const wb = await loadAll(parts => {
+      replace(parts, 'xl/macrosheets/sheet1.xml', '<sheetData/>', `<sheetData>${'<c t="s" s="2"><v>3 <v>'.repeat(200000)}</sheetData>`);
+    });
+    const start = Date.now();
+    await wb.xlsx.writeBuffer(MACROS);
+    expect(Date.now() - start).to.be.below(5000);
+  });
+});
+
 describe('a table of a file', function() {
   this.timeout(20000);
 
@@ -625,5 +860,46 @@ describe('a picture in the header', () => {
     expect(text).to.include('<legacyDrawingHF r:id=');
     expect(text).not.to.include('<legacyDrawing ');
     expect(only(file, /vmlDrawing/)).to.include('id="LH"');
+  });
+});
+
+describe('the theme of a file', function() {
+  this.timeout(30000);
+  const THEME = 'xl/theme/theme1.xml';
+  const FILL = '<a:blipFill xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:blip r:embed="rId7"/><a:tile/></a:blipFill>';
+  const withPicture = change => parts => {
+    parts[THEME][0] = parts[THEME][0].replace(/(<a:bgFillStyleLst>)/, (_, start) => start + FILL);
+    expect(parts[THEME][0]).to.include('rId7');
+    parts['xl/theme/_rels/theme1.xml.rels'] = rels({rId7: ['image', '../media/paper.png']});
+    parts['xl/media/paper.png'] = [Buffer.from('a paper'), 'image/png'];
+    if (change) change(parts);
+  };
+  const pictureOf = file => {
+    const own = file.names.find(name => /theme\/_rels/.test(name));
+    if (!own) return undefined;
+    const [, id, target] = /<Relationship Id="(\w+)"[^>]* Target="([^"]*)"/.exec(file.text(own));
+    expect(file.text(THEME)).to.include(`r:embed="${id}"`);
+    return file.text(target.replace('..', 'xl'));
+  };
+
+  it('keeps its pictures, once in the file', async () => {
+    const wb = await loadAll(withPicture());
+    const before = wb.model.media.length;
+    wb.addImage({buffer: Buffer.from('another'), extension: 'png'});
+    const file = await write(wb);
+    expect(features(wb)).to.not.include('parts');
+    expect(pictureOf(file)).to.equal('a paper');
+    expect(file.names.filter(name => /xl\/media\//.test(name)).filter(name => file.text(name) === 'a paper')).to.have.length(1);
+    expect(before).to.be.above(0);
+    // and once more
+    expect(pictureOf(await write(await load(await wb.xlsx.writeBuffer())))).to.equal('a paper');
+  });
+
+  it('has no pictures if it is another one, or if they are not there', async () => {
+    const wb = await loadAll(withPicture());
+    wb.clearThemes();
+    expect(pictureOf(await write(wb))).to.equal(undefined);
+    const damaged = await loadAll(withPicture(parts => delete parts['xl/media/paper.png']));
+    expect(features(damaged)).to.include('parts');
   });
 });

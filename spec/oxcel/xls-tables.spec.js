@@ -176,6 +176,17 @@ const PRICES = {area: [1, 4, 1, 2], name: 'Prices', totals: 1, flags: FLAGS.filt
     expect(attributesOf(xml, 'table')).to.include({id: '1', name: 'Prices', displayName: 'Prices', ref: 'B2:C5', totalsRowCount: '1'});
   });
 
+  it('a name that Excel does not take in an .xlsx gets a line, as that of a range', async () => {
+    for (const [name, right] of [['TAX2010', '_TAX2010'], ['my list', 'my_list'], ['R2D2', '_R2D2'], ['List1', 'List1']]) {
+      const {xml, sheet, warnings} = await open([...CELLS, table(PRICES), names(1, name, '')]);
+      expect(warnings).to.deep.equal([]);
+      expect(attributesOf(xml, 'table')).to.include({displayName: right});
+      expect(sheet.getTable('Prices').table.displayName).to.equal(right);
+      const other = await open([...CELLS, table({...PRICES, name})]);
+      expect(attributesOf(other.xml, 'table')).to.include({name: right, displayName: right});
+    }
+  });
+
   it('a table that goes on in other records', async () => {
     const whole = await open([...CELLS, table(PRICES)]);
     // one of them in the middle of a name

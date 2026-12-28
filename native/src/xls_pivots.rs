@@ -148,6 +148,10 @@ const RANGES: u16 = 4;
 const MAX_PAGES: usize = 4;
 
 impl<'a> Sources<'a> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The records of a source
     pub fn is_part(kind: u16) -> bool {
         matches!(kind, 0x00d5 | 0x00e3 | 0x0051 | 0x0052 | 0x01b5 | 0x00cd | 0x00dc | 0x00d0..=0x00d2 | 0x0864)
@@ -590,7 +594,7 @@ impl<'a> Reader<'a, '_> {
 }
 
 fn cache(context: &Context, stream: &[u8], budget: &mut Budget) -> Read<Cache> {
-    let mut reader = Reader { records: Records { stream, at: 0 }.peekable(), budget };
+    let mut reader = Reader { records: Records::new(stream, 0, true).peekable(), budget };
     let start = reader.next_of(0x00c6)?;
     let words = [6, 10, 12, 16, 18].map(|at| start.u16(at));
     let [Some(flags), Some(columns), Some(total), Some(kind), Some(who)] = words else {

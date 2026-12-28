@@ -576,6 +576,7 @@ const one = async (book, change) => {
       expect(records).to.equal(undefined);
     });
 
+    const placeOf = ({cache}) => childrenOf(cache, 'cacheSource')[0].attributes;
     it('a source with a name, and one of whole columns', async () => {
       const nameOf = (text, range) =>
         record(0x18, u16(0), u8(0, text.length), u16(range.length, 0, 0), u8(0, 0, 0, 0), characters(text), range);
@@ -585,12 +586,34 @@ const one = async (book, change) => {
         nameOf('Sales', cat(u8(0x3b), u16(0, 0, 3, 0, 2))),
         nameOf('Lost', cat(u8(0x25), u16(0, 3, 0, 2))),
       ];
-      const placeOf = ({cache}) => childrenOf(cache, 'cacheSource')[0].attributes;
       expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('Sales')})]})))).to.deep.equal({name: 'Sales'});
       expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('Sales', '\u0002Sheet1')})]})))).to.deep.equal({name: 'Sales', sheet: 'Sheet1'});
       expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('Lost')})]})))).to.deep.equal({name: 'Lost'});
       expect(placeOf(await one(bookOf({sources: [sourceOf({place: own('Sheet1', 0, 65535, 0, 2)})]})))).to.deep.equal({ref: 'A:C', sheet: 'Sheet1'});
       expect(placeOf(await one(bookOf({sources: [sourceOf({place: own('Sheet1', 0, 16383, 0, 2)})]})))).to.deep.equal({ref: 'A1:C16384', sheet: 'Sheet1'});
+    });
+
+    it('a sheet and a name that Excel cannot have, by their new ones', async () => {
+      const name = record(0x18, u16(0), u8(0, 7), u16(11, 0, 0), u8(0, 0, 0, 0), characters('TAX2010'), u8(0x3b), u16(0, 0, 3, 0, 2));
+      const names = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0)), name];
+      expect(placeOf(await one(bookOf({names, sources: [sourceOf({place: named('tax2010')})]})))).to.deep.equal({name: '_TAX2010'});
+      const sheets = [{name: 'A[1]', records: [...cells, view(VIEW)]}];
+      const after = [sourceOf({place: own('A[1]', 0, 3, 0, 2)})];
+      const book = container({
+        Workbook: stream({sheets, globals: [X.font('Arial'), X.xf()], after}),
+        _SX_DB_CUR: {'0001': cacheOf({fields: FIELDS, rows: ROWS})},
+      });
+      const result = await one(book);
+      const [{name: now}] = result.workbook.worksheets;
+      expect(now).not.to.equal('A[1]');
+      expect(placeOf(result)).to.deep.equal({ref: 'A1:C4', sheet: now});
+    });
+
+    it('GETPIVOTDATA is still a formula', async () => {
+      const call = X.formula(9, 0, cat(u8(0x17), X.text8('Amount'), u8(0x44), u16(4, 4), u8(0x42, 2), u16(358)));
+      const {workbook} = await one(bookOf({records: [...cells, call]}));
+      expect(workbook.worksheets[0].getCell('A10').formula).to.equal('GETPIVOTDATA("Amount",$E$5)');
+      expect(workbook.warnings.map(({feature}) => feature)).not.to.include('pivotFormulas');
     });
 
     const sourceIn = async (book, warnings = []) => {

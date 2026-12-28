@@ -72,7 +72,7 @@ impl Tables {
         budget.spend(TABLE_SIZE + r.data.len() * 3)?;
         let bytes = r.whole(12);
         let mut out = String::new();
-        match more(&mut Bytes(&bytes), &mut out) {
+        match more(context, &mut Bytes(&bytes), &mut out) {
             Some(()) => self.add(&out),
             None => self.parts += 1,
         }
@@ -131,7 +131,7 @@ fn table(context: &Context, bytes: &mut Bytes, out: &mut String, budget: &mut Bu
         return Ok(None);
     }
     let _ = write!(out, "[\"table\",{id},{flags},[{top},{left},{bottom},{right}],{},{}", header.min(1), totals.min(1));
-    text(&name, out);
+    text(&context.table_name(name), out);
     let _ = write!(out, ",{source},[");
     let known = Known {
         source,
@@ -279,7 +279,7 @@ fn server(bytes: &mut Bytes) -> Option<()> {
     bytes.take(4).map(|_| ())
 }
 
-fn more(bytes: &mut Bytes, out: &mut String) -> Option<()> {
+fn more(context: &Context, bytes: &mut Bytes, out: &mut String) -> Option<()> {
     let (kind, id) = (bytes.u16()?, bytes.u32()?);
     match kind {
         0 => {
@@ -302,7 +302,7 @@ fn more(bytes: &mut Bytes, out: &mut String) -> Option<()> {
         }
         2 => {
             let _ = write!(out, "[\"name\",{id}");
-            text(&bytes.text()?, out);
+            text(&context.table_name(bytes.text()?), out);
             text(&bytes.text().unwrap_or_default(), out);
         }
         _ => return None,
