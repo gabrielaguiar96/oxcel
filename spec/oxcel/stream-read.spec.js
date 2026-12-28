@@ -211,7 +211,7 @@ describe('WorkbookReader, the same as ExcelJS', function() {
     'white space':
       '\n <c r="A1" t="str">\n<v>a</v></c>\n<c r="B1" t="str"><v> b </v></c> <c r="C1"> <f>A1</f><v>1</v></c><c r="D1" t="inlineStr"><is> <t>x</t> </is></c>\r\n<c r="E1" t="str"><v>a\r\nb\rc</v></c>',
     'rich text in the cell':
-      '<c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="B1" t="str"><v>&lt;b></v></c><c r="C1" t="str"><v>a<!-- no -->b</v></c><c r="D1"><v>1</v><extLst/></c>',
+      '<c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="B1" t="str"><v>&lt;b&gt;</v></c><c r="C1" t="str"><v>a<!-- no -->b</v></c><c r="D1"><v>1</v><extLst/></c>',
     'cells out of order': '<c r="C1"><v>3</v></c><c r="A1"><v>1</v></c><c r="C1" s="1"/><c r="B1" t="str"><v>x</v></c><c r="B1"><v>5</v></c>',
     entities: '<c r="A1" t="str"><v>&#65;&#x1F600;&quot;&apos;</v></c><c r="B1" t="str"><v>é 😀</v></c>',
   };
