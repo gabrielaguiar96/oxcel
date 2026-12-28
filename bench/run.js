@@ -29,9 +29,11 @@ runtimes.split(',').forEach(runtime => {
     execFileSync(runtime, [path.join(__dirname, 'one.js'), 'exceljs', name, '0']);
     for (let k = 0; k < rounds; k++) {
       const first = k % libs.length;
+      // the same for all libraries in a round, see one.js
+      const SHIFT = (k * 15) % 75;
       [...libs.slice(first), ...libs.slice(0, first)].forEach(lib => {
         const [file, ...args] = [...prefix, runtime, path.join(__dirname, 'one.js'), lib, name, laps];
-        runs[lib].push(JSON.parse(execFileSync(file, args.map(String), {env, stdio: ['ignore', 'pipe', 'inherit']})));
+        runs[lib].push(JSON.parse(execFileSync(file, args.map(String), {env: {...env, SHIFT}, stdio: ['ignore', 'pipe', 'inherit']})));
       });
     }
     const of = lib => ({

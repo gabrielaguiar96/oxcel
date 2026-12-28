@@ -40,19 +40,19 @@ It needs Node 18 or Bun, and it has no dependencies: npm installs oxcel and the 
 <!-- table -->
 | | | ExcelJS → oxcel | Faster | First call in the process | Faster | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| Write plain values | Node 24 | 2.32 s → 0.11 s | **21×** | 2.78 s → 0.17 s | **17×** | 790 → 152 MB |
-| Write a formatted export | Node 24 | 2.43 s → 0.14 s | **17×** | 2.88 s → 0.28 s | **10×** | 796 → 157 MB |
-| Read every cell | Node 24 | 1.38 s → 0.14 s | **10×** | 1.73 s → 0.24 s | **7.2×** | 420 → 145 MB |
-| Write plain values | Bun 1.5 | 1.68 s → 0.10 s | **17×** | 1.99 s → 0.21 s | **9.6×** | 504 → 134 MB |
-| Write a formatted export | Bun 1.5 | 1.63 s → 0.15 s | **11×** | 2.14 s → 0.29 s | **7.3×** | 543 → 143 MB |
-| Read every cell | Bun 1.5 | 1.34 s → 0.09 s | **15×** | 1.79 s → 0.22 s | **8.3×** | 336 → 117 MB |
+| Write plain values | Node 24 | 2.01 s → 0.10 s | **19×** | 2.67 s → 0.14 s | **19×** | 693 → 142 MB |
+| Write a formatted export | Node 24 | 2.09 s → 0.12 s | **17×** | 2.79 s → 0.22 s | **13×** | 690 → 154 MB |
+| Read every cell | Node 24 | 1.28 s → 0.13 s | **9.9×** | 1.67 s → 0.23 s | **7.3×** | 416 → 146 MB |
+| Write plain values | Bun 1.5 | 1.63 s → 0.08 s | **20×** | 1.91 s → 0.17 s | **11×** | 512 → 125 MB |
+| Write a formatted export | Bun 1.5 | 1.52 s → 0.10 s | **15×** | 1.96 s → 0.24 s | **8.1×** | 533 → 132 MB |
+| Read every cell | Bun 1.5 | 1.30 s → 0.07 s | **18×** | 1.67 s → 0.18 s | **9.5×** | 336 → 116 MB |
 <!-- /table -->
 
 - *Write plain values* is `addRow` and `writeBuffer`, with the values ready. *Write a formatted export* starts from text: it also converts dates and money, and sets formats, widths, a header and a filter. *Read every cell* is `load` and a look at each cell.
-- The times are the median of separate processes, after a first call. The first call has its own column, with the time that the library takes to load, because the runtime has yet to compile the code.
+- The times are the median of separate processes, after a first call. The first call has its own column, with the time that the library takes to load, because the runtime has yet to compile the code. Each round starts with another amount of garbage in memory, the same for all libraries, because the moment of a big garbage collection can change one of these numbers by a third.
 - There is no database and no network in these numbers. If your export takes 5 s and 3 s of them are the query, oxcel can only help with the other 2.
 - The peak memory is that of a whole process that does the work once. About 100 MB of it (70 MB when reading) is Node and the input data, which are there before the work starts.
-- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/52067179497) did the same work, and the table is the one in the middle. With Node, the gains on the three were 20.5× to 21.2×, 14.8× to 17.0× and 10.1× to 11.5×. All the results are in [bench/results](bench/results).
+- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/52378440364) did the same work, and the table is the one in the middle. With Node, the gains on the three were 17.9× to 19.1×, 16.7× to 17.6× and 9.4× to 10.4×. All the results are in [bench/results](bench/results).
 - To run it yourself you need Rust, because it builds the engine. The work that is measured is in [bench/cases.js](bench/cases.js).
 
 ```sh
@@ -67,10 +67,10 @@ The same work on the same machine with Node 24, after a first call. Each library
 <!-- others -->
 | | Write plain values | Peak memory | Write a formatted export | Peak memory | Read every cell | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.32 s | 790 MB | 2.43 s | 796 MB | 1.38 s | 420 MB |
-| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.66 s | 319 MB | 0.77 s | 372 MB | 0.66 s | 389 MB |
-| [documonster](https://github.com/documonster/documonster) 0.36.0 | 1.09 s | 436 MB | 1.23 s | 439 MB | 1.23 s | 348 MB |
-| oxcel | 0.11 s | 152 MB | 0.14 s | 157 MB | 0.14 s | 145 MB |
+| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.01 s | 693 MB | 2.09 s | 690 MB | 1.28 s | 416 MB |
+| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.60 s | 319 MB | 0.74 s | 373 MB | 0.72 s | 377 MB |
+| [documonster](https://github.com/documonster/documonster) 0.36.0 | 0.99 s | 440 MB | 1.18 s | 436 MB | 1.05 s | 366 MB |
+| oxcel | 0.10 s | 142 MB | 0.12 s | 154 MB | 0.13 s | 146 MB |
 <!-- /others -->
 
 ### And in the browser
@@ -78,6 +78,17 @@ The same work on the same machine with Node 24, after a first call. Each library
 The same work in a page, on the same machine. ExcelJS and oxcel have a file for it in `dist/`, and esbuild makes one of the others. Each measure opens the browser again, and [bench/browser.js](bench/browser.js) also checks that the files have the same content.
 
 <!-- browsers -->
+| | | [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | [hucre](https://github.com/productdevbook/hucre) 1.4.0 | [documonster](https://github.com/documonster/documonster) 0.36.0 | oxcel |
+| --- | --- | --- | --- | --- | --- |
+| Chromium 161 | Write plain values | 1.37 s | 0.49 s | 0.82 s | **0.36 s** |
+| Chromium 161 | Write a formatted export | 1.45 s | 0.55 s | 0.84 s | **0.39 s** |
+| Chromium 161 | Read every cell | 0.79 s | 0.47 s | 0.70 s | **0.19 s** |
+| Firefox 162 | Write plain values | 2.02 s | 0.79 s | 1.10 s | **0.45 s** |
+| Firefox 162 | Write a formatted export | 2.08 s | 0.91 s | 1.21 s | **0.49 s** |
+| Firefox 162 | Read every cell | 1.27 s | 0.69 s | 0.87 s | **0.24 s** |
+| WebKit (Safari) 27 | Write plain values | 1.27 s | 0.38 s | 0.83 s | **0.29 s** |
+| WebKit (Safari) 27 | Write a formatted export | 1.26 s | 0.43 s | 0.89 s | **0.30 s** |
+| WebKit (Safari) 27 | Read every cell | 1.19 s | 0.42 s | 0.57 s | **0.15 s** |
 <!-- /browsers -->
 
 hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as ODS or PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
