@@ -4,3 +4,5 @@ out
 spec/manual/public/
 # import() is too new for this parser
 bench/others.js
+# neither are private fields
+lib/utils/private-fields.js
