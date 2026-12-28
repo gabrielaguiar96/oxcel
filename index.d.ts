@@ -1,4 +1,4 @@
-declare interface Buffer extends ArrayBuffer { }
+export declare interface Buffer extends ArrayBuffer { }
 
 /**
  * The content of a file: a Buffer of Node, a Uint8Array or an ArrayBuffer
@@ -10,6 +10,30 @@ export type BinaryData = Buffer | ArrayBuffer | Uint8Array;
 type NodeStream = import('stream').Stream;
 // @ts-ignore
 type NodeEventEmitter = import('events').EventEmitter;
+// @ts-ignore
+type NodeBuffer = globalThis.Buffer;
+
+// `import ExcelJS from 'exceljs'` works without `esModuleInterop` too
+import { all } from './lib/default-export';
+export default all;
+
+/**
+ * What `writeBuffer` gives: a Buffer of Node, which goes everywhere that a `Buffer` or a
+ * `Uint8Array` goes. It is also an `ArrayBuffer` for the compiler, because ExcelJS says that and
+ * there is code with `const data: ArrayBuffer = await workbook.xlsx.writeBuffer()`. It is none:
+ * `data.buffer` has one, which can be longer. Without the types of Node this is only `Buffer`
+ */
+export type WrittenBuffer = 0 extends 1 & NodeBuffer
+	? Buffer
+	: Buffer & Omit<NodeBuffer, keyof ArrayBuffer> & {
+		slice: ArrayBuffer['slice'] & NodeBuffer['slice'];
+		// each of the two has the name of its own class here
+		// @ts-ignore
+		readonly [Symbol.toStringTag]: any;
+		// old compilers leave it out of `Omit`
+		// @ts-ignore
+		[Symbol.iterator]: NodeBuffer[typeof Symbol.iterator];
+	};
 
 export declare enum RelationshipType {
 	None = 0,
@@ -332,6 +356,8 @@ export interface Style {
 	pivotButton?: boolean;
 	/** The text was typed with an apostrophe before it, so Excel does not make a number or a formula of it */
 	quotePrefix?: boolean;
+	/** The checkbox of a cell with `true` or `false`, as a number in a part of the file that it came from. Another workbook has no such part, and there it is left out */
+	complement?: string;
 }
 
 export type DataValidationOperator =
@@ -354,6 +380,12 @@ export interface DataValidation {
 	 * As in the file: true hides the arrow of a list
 	 */
 	showDropDown?: boolean;
+	/**
+	 * The items of a list of a file where one of them has a comma: `1,"2,3"`. Excel 2010 and later use
+	 * this in place of the formula, that has the same without the quotes: `"1,2,3"`. With other values
+	 * in the formula it has no meaning
+	 */
+	listItems?: string;
 	imeMode?: 'noControl' | 'off' | 'on' | 'disabled' | 'hiragana' | 'fullKatakana' | 'halfKatakana' | 'fullAlpha' | 'halfAlpha' | 'fullHangul' | 'halfHangul';
 }
 
@@ -1533,6 +1565,8 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	negativeBarBorderColorSameAsPositive?: boolean;
 	axisPosition?: 'auto' | 'middle' | 'none';
 	direction?: 'context' | 'leftToRight' | 'rightToLeft';
+	/** `leftToRight` is what a file without a direction has. With `true` the file says it, as the one that it came from */
+	isDirectionFixed?: boolean;
 	cfvo?: Cvfo[];
 }
 
@@ -1545,6 +1579,8 @@ export type RowValues = CellValue[] | { [key: string]: CellValue } | undefined |
 export interface ConditionalFormattingOptions {
 	ref: string;
 	rules: ConditionalFormattingRule[];
+	/** The rules are those of a pivot table, and Excel moves them with it */
+	pivot?: boolean;
 }
 
 /**
@@ -1951,11 +1987,28 @@ export interface XlsxReadOptions {
 	 * The list of XML node names to ignore while parsing an XLSX file
 	 */
 	ignoreNodes: string[];
+
+	/**
+	 * Looks for errors in all of the theme and of the parts of more than 1 MB that are only kept, such as
+	 * the data of a pivot table. A damaged one is then left out of the new file, with a warning in
+	 * `Workbook.warnings`. Without it only their start and their end count, because it takes time
+	 * @default false
+	 */
+	checkParts?: boolean;
+
+	/**
+	 * Whether a file that is damaged, or that ends too early, gives a workbook with what is left of it. By
+	 * default it is an error, because data that is missing must not look like data that was never there. With
+	 * `true`, `Workbook.warnings` has an item with the feature `incomplete` for each sheet that lacks some of it.
+	 * It is still an error if no data is left, or if nobody knows which sheets the file has. It changes nothing
+	 * for a file that opens without it. A browser does not have it
+	 */
+	allowIncomplete?: boolean;
 }
 
-export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
+export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions, 'date1904'> {
 	/**
-	 * The option passed to JsZip#generateAsync(options)
+	 * The options of the zip, the same as those of JSZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
 
@@ -1990,7 +2043,7 @@ export interface Xlsx {
 	/**
 	 * write to a buffer
 	 */
-	writeBuffer(options?: Partial<XlsxWriteOptions>): Promise<Buffer>;
+	writeBuffer(options?: Partial<XlsxWriteOptions>): Promise<WrittenBuffer>;
 
 	/**
 	 * write to a file
@@ -2005,8 +2058,8 @@ export interface Xlsx {
 
 // https://c2fo.github.io/fast-csv/docs/parsing/options
 
-type HeaderArray = (string | undefined | null)[];
-type HeaderTransformFunction = (headers: HeaderArray) => HeaderArray;
+export type HeaderArray = (string | undefined | null)[];
+export type HeaderTransformFunction = (headers: HeaderArray) => HeaderArray;
 export interface FastCsvParserOptionsArgs {
 	objectMode: boolean;
 	delimiter: string;
@@ -2027,19 +2080,19 @@ export interface FastCsvParserOptionsArgs {
 	skipRows: number;
 }
 
-interface QuoteColumnMap {
+export interface QuoteColumnMap {
 	[s: string]: boolean;
 }
-declare type QuoteColumns = boolean | boolean[] | QuoteColumnMap;
+export type QuoteColumns = boolean | boolean[] | QuoteColumnMap;
 
-interface RowMap {
+export interface RowMap {
 	[key: string]: any;
 }
-declare type RowHashArray = [string, any][];
-declare type RowArray = string[];
-declare type Rows = RowArray | RowMap | RowHashArray;
-declare type RowTransformCallback = (error?: Error | null, row?: Rows) => void;
-interface RowTransformFunction {
+export type RowHashArray = [string, any][];
+export type RowArray = string[];
+export type Rows = RowArray | RowMap | RowHashArray;
+export type RowTransformCallback = (error?: Error | null, row?: Rows) => void;
+export interface RowTransformFunction {
 	(row: Rows, callback: RowTransformCallback): void;
 	(row: Rows): Rows;
 }
@@ -2103,6 +2156,8 @@ export interface ReadRowsOptions {
 	/** more cells with a value than these in the file are an error */
 	maxCells?: number;
 
+	/** the same as in `XlsxReadOptions`: what is left of a damaged Excel file, with a warning */
+	allowIncomplete?: boolean;
 	/** `plain`: the result of a formula, the text of a link, and null for an empty cell */
 	values?: 'plain';
 	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
@@ -2160,7 +2215,7 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
  */
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
-	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
+	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv' | 'allowIncomplete'>
 ): Promise<{
 	sheets: SheetInfo[];
 	hasMacros: boolean;
@@ -2207,7 +2262,7 @@ export interface Csv {
 	/**
 	 * write to a buffer
 	 */
-	writeBuffer(options?: Partial<CsvWriteOptions>): Promise<Buffer>;
+	writeBuffer(options?: Partial<CsvWriteOptions>): Promise<WrittenBuffer>;
 
 	/**
 	 * write to a file
@@ -2230,8 +2285,16 @@ export interface Media {
 export interface Address {
 	sheetName?: string;
 	address: string;
-	col: string;
-	row: string;
+	/**
+	 * The number of the column. The first is 1. ExcelJS says `string` here, which it never was. It is
+	 * `any` so that code like `parseInt(cell.col)` compiles, and `cell.col + 1` too. The same
+	 * numbers with their own type are in `cell.fullAddress`
+	 */
+	col: any;
+	/**
+	 * The number of the row. The first is 1. It is `any` as `col` is
+	 */
+	row: any;
 	$col$row: string;
 }
 
@@ -2327,7 +2390,7 @@ export interface WorkbookModel {
 export interface WorkbookWarning {
 	/**
 	 * What it is, like `charts`, `comments`, `signatures` or `macros`. It is `parts` for a part of the
-	 * file that is missing or damaged
+	 * file that is missing or damaged, or whose checksum is wrong, and `incomplete` for what `allowIncomplete` leaves out
 	 */
 	feature: string;
 	/**
@@ -2335,9 +2398,29 @@ export interface WorkbookWarning {
 	 */
 	worksheet?: string;
 	/**
-	 * How many of them the file has
+	 * How many of them the file has. For `incomplete` it is at least how many things are not there: each cell
+	 * without its value or its number format, and the end of the sheet
 	 */
 	count: number;
+	/**
+	 * Only for `incomplete`: the part of the file
+	 */
+	part?: string;
+	/**
+	 * Only for `incomplete`: the last cell of the sheet that could be read. Not there if there is none
+	 */
+	lastCell?: string;
+	/**
+	 * Only for `incomplete` and for `formulas` of an .xls. For `incomplete`, the cells that are not whole, such as
+	 * `B7`. The value is `null` if it is not there. A number is there without its number format, so it may be a date.
+	 * No more than the first 1,000 of a sheet, and 100,000 of a file. For `formulas`, the first cells with a formula
+	 * about a sheet that is not in the file, which have their last value there. No more than 100 of a sheet
+	 */
+	cells?: string[];
+	/**
+	 * Only for `formulas` of an .xls: the formulas of `cells`, in the same order
+	 */
+	formulas?: string[];
 	/**
 	 * The same in a sentence
 	 */
@@ -2622,6 +2705,14 @@ export namespace stream {
 			useSharedStrings: boolean;
 
 			/**
+			 * Whether the characters that XML has no place for are written with their numbers, as Excel does it:
+			 * `\r`, `\u0001`... If not, they are left out, and `\r\n` is `\n` for who reads the file, as in
+			 * ExcelJS. It needs `useSharedStrings`. The default is `false`, and for the `workbook.xlsx` of a
+			 * file that has such texts it is `true`
+			 */
+			controlCharacters?: boolean;
+
+			/**
 			 * Specifies whether to add style information to the workbook.
 			 * Styles can add some performance overhead. Default is false
 			 */
@@ -2631,6 +2722,12 @@ export namespace stream {
 			 * the font of the cells without one. Default is Calibri 11
 			 */
 			defaultFont?: Partial<Font>;
+
+			/**
+			 * Whether the first day of the workbook is in 1904, as with `workbook.properties.date1904`. Only for
+			 * the streaming writer, and only here: the rows that are written cannot change. The default is `false`
+			 */
+			date1904?: boolean;
 		}
 
 		interface ArchiverZipOptions {
@@ -2670,8 +2767,146 @@ export namespace stream {
 			zip: Partial<ArchiverZipOptions>;
 		}
 
+		/**
+		 * What a `Worksheet` has, and the sheet of a `WorkbookWriter` does not
+		 */
+		type NotInWorksheetWriter =
+			| 'hasMerges'
+			| 'actualRowCount'
+			| 'columnCount'
+			| 'lastColumn'
+			| 'actualColumnCount'
+			| 'spliceColumns'
+			| 'rowCount'
+			| 'findRows'
+			| 'spliceRows'
+			| 'insertRow'
+			| 'insertRows'
+			| 'duplicateRow'
+			| 'getRows'
+			| 'getSheetValues'
+			| 'mergeCellsWithoutStyle'
+			| 'unMergeCells'
+			| 'fillFormula'
+			| 'addImage'
+			| 'getImages'
+			| 'model'
+			| 'addTable'
+			| 'getTable'
+			| 'removeTable'
+			| 'getTables';
+
+		/**
+		 * The sheet of a `WorkbookWriter`, with only what it has. With this type, the compiler stops at
+		 * what does not work in a stream:
+		 *
+		 * `const sheet: stream.xlsx.WorksheetWriter = writer.addWorksheet('Data');`
+		 */
+		interface WorksheetWriter extends Omit<Worksheet, NotInWorksheetWriter> {
+			/**
+			 * True after `commit()`
+			 */
+			readonly committed?: boolean;
+		}
+
+		/**
+		 * What `addWorksheet` of a `WorkbookWriter` gives. It goes where a `Worksheet` goes, as in
+		 * ExcelJS, but an editor strikes out what does not work in a stream. `WorksheetWriter` is the
+		 * type without that
+		 */
+		interface WorksheetOfWriter extends Worksheet {
+			/**
+			 * True after `commit()`
+			 */
+			readonly committed?: boolean;
+			/** @deprecated It does not exist in a stream */
+			readonly hasMerges: Worksheet['hasMerges'];
+			/** @deprecated It does not exist in a stream */
+			readonly actualRowCount: Worksheet['actualRowCount'];
+			/** @deprecated It does not exist in a stream */
+			readonly columnCount: Worksheet['columnCount'];
+			/** @deprecated It does not exist in a stream */
+			readonly lastColumn: Worksheet['lastColumn'];
+			/** @deprecated It does not exist in a stream */
+			readonly actualColumnCount: Worksheet['actualColumnCount'];
+			/** @deprecated It does not exist in a stream */
+			spliceColumns: Worksheet['spliceColumns'];
+			/** @deprecated It does not exist in a stream */
+			readonly rowCount: Worksheet['rowCount'];
+			/** @deprecated It does not exist in a stream */
+			findRows: Worksheet['findRows'];
+			/** @deprecated It does not exist in a stream */
+			spliceRows: Worksheet['spliceRows'];
+			/** @deprecated It does not exist in a stream */
+			insertRow: Worksheet['insertRow'];
+			/** @deprecated It does not exist in a stream */
+			insertRows: Worksheet['insertRows'];
+			/** @deprecated It does not exist in a stream */
+			duplicateRow: Worksheet['duplicateRow'];
+			/** @deprecated It does not exist in a stream */
+			getRows: Worksheet['getRows'];
+			/** @deprecated It does not exist in a stream */
+			getSheetValues: Worksheet['getSheetValues'];
+			/** @deprecated It does not exist in a stream */
+			mergeCellsWithoutStyle: Worksheet['mergeCellsWithoutStyle'];
+			/** @deprecated It does not exist in a stream */
+			unMergeCells: Worksheet['unMergeCells'];
+			/** @deprecated It does not exist in a stream */
+			fillFormula: Worksheet['fillFormula'];
+			/** @deprecated It does not exist in a stream */
+			addImage: Worksheet['addImage'];
+			/** @deprecated It does not exist in a stream */
+			getImages: Worksheet['getImages'];
+			/** @deprecated It does not exist in a stream */
+			model: Worksheet['model'];
+			/** @deprecated It does not exist in a stream */
+			addTable: Worksheet['addTable'];
+			/** @deprecated It does not exist in a stream */
+			getTable: Worksheet['getTable'];
+			/** @deprecated It does not exist in a stream */
+			removeTable: Worksheet['removeTable'];
+			/** @deprecated It does not exist in a stream */
+			getTables: Worksheet['getTables'];
+		}
+
 		class WorkbookWriter extends Workbook {
 			constructor(options: Partial<WorkbookStreamWriterOptions>);
+			addWorksheet(name?: string, options?: Partial<AddWorksheetOptions>): WorksheetOfWriter;
+			getWorksheet(idOrName?: number | string): WorksheetOfWriter | undefined;
+			/** @deprecated A stream does not write it */
+			company: string;
+			/** @deprecated A stream does not write it */
+			manager: string;
+			/** @deprecated It does not exist in a stream */
+			properties: WorkbookProperties;
+			/** @deprecated It does nothing in a stream */
+			moveFormulas: boolean;
+			/** @deprecated It does not exist in a stream, which writes to its `stream` or `filename` */
+			readonly xlsx: Xlsx;
+			/** @deprecated It does not exist in a stream */
+			readonly csv: Csv;
+			/** @deprecated It does not exist in a stream */
+			model: WorkbookModel;
+			/** @deprecated It does not exist in a stream. `getWorksheet` does */
+			worksheets: Worksheet[];
+			/** @deprecated It does not exist in a stream */
+			readonly chartsheets: Chartsheet[];
+			/** @deprecated In a stream this is an error */
+			addChartsheet(
+				name: string,
+				chart: ChartOptions,
+				options?: { state?: WorksheetState; properties?: { tabColor?: ChartColor } }
+			): Chartsheet;
+			/** @deprecated It does not exist in a stream */
+			removeChartsheet(chartsheet: Chartsheet): void;
+			/** @deprecated It does not exist in a stream */
+			removeWorksheetEx(worksheet: Worksheet): void;
+			/** @deprecated It does not exist in a stream */
+			removeWorksheet(idOrName: number | string): void;
+			/** @deprecated It does not exist in a stream */
+			eachSheet(callback: (worksheet: Worksheet, id: number) => void): void;
+			/** @deprecated It does not exist in a stream */
+			clearThemes(): void;
 			/**
 			 * Where the file goes: the `stream` of the options, that of `filename`, or one in memory
 			 */
@@ -2716,13 +2951,30 @@ export namespace stream {
 			 * @default 'ignore'
 			 */
 			entries?: 'emit' | 'ignore';
+			/**
+			 * A text with more than one font that is in the cell itself, and not in the shared strings, is a
+			 * plain text for a stream, as in ExcelJS. With `true` it is `{richText}`, as it is for
+			 * `workbook.xlsx.load` and for the shared strings
+			 * @default false
+			 */
+			inlineRichText?: boolean;
+			/**
+			 * A date of a file can have parts of a millisecond, as `=NOW()` gives, and a `Date` has no place for them.
+			 * With `true` they come with the date, and `WorkbookWriter` and `workbook.xlsx` write the same number again
+			 * for as long as nobody changes it. `workbook.xlsx.load` always does this. It takes some time for each date,
+			 * so a stream does it only if you ask
+			 * @default false
+			 */
+			exactDates?: boolean;
 		}
 
 		class WorkbookReader extends Workbook {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
 			/**
-			 * The parts of the file that are missing or damaged. All of them are there after the last row
+			 * The parts of the file that are missing or damaged (only these have the feature `parts`), and what the file has and
+			 * a stream does not give: `charts`, `images`, `pivotTables`, `macros`, `controls`, `formulas`... All of
+			 * them are there after the last row. It does not look at the checksums
 			 */
 			readonly warnings: WorkbookWarning[];
 			// These need `es2018` in the `lib` of the project. Without it the rest works

@@ -153,6 +153,28 @@ describe('charts and shapes of a file', function() {
     expect(ids.map(data => data.length)).to.deep.equal([PNG, PNG2, PNG, PNG].map(data => data.length));
   });
 
+  it('keep a picture that shows cells, also without other shapes', async () => {
+    const ext =
+      '<a:extLst><a:ext uri="{84589F7E-364E-4C9E-8A38-B11213B215E9}"><a14:cameraTool ' +
+      'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" cellRange="$A$1:$B$2"/></a:ext></a:extLst>';
+    const camera = picture(2, 'rId1').replace(/<xdr:cNvPicPr\/>|<xdr:cNvPicPr>.*?<\/xdr:cNvPicPr>/, `<xdr:cNvPicPr>${ext}</xdr:cNvPicPr>`);
+    expect(camera).to.include('cameraTool');
+    const file = await build({
+      sheets: [{name: 'Data', drawing: '../drawings/drawing1.xml'}],
+      parts: {
+        'xl/drawings/drawing1.xml': [drawing(anchor([3, 1], camera) + anchor([3, 9], picture(3, 'rId1'))), types.drawing],
+        'xl/drawings/_rels/drawing1.xml.rels': rels({rId1: ['image', '../media/image1.png']}),
+        'xl/media/image1.png': [PNG],
+      },
+    });
+    const wb = await load(file);
+    expect(wb.worksheets[0].getImages()).to.have.length(2);
+    const {text} = await write(wb);
+    const after = await text('xl/drawings/drawing1.xml');
+    expect(after).to.include(ext);
+    expect(count(after, '<xdr:pic[ >]')).to.equal(2);
+  });
+
   it('do not give a picture the place of another', async () => {
     const parts = {
       'xl/drawings/drawing1.xml': [
@@ -180,6 +202,8 @@ describe('charts and shapes of a file', function() {
   });
 
   it('give the same file when they are written again', async () => {
+    // a picture has another one in each file
+    const withoutIds = text => text.replace(/(<a16:creationId [^>]*id=")[^"]*/g, '$1');
     const wb = await load(await full());
     const first = await write(wb);
     const second = await write(wb);
@@ -188,7 +212,7 @@ describe('charts and shapes of a file', function() {
       expect(file.names).to.deep.equal(first.names);
       file.names
         .filter(name => !name.startsWith('docProps/'))
-        .forEach(name => expect(file.text(name), name).to.equal(first.text(name)));
+        .forEach(name => expect(withoutIds(file.text(name)), name).to.equal(withoutIds(first.text(name))));
     });
   });
 

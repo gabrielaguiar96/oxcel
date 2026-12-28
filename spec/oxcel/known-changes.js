@@ -17,9 +17,25 @@ const areas = xml => xml.replace(/<definedName name="_xlnm._FilterDatabase"[^>]*
 const USUAL = / (orientation="portrait"|(horizontal|vertical)Dpi="4294967295"|scale="100"|(fitToWidth|fitToHeight|firstPageNumber|copies)="1"|useFirstPageNumber="\w+"|pageOrder="downThenOver"|(blackAndWhite|draft|usePrinterDefaults)="(0|false)"|cellComments="[Nn]one"|errors="displayed")/g;
 const pageSetup = xml => xml.replace(/<pageSetup [^>]*>/, all => all.replace(USUAL, '')).replace('<pageSetup/>', '');
 
+// ExcelJS adds the days of 1900 to a rounded part of a day: 07:00 is not the same number as in Excel, from
+// the 12th digit on. This gives both the nearest millisecond. Only cells with a style have dates
+const nearestMs = number => (Math.round((number - 25569) * 864e5) + (25569 * 864e5)) / 864e5;
+const dates = xml =>
+  xml.replace(/(<c r="\w+"(?: s="\d+")?>(?:<f[^<]*<\/f>)?<v>)(\d+\.\d{8,})(?=<)/g, (all, start, number) => start + nearestMs(+number));
+
+// for a file that says nothing of the height of its rows, ExcelJS writes this, without the height that it needs
+const noHeight = xml => xml.replace('<sheetFormatPr customHeight="1"/>', '');
+
 const CHANGES = [
+  [/^xl\/worksheets\/sheet\d+\.xml$/, noHeight],
+  [/^xl\/worksheets\/sheet\d+\.xml$/, dates],
   [/^xl\/worksheets\/sheet\d+\.xml$/, pageSetup],
   [/^xl\/workbook\.xml$/, areas],
+  // ExcelJS makes each size fixed. See auto-sizes.spec.js
+  [
+    /^xl\/worksheets\/sheet\d+\.xml$/,
+    xml => xml.replace(/<(?:row|col|sheetFormatPr) [^>]*>/g, all => all.replace(/ custom(Height|Width)="1"/, '')).replace('<sheetFormatPr/>', ''),
+  ],
   // Row.addPageBreak gives another max
   [/^xl\/worksheets\/sheet\d+\.xml$/, xml => xml.replace(/<(row|col)Breaks [^>]*><brk [^>]*max="(16383|1048575)".*?<\/\1Breaks>/g, '').replace(/ alignWithMargins="0"/, '')],
   // ExcelJS forgets these when it reads a file. See `knownOfStyle`

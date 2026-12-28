@@ -43,7 +43,14 @@ export async function load(node: Buffer, bytes: Uint8Array, array: ArrayBuffer) 
   const own: ExcelBuffer = written;
   const plain: ArrayBuffer = written;
   const copy: Buffer = Buffer.from(written);
-  return [own, plain, copy, written.byteLength];
+
+  // it is a Buffer of Node
+  const view: Uint8Array = written;
+  const csv: Buffer = await workbook.csv.writeBuffer();
+  const all: Buffer = Buffer.concat([written, csv]);
+  fs.writeFileSync('b.xlsx', written);
+  const text: string = written.toString('base64') + written[0] + written.readUInt32LE(0);
+  return [own, plain, copy, written.byteLength, view, all, text];
 }
 
 export function images(node: Buffer, bytes: Uint8Array, array: ArrayBuffer) {
@@ -109,13 +116,26 @@ export function sheet(range: Range) {
 
   const cell = worksheet.getCell('A1');
   cell.note = {texts: [{text: 'note'}], author: 'me', size: {width: 200, height: 100}};
-  return [type, columns, parseInt(cell.col, 10), Number(cell.row)];
+  // the number of the column is a number, and ExcelJS has `string` in its types
+  const next: number = cell.col + cell.fullAddress.col;
+  return [type, columns, parseInt(cell.col, 10), Number(cell.row), next, cell.row === 1];
 }
 
 export async function streams() {
-  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx')});
+  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx'), date1904: true});
   writer.stream.on('error', () => undefined);
   writer.addWorksheet('one').addRow([1]).commit();
+  // with this type, what does not work in a stream is an error
+  const sheet: stream.xlsx.WorksheetWriter = writer.addWorksheet('two');
+  sheet.columns = [{key: 'a', width: 9}];
+  sheet.addRows([[1], {a: 2}]);
+  sheet.eachRow((row, number) => row.number === number);
+  sheet.addChart({type: 'pie', data: 'A1:B3'}, 'D2');
+  // @ts-expect-error
+  sheet.insertRow(1, []);
+  // @ts-expect-error
+  sheet.addTable({name: 'Table', ref: 'A1', columns: [], rows: []});
+  sheet.commit();
   await writer.commit();
   await workbook.xlsx.write(fs.createWriteStream('b.xlsx'));
   await workbook.xlsx.read(fs.createReadStream('b.xlsx'));
@@ -210,12 +230,19 @@ export function charts(): Array<Chart | FileChart> {
   return worksheet.getCharts();
 }
 
+export async function whatIsLeft(file: ArrayBuffer): Promise<string[]> {
+  const workbook = new Workbook();
+  await workbook.xlsx.load(file, {allowIncomplete: true});
+  const lost = workbook.warnings.filter(({feature}) => feature === 'incomplete');
+  return lost.map(({worksheet = '', part = '', lastCell = '', cells = [], count}) => [worksheet, part, lastCell, count, ...cells].join());
+}
+
 export async function strangers(file: Uint8Array): Promise<PlainValue[]> {
   const {sheets, hasMacros} = await listSheets(file, {timeoutMs: 5000});
   if (hasMacros || sheets[0].state !== 'visible') return [];
   const found: PlainValue[] = [];
   try {
-    for await (const {sheet, rows} of readRows(file, {values: 'plain', sheets: [sheets[0].name, 2], maxRows: 100})) {
+    for await (const {sheet, rows} of readRows(file, {values: 'plain', sheets: [sheets[0].name, 2], maxRows: 100, allowIncomplete: true})) {
       for (const {number, values} of rows) found.push(sheet.name, number, values[1]);
     }
     for await (const {rows, csv} of readRows('a.csv', {format: 'csv', csv: {parserOptions: {encoding: 'utf16le'}}})) {

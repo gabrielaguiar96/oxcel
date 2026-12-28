@@ -97,6 +97,25 @@ describe('the first days of 1900', () => {
     expect((await texts(buffer))[SHEET]).to.contain('<formula1>1</formula1>');
     expect((await load(buffer)).worksheets[0].getCell('A1').dataValidation.formulae).to.deep.equal([utc('1900-01-01T00:00')]);
   });
+
+  it('are right in a rule for dates with date1904', async () => {
+    const dates = [utc('1904-01-02T00:00'), utc('1904-03-01T00:00')];
+    const buffer = await fileOf((ws, wb) => {
+      wb.properties.date1904 = true;
+      ws.getCell('A1').dataValidation = {type: 'date', operator: 'between', formulae: dates};
+    });
+    expect((await texts(buffer))[SHEET]).to.contain('<formula1>1</formula1><formula2>60</formula2>');
+    expect((await load(buffer)).worksheets[0].getCell('A1').dataValidation.formulae).to.deep.equal(dates);
+  });
+
+  it('keep all the digits of their time', async () => {
+    const list = [1, 1.1, 2.3, 7.7, 16.9, 31.933333333333334, 45.123456789, 59.99];
+    const wb = await load(await numbers(list, ['yyyy-mm-dd hh:mm']));
+    const xml = (await texts(await wb.xlsx.writeBuffer()))[SHEET];
+    list.forEach((value, r) => expect(valueIn(xml, `A${r + 1}`), `${value}`).to.be.closeTo(value, 1e-14));
+    // hours and minutes are the numbers of Excel
+    expect([2, 3, 4, 5].map(r => valueIn(xml, `A${r}`))).to.deep.equal([1.1, 2.3, 7.7, 16.9]);
+  });
 });
 
 describe('cell.duration', () => {
