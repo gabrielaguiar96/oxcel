@@ -73,9 +73,44 @@ describe('links', () => {
     expect(worksheet.getCell('E1').master.address).to.equal('D1');
     expect(worksheet.rowCount).to.equal(5);
     expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1:B4', 'ref="D1:E1', 'ref="A5:XFD1048576']);
-    // the cells have one each if they are not the same any more. The formula is one of them
+    // a new value takes the link of its cell, and the others keep it. The formula and the empty cells are some of them
     worksheet.getCell('A1').value = 'no link';
-    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g).sort()).to.deep.equal(['ref="A4', 'ref="A5:XFD1048576', 'ref="B1', 'ref="B2', 'ref="D1:E1']);
+    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g).sort()).to.deep.equal(['ref="A2:B4', 'ref="A5:XFD1048576', 'ref="B1', 'ref="D1:E1']);
+    // the cells below a merged one have no value of their own
+    worksheet.getCell('D1').value = 'no link';
+    expect(linksOf(await partOf(workbook, SHEET))).to.not.match(/ref="[DE]1/);
+  });
+
+  it('keeps what is left of a link of many cells', async () => {
+    const targets = ['http://a.b/', 'http://c.d/'];
+    const pairs = xml => (xml.match(/<hyperlink [^>]*>/g) || []).map(tag => `${/ref="([^"]*)/.exec(tag)[1]} ${/r:id/.test(tag) ? 'page' : 'place'}`).sort();
+    for (const value of ['text', {formula: '1+1', result: 2}]) {
+      // A1 has a link of its own, and B1 is empty
+      const workbook = await load(await withLinks('<hyperlink ref="A1:B1" location="S!C1"/><hyperlink ref="A1" r:id="rId1"/>', [[value]], targets));
+      expect(workbook.getWorksheet('S').getCell('A1').hyperlink).to.equal('http://a.b/');
+      const expected = ['A1 page', 'B1 place'];
+      expect(pairs(await partOf(workbook, SHEET))).to.deep.equal(expected);
+      expect(pairs(await partOf(await load(await workbook.xlsx.writeBuffer()), SHEET))).to.deep.equal(expected);
+    }
+    // the rows that lose the same cells are one link again
+    const workbook = await load(await withLinks('<hyperlink ref="A1:D5000" r:id="rId1"/>', Array.from({length: 4000}, () => ['x', 'x']), targets));
+    const worksheet = workbook.getWorksheet('S');
+    for (let i = 2; i <= 3000; i++) worksheet.getCell(i, 2).value = i;
+    worksheet.getCell('D4000').value = 'other';
+    expect(pairs(await partOf(workbook, SHEET))).to.deep.equal(['A1:D1 page', 'A2:A3000 page', 'A3001:D3999 page', 'A4000:C4000 page', 'A4001:D5000 page', 'C2:D3000 page']);
+  });
+
+  it('opens a file with a link outside of the sheet', async () => {
+    const inside = '<hyperlink ref="A1" r:id="rId1"/><hyperlink ref="C1:XFD1" location="S!A1"/>';
+    const outside = ['ref="XFE1" r:id="rId1"', 'ref="XFE1" location="S!A1"', 'ref="B2:ZZZ9" r:id="rId1"', 'ref="ZZZ9:B2" location="S!A1"', 'r:id="rId1"'];
+    const read = async links => load(await withLinks(links.map(link => `<hyperlink ${link}/>`).join('') + inside, [['a']], ['http://a.b/']));
+    const check = async (workbook, message) => {
+      expect(workbook.warnings).to.deep.equal([{feature: 'parts', worksheet: 'S', count: 1, message: `${message} not in the workbook, because the sheet has no such cells`}]);
+      expect(workbook.getWorksheet('S').getCell('A1').hyperlink).to.equal('http://a.b/');
+      expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1', 'ref="C1:XFD1']);
+    };
+    for (const link of outside) await check(await read([link]), '1 link is');
+    await check(await read(outside), '5 links are');
   });
 
   it('keeps the tooltip', async () => {
@@ -105,6 +140,17 @@ describe('links', () => {
     await workbook.xlsx.writeBuffer();
     expect(workbook.getWorksheet('S').getCell('B2000').hyperlink).to.match(/^#T!A\d+$/);
     expect(Date.now() - start).to.be.below(5000);
+  });
+
+  it('reads many links to pages in little time', async () => {
+    const pages = Array.from({length: 40000}, (_k, i) => `http://a.b/${i}`);
+    const links = pages.map((_page, i) => `<hyperlink ref="A${i + 1}" r:id="rId${i + 1}"/>`).join('');
+    const bytes = await withLinks(links, [['x']], pages);
+    const start = Date.now();
+    const workbook = await load(bytes);
+    expect(Date.now() - start).to.be.below(3000);
+    expect(workbook.getWorksheet('S').getCell('A1').hyperlink).to.equal(pages[0]);
+    expect(linksOf(await partOf(workbook, SHEET))).to.contain('<hyperlink ref="A40000" ');
   });
 
   it('streams the same', async () => {

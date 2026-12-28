@@ -340,14 +340,17 @@ describe('what an .xls has around its cells', () => {
 
     it('a conditional format that takes something away from a cell', async () => {
       // bold, italic, struck and underlined: what the format says about each one, and what it leaves as it is
-      const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0]}) =>
-        cat(Buffer.alloc(64), u32(0xffffffff, options), u16(weight, position), u8(line, 0, 0, 0), u32(0xffffffff, 0, same), u32(...others), Buffer.alloc(14));
+      const font = ({weight = 400, options = 0, position = 0, line = 0, same = 0, others = [0, 0, 0], color = 0xffffffff}) =>
+        cat(Buffer.alloc(64), u32(0xffffffff, options), u16(weight, position), u8(line, 0, 0, 0), u32(color, 0, same), u32(...others), Buffer.alloc(14));
       const LEFT_AND_TOP = 0x3fffff - 0x1400;
       const looks = [
         [0x04000000, font({same: 130})],
         [0x04000000, font({same: 128, others: [1, 1, 1]})],
         [0x04000000, font({same: 2, others: [1, 1, 1]})],
         [0x04000000, font({weight: 700, options: 2, line: 1})],
+        // the color that Excel picks, and one of the palette
+        [0x04000000, font({same: 130, others: [1, 1, 1], color: 0x7fff})],
+        [0x04000000, font({same: 130, others: [1, 1, 1], color: 10})],
         // no line on the left, a thin one at the top, and nothing about the others
         [0x10000000 + LEFT_AND_TOP, cat(u32(0x100), u32(8))],
       ];
@@ -361,6 +364,8 @@ describe('what an .xls has around its cells', () => {
         '<font><i val="0"/></font>',
         '<font><strike val="0"/></font>',
         '<font><b/><i/><u/><vertAlign val="baseline"/><strike val="0"/></font>',
+        '<font><color auto="1"/></font>',
+        '<font><color rgb="FFFF0000"/></font>',
         '<border><left/><top style="thin"><color rgb="FF000000"/></top></border>',
       ];
       const dxfsOf = files => files['xl/styles.xml'].match(/<dxf>[^]*?<\/dxf>/g).map(text => text.slice(5, -6));
@@ -468,7 +473,7 @@ describe('what an .xls has around its cells', () => {
         record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
       ];
       const start = [X.font('Arial'), X.xf(), record(0x12, u16(1)), record(0x13, u16(0xbeef)), record(0x5b, u16(1, 0), X.text16('Eva'))];
-      const {workbook, sheet} = await save(records, {globals: start});
+      const {workbook, sheet, parts} = await save(records, {globals: start});
       expect(sheet.model.preserved.elements).to.deep.equal([
         '<protectedRanges><protectedRange password="1234" sqref="A2:B4" name="Mine"/></protectedRanges>',
         '<scenarios current="0" show="0"><scenario name="Best" locked="1" count="1" user="Ana" comment="ok"><inputCells r="C2" val="7.5"/></scenario></scenarios>',
@@ -477,10 +482,12 @@ describe('what an .xls has around its cells', () => {
         '<ignoredErrors><ignoredError sqref="A2:B4" numberStoredAsText="1"/></ignoredErrors>',
       ]);
       expect(sheet.sheetProtection).to.include({sheet: true, password: 'ABCD'});
-      expect(workbook.model.preserved.elements).to.deep.equal([
-        '<fileSharing readOnlyRecommended="1" userName="Eva"/>',
-        '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>',
-      ]);
+      const lock = '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>';
+      expect(workbook.model.preserved.elements).to.deep.equal(['<fileSharing readOnlyRecommended="1" userName="Eva"/>']);
+      expect(parts['xl/workbook.xml']).to.include('<fileSharing readOnlyRecommended="1" userName="Eva"/>').and.to.include(lock);
+      // and after one more time
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect((await partsOf(await again.xlsx.writeBuffer()))['xl/workbook.xml']).to.include(lock);
       expect(warningsOf(workbook)).to.deep.equal([['smartTags', 1]]);
     });
 
@@ -519,6 +526,177 @@ describe('what an .xls has around its cells', () => {
       expect(find(xml, 'headerFooter')).to.include('<evenHeader>even</evenHeader>').and.to.include('<firstFooter>foot</firstFooter>');
       expect(sheet.views[0]).to.include({style: 'pageLayout', showRuler: false, zoomScale: 80});
       expect(xml).to.include('view="pageLayout"');
+    });
+
+    describe('what a window shows, in a file of LibreOffice', () => {
+      let files;
+      before(async () => {
+        files = await roundTrip('view');
+      });
+      const viewOf = (parts, n) => {
+        const [, attributes] = /<sheetView ([^>]*?)\/?>/.exec(parts[`xl/worksheets/sheet${n}.xml`]);
+        const names = ['showFormulas', 'showZeros', 'showOutlineSymbols', 'defaultGridColor', 'colorId'];
+        return names.map(name => (new RegExp(` ${name}="([^"]*)"`).exec(` ${attributes}`) || [])[1]);
+      };
+
+      it('zeros and the signs of an outline that are hidden stay hidden', () => {
+        expect(viewOf(files.originalParts, 1)).to.deep.equal([undefined, '0', '0', undefined, undefined]);
+        [1, 2].forEach(n => expect(viewOf(files.parts, n)).to.deep.equal(viewOf(files.originalParts, n)));
+        expect(files.workbook.warnings).to.deep.equal([]);
+      });
+
+      it('MMULT has its two arguments', () => {
+        const [mine, theirs] = [files.workbook, files.original].map(workbook => workbook.getWorksheet('Formulas'));
+        ['D1', 'G1'].forEach(address => expect(plain(mine.getCell(address).value)).to.deep.equal(plain(theirs.getCell(address).value)));
+        expect(mine.getCell('G1').formula).to.equal('SUM(MMULT(A1:B2,A1:B2))');
+      });
+    });
+
+    it('how a sheet calculates and scrolls', async () => {
+      const {xml, sheet} = await save([X.number(0, 0, 1), record(0x81, u16(0xf0e0)), record(0x23e, u16(0x6b6, 0, 0, 0x40, 0, 0, 0, 0, 0))]);
+      expect(xml).to.include(
+        '<sheetPr syncHorizontal="1" syncVertical="1" transitionEvaluation="1" transitionEntry="1"><outlinePr applyStyles="1"/><pageSetUpPr autoPageBreaks="0"/></sheetPr>'
+      );
+      expect(sheet.model.preserved.elements).to.have.length(1);
+      const usual = await save([X.number(0, 0, 1), record(0x81, u16(0x4c1)), record(0x23e, u16(0x6b6, 0, 0, 0x40, 0, 0, 0, 0, 0))]);
+      expect((usual.sheet.model.preserved || {}).elements).to.equal(undefined);
+      expect((await save([X.number(0, 0, 1)])).sheet.model.preserved).to.equal(undefined);
+    });
+
+    // Each element that ExcelJS does not model is a text, and the writer puts it in the part by rules of its own:
+    // ../../lib/xlsx/keep/rules.js. So this looks for all that is in the texts, in the file and in the next one
+    it('all that ExcelJS does not model is in the file, and in the one that comes of it', async () => {
+      const condition = (...range) => record(0x87f, u16(0x87f, 0), Buffer.alloc(8), u16(1), u32(...range), u32(0, 0, 3), X.characters('a,b'));
+      const sort = (flags, ...range) => record(0x895, u16(0x895, 0), Buffer.alloc(8), u16(flags), u32(...range), u32(1, 0));
+      const feature = (kind, size, ...data) =>
+        record(0x868, u16(0x868, 0), Buffer.alloc(8), u16(kind), u8(0), u32(0), u16(1), u32(size), u16(0), u16(1, 3, 0, 1), ...data);
+      const pages = record(0x89c, u16(0x89c, 0), Buffer.alloc(24), u16(0, 0, 0, 0, 0));
+      const view = record(0x23e, u16(0x60d, 0, 0, 10, 0, 0, 0, 0, 0));
+      const [first, second] = [
+        [
+          record(0x0d, u16(0)),
+          record(0x0c, u16(50)),
+          record(0x0f, u16(0)),
+          record(0x11, u16(1)),
+          record(0x10, f64(0.5)),
+          record(0x5f, u16(0)),
+          record(0x81, u16(0xf0e0)),
+          record(0x1a, u16(1, 3, 0, 255)),
+          X.number(0, 0, 1),
+          record(0x9b),
+          record(0x9d, u16(6)),
+          filter(0, 1 | 4, [u8(4, 4), f64(5)], text('a*'), 'a*'),
+          filter(1, 16 | 32 | 64 | (15 << 7), [u8(4, 6), f64(9)]),
+          newFilter(2, {values: [cat(u8(12, 2), Buffer.alloc(8))], dates: [cat(u16(2020, 5), u32(17), u16(1, 2, 3, 0), u32(0, 5))]}),
+          newFilter(3, {moment: 25}),
+          newFilter(4, {kind: 3, look: u32(8, 2)}),
+          newFilter(5, {kind: 2, look: cat(u32(0x20000000), u16(0), u16(1 << 10), u16((10 << 0) | (13 << 7)))}),
+          sort(2 | (2 << 3), 1, 9, 0, 5),
+          condition(1, 9, 1, 1),
+          record(0xae, u16(1, 0, 0, 0)),
+          record(0xaf, u16(1), u8(1, 1, 4, 2, 3), X.characters('Best'), X.text16('Ana'), X.text16('ok'), u16(1, 2), X.text16('7.5'), u16(0)),
+          pages,
+          view,
+          feature(2, 0, u32(0, 0x1234), X.text16('Mine')),
+          feature(3, 4, u32(0xff)),
+          record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
+        ],
+        [X.number(0, 0, 1), sort(3, 0, 3, 0, 5), condition(0, 0, 0, 5), record(0x14, X.text16('&Lodd')), pages, view],
+      ];
+      const start = [X.font('Arial'), X.xf(), record(0x5b, u16(1, 0x4321), X.text16('Eva')), record(0x40, u16(1)), record(0x8d, u16(1)), record(0x0e, u16(0))];
+      const sheets = [{name: 'First', records: first}, {name: 'Second', records: second}];
+      const workbook = await load(X.container({Workbook: X.stream({sheets, globals: start, after: filterName})}));
+      expect(workbook.warnings).to.deep.equal([]);
+      const kept = {'xl/workbook.xml': workbook.model.preserved.elements};
+      workbook.worksheets.forEach((sheet, i) => (kept[`xl/worksheets/sheet${i + 1}.xml`] = sheet.model.preserved.elements));
+
+      // [[an element with those that it is in, its attributes and its text]] of a part
+      const tagsOf = xml => {
+        const [list, open] = [[], []];
+        xml.replace(/<(\/?)([\w:]+)([^>]*?)(\/?)>/g, (_tag, isEnd, name, attributes, isClosed) => {
+          if (isEnd) {
+            open.pop();
+            return;
+          }
+          list.push([[...open, name].join('/'), attributes.trim().split(/(?<=") /).filter(Boolean)]);
+          if (!isClosed) open.push(name);
+        });
+        return list;
+      };
+      const names = Object.values(kept).flatMap(list => tagsOf(list.join('')).map(([tag]) => tag.split('/')[0]));
+      expect([...new Set(names)].sort()).to.deep.equal([
+        'autoFilter',
+        'calcPr',
+        'cellWatches',
+        'colBreaks',
+        'fileSharing',
+        'headerFooter',
+        'ignoredErrors',
+        'protectedRanges',
+        'scenarios',
+        'sheetPr',
+        'sheetViews',
+        'sortState',
+        'workbookPr',
+      ]);
+
+      const look = parts =>
+        Object.entries(kept).forEach(([name, list]) => {
+          const now = tagsOf(parts[name].replace(/^.*?<(?:workbook|worksheet)\b[^>]*>/s, ''));
+          tagsOf(list.join('')).forEach(([tag, attributes]) => {
+            const at = now.findIndex(([other, all]) => other === tag && attributes.every(item => all.includes(item)));
+            expect(at, `${name} ${tag} ${attributes}`).to.be.above(-1);
+            now.splice(at, 1);
+          });
+        });
+      const saved = await workbook.xlsx.writeBuffer();
+      look(await partsOf(saved));
+      look(await partsOf(await (await load(saved)).xlsx.writeBuffer()));
+    });
+
+    it('comments, errors and copies on the paper', async () => {
+      const setup = (flags, copies) => record(0xa1, u16(9, 100, 1, 1, 1, flags, 600, 600), f64(0.5), f64(0.5), u16(copies));
+      const pageOf = async (...values) => (await save([X.number(0, 0, 1), setup(...values)])).sheet.pageSetup;
+      expect(await pageOf(2 | 32 | (3 << 10), 3)).to.include({cellComments: 'asDisplayed', errors: 'NA', copies: 3});
+      expect(await pageOf(2 | 32 | 512 | (1 << 10), 1)).to.include({cellComments: 'atEnd', errors: 'blank'});
+      // without the data of a printer the copies mean nothing
+      const plainOne = await pageOf(2 | 4 | 512, 3);
+      expect(plainOne).to.include({cellComments: 'None', errors: 'displayed'}).and.not.have.property('copies');
+      const {xml} = await save([X.number(0, 0, 1), setup(2 | 32 | 512 | (2 << 10), 2)]);
+      expect(find(xml, 'pageSetup')).to.match(/ cellComments="atEnd" errors="dash".* copies="2"/);
+    });
+
+    it('sheets that are selected together stay so', async () => {
+      const view = isSelected => [X.number(0, 0, 1), record(0x23e, u16(isSelected ? 0x2b6 : 0xb6, 0, 0, 0x40, 0, 0, 0, 0, 0))];
+      const selected = async (...list) => {
+        const workbook = await load(X.container({Workbook: X.stream({sheets: list.map((is, i) => ({name: `S${i}`, records: view(is)}))})}));
+        const parts = await partsOf(await workbook.xlsx.writeBuffer());
+        return list.map((_, i) => / tabSelected="1"/.test(parts[`xl/worksheets/sheet${i + 1}.xml`]));
+      };
+      expect(await selected(true, false, true)).to.deep.equal([true, false, true]);
+      expect(await selected(true, false, false)).to.deep.equal([false, false, false]);
+    });
+
+    it('a dialog sheet is one with its controls, and a warning', async () => {
+      const {workbook} = await save([record(0x81, u16(0x4d1))]);
+      expect(warningsOf(workbook)).to.deep.equal([['dialogSheets', 1]]);
+      expect(workbook.warnings[0].message).to.be.a('string');
+    });
+
+    it('formulas that show stay so', async () => {
+      const {xml} = await save([X.number(0, 0, 1), record(0x23e, u16(0x6b7, 0, 0, 0x40, 0, 0, 0, 0, 0))]);
+      expect(xml).to.match(/<sheetView [^>]*showFormulas="1"/);
+    });
+
+    it('the color of the lines between the cells is the one that is most like it', async () => {
+      const colorOf = async (records, more) => (/ colorId="(\d+)"/.exec((await save(records, more)).xml) || [])[1];
+      const lines = color => [record(0x23e, u16(0x696, 0, 0, color, 0, 0, 0, 0, 0))];
+      expect(await colorOf(lines(12))).to.equal('12');
+      expect(await colorOf(lines(64))).to.equal(undefined);
+      // the workbook has a color of its own at 12, which is almost green
+      const palette = record(0x92, u16(56), ...Array.from({length: 56}, (_, i) => u32(i === 4 ? 0x01fe02 : 0)));
+      expect(await colorOf(lines(12), {globals: [X.font('Arial'), X.xf(), palette]})).to.equal('11');
+      expect(await colorOf([record(0x23e, u16(0x96, 0, 0, 0xfe01, 0x02))], {version: 0x500})).to.equal('11');
     });
 
     it('a view of one user is a warning, and changes nothing', async () => {

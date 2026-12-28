@@ -10,7 +10,7 @@
 //! The file may be hostile. All that comes out of it is counted, so a small file cannot fill the
 //! memory, and all that is read more than once has a limit.
 use crate::kinds::*;
-use crate::read::{self, Limits, Share, Texts};
+use crate::read::{self, Limits, Texts};
 use crate::xls_cfb::{u16_at, Container, MAGIC};
 use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
@@ -23,13 +23,15 @@ use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_tables::Tables;
 use crate::xls_text::{quote, CodePage};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
 /// the points of a shape of Excel 5.0
 const COORDINATES: u16 = 0x00a9;
+/// and the image of a picture
+const IMAGE: u16 = 0x007f;
 /// as many as an .xlsx has
 const MAX_COLS: u16 = 16384;
 
@@ -164,7 +166,6 @@ struct Bound {
 }
 
 struct Name<'a> {
-    text: String,
     is_hidden: bool,
     is_built_in: bool,
     /// a macro has this name
@@ -349,9 +350,23 @@ fn workbook(
         return error("The .xls file has no worksheet");
     }
 
+    let kinds = (0..=i16::MAX).zip(&bounds);
+    globals.context.gone = kinds.filter(|(_, bound)| !matches!(bound.kind, 0 | 2)).map(|(index, _)| index).collect();
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
     globals.not_read.json(&mut meta);
+    if !globals.context.renamed.is_empty() {
+        meta.push_str(",\"renamed\":[");
+        for (i, (old, new)) in globals.context.renamed.iter().enumerate() {
+            budget.spend(old.len() + new.len())?;
+            meta.push_str(if i > 0 { ",[" } else { "[" });
+            quote(old, &mut meta);
+            meta.push(',');
+            quote(new, &mut meta);
+            meta.push(']');
+        }
+        meta.push(']');
+    }
     meta.push_str(",\"usualShape\":");
     meta.push_str(&drawing::usual(&globals.drawings, budget)?);
     meta.push_str(",\"props\":");
@@ -412,8 +427,14 @@ fn globals<'a>(
             page: CodePage::new(1252),
             sheets: Vec::new(),
             names: Vec::new(),
+            scopes: Vec::new(),
+            of_sheets: HashSet::new(),
             books: Vec::new(),
             sheet_refs: Vec::new(),
+            renamed: HashMap::new(),
+            like_functions: HashSet::new(),
+            renamed_sheets: HashMap::new(),
+            gone: HashSet::new(),
         },
         bounds: Vec::new(),
         names: Vec::new(),
@@ -543,6 +564,7 @@ fn globals<'a>(
                 let source = match (r.data.len(), r.u16(2)) {
                     (4, Some(0x0401)) => Source::Own,
                     (4, Some(0x3a01)) => Source::AddIn,
+                    _ if g.context.string(&mut r.reader(2), false).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
                     _ => Source::External,
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
@@ -572,6 +594,7 @@ fn globals<'a>(
                 let source = match r.u8(1) {
                     Some(0x3a) => Source::AddIn,
                     Some(0x02 | 0x03) => Source::Own,
+                    _ if g.context.string(&mut r.reader(0), true).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
                     _ => Source::External,
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
@@ -591,6 +614,11 @@ fn globals<'a>(
         // the text of the numbers is up to three times as long
         budget.spend(r.data.len() * 3)?;
     }
+    let names = &g.names;
+    // the name of a macro of VBA is in its code
+    g.context.rename(|i| names.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
+    g.context.find_names_of_sheets();
+    g.context.rename_sheets();
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
@@ -679,6 +707,9 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     Some(())
 }
 
+/// The letters that Excel takes in a cell. Some programs write more
+const MAX_TEXT: usize = 32_767;
+
 /// All the texts of the cells
 fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
     // the counts at the start are often wrong
@@ -692,6 +723,9 @@ fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
         let runs = if flags & 8 != 0 { need(reader.u16(), what)? } else { 0 };
         let extra = if flags & 4 != 0 { need(reader.u32(), what)? } else { 0 };
         need(reader.wide(usize::from(count), flags & 1 != 0, &mut text), what)?;
+        if text.len() > MAX_TEXT && formula::size(&text) > MAX_TEXT {
+            g.not_read.add("longTexts", 1);
+        }
         let index = budget.push(&mut g.strings, &text)?;
         if runs > 0 {
             budget.spend(usize::from(runs) * 100)?;
@@ -739,9 +773,9 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     }
     // only a formula of many thousands of tokens goes on in another record
     let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
-    g.context.names.push(text.clone());
+    g.context.names.push(text);
+    g.context.scopes.push(sheet);
     g.names.push(Name {
-        text,
         is_hidden: flags & 1 != 0,
         is_built_in,
         is_macro: flags & 14 != 0,
@@ -761,10 +795,11 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         if i > 0 {
             meta.push(',');
         }
-        let text = formula::decode(&g.context, name.tokens, name.extra, (0, 0));
-        budget.spend(name.text.len() + text.as_ref().map_or(0, String::len) + 64)?;
+        let text = formula::decode_name(&g.context, name.tokens, name.extra);
+        let own = &g.context.names[i];
+        budget.spend(own.len() + text.as_ref().map_or(0, String::len) + 64)?;
         meta.push('[');
-        quote(&name.text, meta);
+        quote(own, meta);
         let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
         match text {
             _ if name.is_vba => meta.push('0'),
@@ -942,6 +977,11 @@ fn sheet<'a>(
     let mut meta = String::from("{\"name\":");
     quote(&g.context.sheets[index], &mut meta);
     let _ = write!(meta, ",\"index\":{index},\"state\":{}", bound.state);
+    if let Some(was) = g.context.renamed_sheets.get(&index) {
+        budget.spend(was.len())?;
+        meta.push_str(",\"was\":");
+        quote(was, &mut meta);
+    }
 
     let mut not_read = NotRead::default();
     let mut cells = Cells {
@@ -988,6 +1028,7 @@ fn sheet<'a>(
                     0x005d => inner.object(&g.context, &r, budget),
                     0x01b6 => inner.text(&g.context, &r, budget),
                     COORDINATES => inner.old.points(&r, budget),
+                    IMAGE => inner.old.image(&r, &mut media, budget).map(|_| ()),
                     _ => Ok(()),
                 };
                 match result {
@@ -1103,7 +1144,8 @@ fn sheet<'a>(
                     cells.add(at, style, ERROR, index, budget)?;
                 }
             }
-            0x0006 => {
+            // the last two are the numbers from before Excel 5.0, which some programs still write
+            0x0006 | 0x0206 | 0x0406 => {
                 let (at, style) = place(&r)?;
                 let result = need(r.data.get(6..14), CUT_CELL)?;
                 let (mut kind, mut value) = (EMPTY, 0.0);
@@ -1214,7 +1256,8 @@ fn sheet<'a>(
             0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
             0x00a1 => {
                 let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
-                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more));
+                let copies = f64::from(r.u16(32).unwrap_or(1));
+                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more).chain([copies]));
             }
             0x0014 | 0x0015 if !r.data.is_empty() => {
                 meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
@@ -1255,7 +1298,7 @@ fn sheet<'a>(
             0x0013 if r.u16(0).unwrap_or(0) != 0 => list(&mut meta, "password", words(&r, 1)),
             0x0867 if r.u16(12) == Some(2) => list(&mut meta, "allow", r.u32(19)),
 
-            0x01b8 => match link(&r) {
+            0x01b8 => match link(&g.context, &r) {
                 Some(link) => {
                     budget.spend(LINK_SIZE + link.1.len())?;
                     links.push((link.0, link.1, String::new()));
@@ -1341,6 +1384,11 @@ fn sheet<'a>(
             0x00ec => drawing.add(&r, budget)?,
             0x005d => drawing.object(&g.context, &r, budget)?,
             COORDINATES => drawing.old.points(&r, budget)?,
+            IMAGE => {
+                if let Some(medium) = drawing.old.image(&r, &mut media, budget)? {
+                    background = Some(medium);
+                }
+            }
             0x01b6 => drawing.text(&g.context, &r, budget)?,
             _ => {}
         }
@@ -1558,19 +1606,20 @@ fn formulas(
             Ok(text) => {
                 let index = budget.push(&mut out.formulas, &text)?;
                 if let Some(group) = share {
-                    out.shares.push(Share {
-                        at: index as u32,
-                        cell,
-                        kind: Some("array".to_string()),
-                        si: None,
-                        reference: Some(format!("{}:{}", address(group.first), address(group.last))),
-                    });
+                    let reference = format!("{}:{}", address(group.first), address(group.last));
+                    out.shares
+                        .push(index as u32, [Some(b"array"), None, Some(reference.as_bytes())]);
                 }
             }
             Err(why) => {
                 cells.types[i] &= !FORMULA;
                 if !is_value {
-                    not_read.add(if why == Why::External { "externalFormulas" } else { "formulas" }, 1);
+                    let feature = match why {
+                        Why::External => "externalFormulas",
+                        Why::Pivot => "pivotFormulas",
+                        Why::Unknown => "formulas",
+                    };
+                    not_read.add(feature, 1);
                 }
             }
         }
@@ -1614,12 +1663,12 @@ fn join_rows(cells: &[u16], mut infos: Vec<RowInfo>, default_height: u16, limits
         let height = if info.height & 0x8000 != 0 { 0 } else { info.height };
         let is_own = info.flags & OWN_HEIGHT != 0 || (height != default_height && height > 0);
         let height = if is_own { height } else { 0 };
-        let flags = info.flags & (7 | HIDDEN | OWN_STYLE);
-        if height == 0 && flags == 0 {
+        let flags = info.flags & (7 | HIDDEN | OWN_HEIGHT | OWN_STYLE);
+        if height == 0 && flags & !OWN_HEIGHT == 0 {
             return false;
         }
         let style = if flags & OWN_STYLE != 0 { u32::from(info.style & 0xfff) + 1 } else { 0 };
-        packed.extend([at as u32, u32::from(height), u32::from(flags & (7 | HIDDEN)), style]);
+        packed.extend([at as u32, u32::from(height), u32::from(flags & (7 | HIDDEN | OWN_HEIGHT)), style]);
         true
     };
     loop {
@@ -1674,9 +1723,9 @@ fn separate_merges(mut merges: Vec<[u16; 4]>, not_read: &mut NotRead, budget: &m
 }
 
 /// Where a link goes. MS-XLS 2.4.140 and MS-OSHARED 2.3.7.1
-fn link(r: &Record) -> Option<([u16; 4], String)> {
+fn link(context: &Context, r: &Record) -> Option<([u16; 4], String)> {
     let range = [r.u16(0)?, r.u16(4)?, r.u16(2)?, r.u16(6)?];
-    link_target(&mut r.reader(28)).map(|target| (range, target))
+    link_target(&mut r.reader(28)).map(|target| (range, context.renamed_link(target)))
 }
 
 pub fn link_target(reader: &mut Reader) -> Option<String> {

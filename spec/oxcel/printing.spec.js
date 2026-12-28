@@ -177,6 +177,15 @@ describe('page breaks', () => {
     expect(xml).to.include(rows + columns);
   });
 
+  it('of a file do not come back when the user takes them away', async () => {
+    const {wb, ws} = create();
+    ws.getRow(1).addPageBreak();
+    const again = await load(await wb.xlsx.writeBuffer());
+    expect(again.worksheets[0].rowBreaks).to.have.length(1);
+    again.worksheets[0].rowBreaks = [];
+    expect((await write(again)).text(SHEET)).to.not.include('rowBreaks');
+  });
+
   it('that make no sense are left out', async () => {
     const {wb, ws} = create();
     ws.getRow(1).addPageBreak();
