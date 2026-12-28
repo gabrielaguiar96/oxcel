@@ -44,7 +44,8 @@ describe('utils', () => {
 
       const excelDate = utils.dateToExcel(myDate, false);
 
-      expect(excelDate).to.equal(43084.70833333333);
+      // Excel has this number for 17:00. The original has 43084.70833333333
+      expect(excelDate).to.equal(43084.708333333336);
     });
   });
 

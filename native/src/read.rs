@@ -5,6 +5,7 @@ use memchr::memmem::Finder;
 use memchr::{memchr, memmem};
 use rayon::prelude::*;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Many strings as one, with the UTF-16 position where each one ends
 #[derive(Default)]
@@ -69,12 +70,56 @@ impl Texts {
     }
 }
 
-pub struct Share {
-    pub at: u32,
-    pub cell: u32,
-    pub kind: Option<String>,
-    pub si: Option<String>,
-    pub reference: Option<String>,
+/// The t, si and ref in the tag of a formula
+pub type Share<'a> = [Option<&'a [u8]>; 3];
+
+/// The formulas with a `Share`. One object for each of them would take longer than all the rest: a sheet may have
+/// thousands
+#[derive(Default)]
+pub struct Shares {
+    /// four numbers for each: the one of the formula, and then t, si and ref as places in `names`, from 1 on. 0 is for
+    /// one that is not there
+    pub data: Vec<u32>,
+    pub names: Vec<String>,
+    numbers: HashMap<String, u32>,
+}
+
+impl Shares {
+    pub fn push(&mut self, formula: u32, [kind, si, reference]: Share) {
+        let kind = self.number(kind);
+        let si = self.number(si);
+        // each one is another
+        let reference = reference.map_or(0, |text| self.add(lossy(text)));
+        self.data.extend([formula, kind, si, reference]);
+    }
+
+    fn add(&mut self, name: String) -> u32 {
+        self.names.push(name);
+        self.names.len() as u32
+    }
+
+    fn number(&mut self, text: Option<&[u8]>) -> u32 {
+        let Some(text) = text else {
+            return 0;
+        };
+        let text = String::from_utf8_lossy(text);
+        if let Some(number) = self.numbers.get(text.as_ref()) {
+            return *number;
+        }
+        let number = self.add(text.to_string());
+        self.numbers.insert(text.into_owned(), number);
+        number
+    }
+
+    fn append(&mut self, other: Shares, formulas: u32) {
+        let names = self.names.len() as u32;
+        self.data.extend(other.data.iter().enumerate().map(|(i, number)| match number {
+            _ if i % 4 == 0 => number + formulas,
+            0 => 0,
+            _ => number + names,
+        }));
+        self.names.extend(other.names);
+    }
 }
 
 #[derive(Default)]
@@ -88,7 +133,7 @@ pub struct Sheet {
     pub styles: Vec<u32>,
     pub strings: Texts,
     pub formulas: Texts,
-    pub shares: Vec<Share>,
+    pub shares: Shares,
     pub xml: Vec<String>,
 }
 
@@ -359,9 +404,10 @@ struct QuickCell {
     value: f64,
 }
 
-/// The cells that nearly every file is made of: `<c r="A1" s="1" t="s"><v>1</v></c>` with a number
-/// or a shared string, or without a value. None for all others. `digits` is the number of the row
-fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
+/// The start of a cell with an address and perhaps a style, as most programs write it: `<c r="A1" s="1"`.
+/// Gives the column, the style and what comes next. `digits` is the number of the row
+#[inline(always)]
+fn cell_start<'a>(bytes: &'a [u8], start: usize, digits: &[u8]) -> Option<(u32, u32, &'a [u8])> {
     let mut rest = bytes[start..].strip_prefix(b"<c r=\"")?;
     let mut col = 0;
     let mut letters = 0;
@@ -393,6 +439,13 @@ fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
         }
         rest = after.strip_prefix(b"\"")?;
     }
+    Some((col, style, rest))
+}
+
+/// The cells that nearly every file is made of: `<c r="A1" s="1" t="s"><v>1</v></c>` with a number
+/// or a shared string, or without a value. None for all others
+fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
+    let (col, style, mut rest) = cell_start(bytes, start, digits)?;
     let mut kind = NUMBER;
     if let Some(after) = rest.strip_prefix(b" t=\"s\"") {
         kind = SHARED;
@@ -420,6 +473,36 @@ fn quick_cell(bytes: &[u8], start: usize, digits: &[u8]) -> Option<QuickCell> {
         kind,
         value,
     })
+}
+
+/// A formula with a number: `<c r="A1" s="1"><f>B1+1</f><v>2</v></c>`. Puts it in `s` and gives where it ends, or
+/// gives None for all others
+fn quick_formula(bytes: &[u8], start: usize, digits: &[u8], s: &mut Sheet) -> Result<Option<usize>> {
+    let Some((col, style, rest)) = cell_start(bytes, start, digits) else {
+        return Ok(None);
+    };
+    let Some(text) = rest.strip_prefix(b"><f>") else {
+        return Ok(None);
+    };
+    let length = memchr(b'<', text).unwrap_or(0);
+    let Some(after) = text[length..].strip_prefix(b"</f><v>") else {
+        return Ok(None);
+    };
+    let Some((value, digits)) = short_number(after) else {
+        return Ok(None);
+    };
+    let Some(rest) = after[digits..].strip_prefix(b"</v></c>") else {
+        return Ok(None);
+    };
+    if length == 0 {
+        return Ok(None);
+    }
+    s.formulas.push(&decode(&text[..length])?);
+    s.cols.push(col);
+    s.types.push(NUMBER | FORMULA);
+    s.values.push(value);
+    s.styles.push(style);
+    Ok(Some(bytes.len() - rest.len()))
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -510,8 +593,10 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
                 s.values.push(cell.value);
                 s.styles.push(cell.style);
                 i = cell.end;
+            } else if let Some(end) = quick_formula(bytes, i, digits, &mut s)? {
+                i = end;
             } else {
-                i = parse_cell(bytes, i, row, cells_in_row > 0, limits, &mut s)?;
+                i = parse_cell(bytes, i, row, cells_in_row > 0, &limits, &mut s)?;
             }
             if let (Some(filled), Some(col), Some(kind)) = (&mut filled, s.cols.last(), s.types.last()) {
                 filled.add(row, *col, *kind)?;
@@ -550,7 +635,7 @@ fn parse_cell(
     start: usize,
     row: u32,
     has_left: bool,
-    limits: Limits,
+    limits: &Limits,
     s: &mut Sheet,
 ) -> Result<usize> {
     let is_stream = limits.is_stream;
@@ -652,21 +737,14 @@ fn parse_cell(
                 let empty = bytes[close - 1] == b'/';
                 let tag = &bytes[i + 2..if empty { close - 1 } else { close }];
                 if !tag.is_empty() {
-                    let mut new = Share {
-                        at: 0,
-                        cell: 0,
-                        kind: None,
-                        si: None,
-                        reference: None,
-                    };
+                    let mut new: Share = [None; 3];
                     attributes(tag, |name, value| {
-                        let field = match name {
-                            b"t" => &mut new.kind,
-                            b"si" => &mut new.si,
-                            b"ref" => &mut new.reference,
-                            _ => return Ok(()),
-                        };
-                        *field = Some(lossy(value));
+                        match name {
+                            b"t" => new[0] = Some(value),
+                            b"si" => new[1] = Some(value),
+                            b"ref" => new[2] = Some(value),
+                            _ => {}
+                        }
                         Ok(())
                     })?;
                     share = Some(new);
@@ -707,10 +785,7 @@ fn parse_cell(
         }
         let has_formula = (is_stream && formula.is_some())
             || formula.as_deref().is_some_and(|f| !f.is_empty())
-            || share
-                .as_ref()
-                .and_then(|share| share.kind.as_ref())
-                .is_some_and(|kind| !kind.is_empty());
+            || share.and_then(|share| share[0]).is_some_and(|kind| !kind.is_empty());
         // a text without characters is a result too, of =IF(A1="","",A1)
         let text = text.filter(|text| !text.is_empty() || (t == T::Str && has_formula));
         let inline = inline.filter(|text| !text.is_empty());
@@ -743,18 +818,22 @@ fn parse_cell(
             }
         } else if let (true, Some(text)) = (known, inline) {
             kind = STRING;
-            if formula.is_some() {
+            if formula.is_some() || has_code(text.as_bytes()) {
                 known = false;
             } else {
                 value = s.strings.push(&text) as f64;
             }
         }
 
+        // the text of _x000D_ is not in the bytes
+        known &= !text.is_some_and(|text| t == T::Str && has_code(text));
+        known &= !formula.as_deref().is_some_and(|formula| has_code(formula.as_bytes()));
+
         // attributes that a cell without a formula keeps
         known &= share.is_none() || has_formula;
         // more attributes than a Share has: a data table, or an array that may be dynamic
-        if let (false, Some(kind)) = (is_stream, share.as_ref().and_then(|share| share.kind.as_deref())) {
-            known &= kind != "dataTable" && !(has_metadata && kind == "array");
+        if let (false, Some(kind)) = (is_stream, share.and_then(|share| share[0])) {
+            known &= kind != b"dataTable" && !(has_metadata && kind == b"array");
         }
 
         if !known {
@@ -763,13 +842,20 @@ fn parse_cell(
             s.xml.push(lossy(&bytes[start..i]));
         } else if has_formula {
             kind |= FORMULA;
-            let at = s.formulas.push(formula.as_deref().unwrap_or("")) as u32;
+            let text = formula.as_deref().unwrap_or("");
+            let shared = share
+                .filter(|share| is_stream && share[0] == Some(b"shared"))
+                .filter(|share| text.is_empty() || share[2].is_some_and(|area| !area.is_empty()));
+            let at = match shared {
+                Some([_, si, reference]) => {
+                    let (si, reference) = (decode(si.unwrap_or_default())?, decode(reference.unwrap_or_default())?);
+                    // see lib/engine/types.js
+                    s.formulas.push(&format!("\0{si}\0{reference}\0{text}"))
+                }
+                None => s.formulas.push(text),
+            } as u32;
             if let Some(share) = share.filter(|_| !is_stream) {
-                s.shares.push(Share {
-                    at,
-                    cell: s.cols.len() as u32,
-                    ..share
-                });
+                s.shares.push(at, share);
             }
         }
     }
@@ -779,6 +865,13 @@ fn parse_cell(
     s.values.push(value);
     s.styles.push(style);
     Ok(i)
+}
+
+/// If a text has a character that is written as its number: `_x000D_`
+fn has_code(text: &[u8]) -> bool {
+    memchr::memchr_iter(b'_', text).any(|at| {
+        matches!(&text[at..text.len().min(at + 7)], [b'_', b'x', digits @ .., b'_'] if digits.len() == 4 && digits.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 /// the text of `<t>text</t>`, or None if there is anything else
@@ -936,11 +1029,7 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
         all.styles.extend(part.styles);
         all.strings.append(part.strings);
         all.formulas.append(part.formulas);
-        all.shares.extend(part.shares.into_iter().map(|share| Share {
-            at: share.at + formulas,
-            cell: share.cell + cells,
-            ..share
-        }));
+        all.shares.append(part.shares, formulas);
         all.xml.extend(part.xml);
     }
     Ok(all)
@@ -1101,7 +1190,17 @@ fn is_used(name: &str) -> bool {
     FILES.contains(&name) || FOLDERS.iter().any(|folder| name.contains(folder))
 }
 
-pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
+pub struct File {
+    pub name: String,
+    pub content: Content,
+    /// if it has other bytes than the ones that somebody packed
+    pub is_changed: bool,
+    /// The crc of a picture. Pictures can be big, so nobody looks at it here. Who writes them again has to
+    /// calculate it anyway
+    pub sum: Option<u32>,
+}
+
+pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<File>> {
     let entries = crate::zip::list(bytes)?;
     let total = entries
         .iter()
@@ -1117,6 +1216,9 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
         .into_par_iter()
         .map(|entry| {
             let data = entry.unpack()?;
+            let is_picture = entry.name.contains("xl/media/");
+            let is_changed = !is_picture && entry.is_changed(&data);
+            let sum = if is_picture { entry.sum() } else { None };
             let content = if is_sheet(&entry.name) {
                 let mut file = read_sheet(&data, limits)?;
                 check_texts([&file.head, &file.tail].into_iter(), max)?;
@@ -1134,7 +1236,12 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<(String, Content)>> {
             } else {
                 Content::Bytes(if is_used(&entry.name) { data } else { Vec::new() })
             };
-            Ok((entry.name, content))
+            Ok(File {
+                name: entry.name,
+                content,
+                is_changed,
+                sum,
+            })
         })
         .collect()
 }

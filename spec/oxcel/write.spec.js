@@ -358,6 +358,45 @@ describe('writing', function() {
     });
   });
 
+  // small sheets share the arrays that go to the engine
+  it('writes small sheets, empty ones and big ones in one workbook', async () => {
+    const fills = [
+      () => {},
+      ws => ws.addRow(['a', 1, null, true]),
+      ws => {
+        ws.getCell('C7').value = {formula: 'A1+1', result: 2};
+        ws.getRow(7).height = 30;
+        ws.getRow(9).height = 12;
+      },
+      ws => ws.fillFormula('B2:D6', 'A2*2', (r, c) => r * c),
+      ws => {
+        ws.getCell('A3').value = {formula: 'B3*2', result: 'x<y'};
+        ws.getCell('A2').value = 'before';
+        ws.getCell('A4').value = {sharedFormula: 'A3', result: 3};
+        ws.getCell('A4').font = {bold: true};
+        ws.mergeCells('C1:D2');
+      },
+      ws => ws.addRow([{richText: [{text: 'a '}, {font: {bold: true}, text: 'b'}]}, 'a', 'a\nb', '_x0041_\n']),
+      ws => new Array(17).fill(0).forEach((_zero, i) => ws.addRow([`row ${i}`, i])),
+      ws => ws.addRow(new Array(129).fill('wide')),
+      ws => ws.addRow(new Array(128).fill('less wide')),
+    ];
+    const make = (lib, last) => {
+      const wb = new lib.Workbook();
+      wb.created = wb.modified = new Date(1.6e12);
+      for (let i = 0; i < 40; i++) fills[(i * 7) % fills.length](wb.addWorksheet(`Sheet ${i}`));
+      const ws = wb.addWorksheet('Texts');
+      // with so many, it is the engine that looks for the repeated ones
+      for (let i = 0; i < 6000; i++) ws.addRow([`text ${i % 5000}`]);
+      ws.addRow([last, last]);
+      return wb.xlsx.writeBuffer();
+    };
+    for (const last of ['end', '\ud800']) {
+      // eslint-disable-next-line no-await-in-loop
+      expectSameParts(await parts(await make(ExcelJS, last)), await parts(await make(Original, last)));
+    }
+  });
+
   it('ends the stream and gives back the xlsx object', async () => {
     const wb = everything(ExcelJS);
     const stream = new PassThrough();

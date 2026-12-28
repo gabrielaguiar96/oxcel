@@ -46,8 +46,10 @@ fn is_special(byte: u8) -> bool {
 
 fn escape(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
-    // no early end, so the compiler can look at many bytes at a time
-    if !bytes.iter().fold(false, |found, byte| found | is_special(*byte)) {
+    // The ends of lines and the tabs stay as they are, and many texts have some.
+    // No early end, so the compiler can look at many bytes at a time
+    let changes = |byte: u8| is_special(byte) & !matches!(byte, b'\t' | b'\n' | b'\r');
+    if !bytes.iter().fold(false, |found, byte| found | changes(*byte)) {
         return out.extend_from_slice(bytes);
     }
     let mut last = 0;
@@ -74,7 +76,7 @@ fn escape(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&bytes[last..]);
 }
 
-/// In a `<t>`, `_x000D_` is the character with that number. A text that looks like that needs another
+/// In a `<t>`, a `<v>` and an `<f>`, `_x000D_` is the character with that number. A text that looks like that needs another
 /// escape for its first character
 fn escape_text(out: &mut Vec<u8>, text: &str) {
     let bytes = text.as_bytes();
@@ -282,6 +284,18 @@ impl Packing {
     }
 }
 
+/// Without `xml:space`, Excel takes away the spaces around the text of a `<v>` or an `<f>`
+fn is_spaced(text: &str) -> bool {
+    let is_space = |byte: Option<&u8>| byte.is_some_and(|byte| *byte <= b' ');
+    is_space(text.as_bytes().first()) || is_space(text.as_bytes().last())
+}
+
+/// In the place of the `>` at the end of `out`
+fn keep_spaces(out: &mut Vec<u8>) {
+    out.pop();
+    out.extend_from_slice(b" xml:space=\"preserve\">");
+}
+
 const TAGS: [&str; 5] = ["/>", "><v>", " t=\"s\"><v>", " t=\"b\"><v>", " t=\"str\"><v>"];
 
 impl Sheet<'_> {
@@ -450,15 +464,20 @@ impl Sheet<'_> {
             if kind < XML || kind == RESULT {
                 let tag = if kind == RESULT { 4 } else { kind as usize };
                 common.tags[self.styles[i] as usize * TAGS.len() + tag].put(out);
+                let is_spaced = kind == RESULT && is_spaced(self.strings[value as usize]);
+                if is_spaced {
+                    keep_spaces(out);
+                }
                 mark.value = out.len();
                 match (kind, common.ids) {
                     (EMPTY, _) => {}
-                    (RESULT, _) => escape(out, self.strings[value as usize]),
+                    (RESULT, _) => escape_text(out, self.strings[value as usize]),
                     (SHARED, Some(ids)) => put_integer(out, ids[value as usize]),
                     (SHARED, None) => put_integer(out, value as u32),
                     _ => put_number(out, value),
                 }
-                mark.end = out.len();
+                // the packer does not know this tag
+                mark.end = if is_spaced { 0 } else { out.len() };
                 if kind != EMPTY {
                     out.extend_from_slice(b"</v></c>");
                 }
@@ -480,13 +499,19 @@ impl Sheet<'_> {
                 RESULT => b" t=\"str\"><f>",
                 _ => b"><f>",
             });
-            escape(out, self.formulas[cursor.formula]);
+            if is_spaced(self.formulas[cursor.formula]) {
+                keep_spaces(out);
+            }
+            escape_text(out, self.formulas[cursor.formula]);
             out.extend_from_slice(b"</f>");
             cursor.formula += 1;
             if result != EMPTY {
                 out.extend_from_slice(b"<v>");
                 if result == RESULT {
-                    escape(out, self.strings[value as usize]);
+                    if is_spaced(self.strings[value as usize]) {
+                        keep_spaces(out);
+                    }
+                    escape_text(out, self.strings[value as usize]);
                 } else {
                     put_number(out, value);
                 }
