@@ -1,4 +1,5 @@
 const Range = verquire('doc/range');
+const colCache = verquire('utils/col-cache');
 
 describe('Range', () => {
   function check(
@@ -412,5 +413,17 @@ describe('Range', () => {
     expect(otherC3F6.contains('other!$D$5')).to.be.true();
     expect(otherC3F6.contains('blort!$A$1')).to.be.false();
     expect(otherC3F6.contains('blort!$D$5')).to.be.false();
+  });
+
+  it('reads the usual texts of a file as all the others', () => {
+    const texts = ['A1:B2', 'B2:A1', 'B1:A2', 'A1:A1', 'AZ101:BA1048576', 'XFD1048576:A1', 'A1', '$A$1:$B$2', 'A1:$B2', '\'a b\'!A1:B2'];
+    // not a range of two cells, but each has its answer
+    const odd = ['A1:B2:C3', 'A1:', ':B2', 'A:B', '1:2', 'A1:B1048577', 'a1:b2', 'A01:B2', 'S!A1:B2', 'S!A1:S!B2', '#REF!', ''];
+    texts.concat(odd).forEach(text => {
+      const {top, left, bottom, right, sheetName, row, col} = colCache.decodeEx(text);
+      const expected = top ? {top, left, bottom, right, sheetName} : {top: row, left: col, bottom: row, right: col, sheetName};
+      expect(new Range(text).model, text).to.deep.equal(expected);
+    });
+    expect(() => new Range('A1:XFE1')).to.throw('Out of bounds. Invalid column letter: XFE');
   });
 });

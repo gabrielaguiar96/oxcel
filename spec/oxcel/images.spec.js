@@ -348,15 +348,20 @@ describe('what happens to a picture when the cells change', () => {
   });
 });
 
-it('each picture has its own creationId', async () => {
-  const {wb, ws, add} = create();
-  const id = add(PNG);
-  for (let i = 0; i < 300; i++) ws.addImage(id, {tl: {col: i, row: 0}, ext: {width: 9, height: 9}});
-  wb.addWorksheet('b').addImage(id, 'A1:A1');
-  const {text} = await write(wb);
-  const ids = [DRAWING1, 'xl/drawings/drawing2.xml'].flatMap(name => text(name).match(/\{0[-0-9A-F]{35}\}/g));
-  expect(ids).to.have.length(301);
-  expect(new Set(ids).size).to.equal(301);
+// Excel on the web shows the picture of another file when both have the same id
+it('each picture has its own creationId, in all the files', async () => {
+  const idsOf = async () => {
+    const {wb, ws, add} = create();
+    const id = add(PNG);
+    for (let i = 0; i < 300; i++) ws.addImage(id, {tl: {col: i, row: 0}, ext: {width: 9, height: 9}});
+    wb.addWorksheet('b').addImage(id, 'A1:A1');
+    const {text} = await write(wb);
+    return [DRAWING1, 'xl/drawings/drawing2.xml'].flatMap(name => text(name).match(/creationId [^>]*id="[^"]*/g));
+  };
+  const ids = [...(await idsOf()), ...(await idsOf())].map(text => text.slice(text.indexOf('id="') + 4));
+  expect(ids).to.have.length(602);
+  ids.forEach(id => expect(id).to.match(/^\{[\dA-F]{8}(-[\dA-F]{4}){3}-[\dA-F]{12}\}$/));
+  expect(new Set(ids).size).to.equal(602);
 });
 
 describe('a sheet of another workbook', () => {

@@ -13,17 +13,24 @@ mod xls_cfb;
 mod xls_chart;
 mod xls_controls;
 mod xls_drawing;
+mod xls_embedded;
 mod xls_extras;
 mod xls_filters;
 mod xls_formula;
 mod xls_functions;
+mod xls_links;
 mod xls_macros;
 mod xls_old_objects;
 mod xls_parts;
+mod xls_pivots;
+mod xls_password;
 mod xls_props;
+mod xls_queries;
 mod xls_records;
 mod xls_rules;
+mod xls_tables;
 mod xls_text;
+mod xls_views;
 mod zip;
 
 use kinds::Fail;
@@ -38,6 +45,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 const REFUSED: &str = "REFUSED ";
 const TOO_BIG: &str = "TOO BIG ";
 const OVER: &str = "OVER ";
+const DAMAGED: &str = "DAMAGED ";
 
 /// Threads for this library only. Many reads and writes at the same time share them, so the
 /// process never has more of them than OXCEL_THREADS or the CPUs that the container may use
@@ -68,6 +76,17 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
     result.map_err(|fail| match fail {
         Fail::Refused(why) => Error::from_reason(format!("{REFUSED}{why}")),
         Fail::Error(message) => Error::from_reason(message),
+        Fail::Damaged(damage) => {
+            // the name of a sheet may have any character
+            let mut json = format!("{DAMAGED}[");
+            xls_text::quote(&format!("The .xls file is damaged or incomplete: {}", damage.what), &mut json);
+            if let Some(part) = damage.part {
+                json.push(',');
+                xls_text::quote(&part, &mut json);
+            }
+            json.push(']');
+            Error::from_reason(json)
+        }
         Fail::TooBig(total) => Error::from_reason(format!("{TOO_BIG}{total}")),
         Fail::Over(limit) => Error::from_reason(format!("{OVER}{limit}")),
     })
@@ -101,14 +120,9 @@ pub struct IndexText {
 }
 
 #[napi(object)]
-pub struct Share {
-    pub at: u32,
-    pub cell: u32,
-    #[napi(js_name = "type")]
-    pub kind: Option<String>,
-    pub si: Option<String>,
-    #[napi(js_name = "ref")]
-    pub reference: Option<String>,
+pub struct Shares {
+    pub data: Uint32Array,
+    pub names: Vec<String>,
 }
 
 #[napi(object)]
@@ -121,9 +135,10 @@ pub struct ReadSheet {
     pub types: Uint8Array,
     pub values: Float64Array,
     pub styles: Uint32Array,
-    pub strings: Texts,
-    pub formulas: Texts,
-    pub shares: Vec<Share>,
+    // nothing if there are none, as in most sheets: a file may have many small ones
+    pub strings: Option<Texts>,
+    pub formulas: Option<Texts>,
+    pub shares: Option<Shares>,
     pub xml: Vec<String>,
 }
 
@@ -142,19 +157,12 @@ impl From<read::Sheet> for ReadSheet {
             types: s.types.into(),
             values: s.values.into(),
             styles: s.styles.into(),
-            strings: s.strings.into(),
-            formulas: s.formulas.into(),
-            shares: s
-                .shares
-                .into_iter()
-                .map(|x| Share {
-                    at: x.at,
-                    cell: x.cell,
-                    kind: x.kind,
-                    si: x.si,
-                    reference: x.reference,
-                })
-                .collect(),
+            strings: (!s.strings.ends.is_empty()).then(|| s.strings.into()),
+            formulas: (!s.formulas.ends.is_empty()).then(|| s.formulas.into()),
+            shares: (!s.shares.data.is_empty()).then(|| Shares {
+                data: s.shares.data.into(),
+                names: s.shares.names,
+            }),
             xml: s.xml,
         }
     }
@@ -301,11 +309,17 @@ fn bytes_of(text: &[u8], units: usize) -> usize {
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
         let mut at = 0;
+        let mut ascii = write::Good::new(&self.text, |byte| byte.is_ascii());
         self.lengths
             .iter()
             .map(|length| {
                 let from = at;
-                let to = from + bytes_of(&self.text.as_bytes()[from..], *length as usize);
+                let units = *length as usize;
+                let to = from
+                    + match ascii.has(from, from + units) {
+                        true => units,
+                        false => bytes_of(&self.text.as_bytes()[from..], units),
+                    };
                 at = to + 1;
                 &self.text[from..to]
             })
@@ -322,20 +336,36 @@ pub struct WriteRowAttributes {
 }
 
 #[napi(object)]
-pub struct WriteSheet {
-    pub head: String,
-    pub tail: String,
+pub struct WriteColumns {
     pub rows: Uint32Array,
     pub ends: Uint32Array,
     pub spans: Uint32Array,
-    pub attributes: Vec<WriteRowAttributes>,
     pub cols: Uint32Array,
     pub types: Uint8Array,
     pub values: Float64Array,
     pub styles: Uint32Array,
-    pub xml: JoinedTexts,
-    pub strings: JoinedTexts,
-    pub formulas: JoinedTexts,
+}
+
+/// The columns of many small sheets, one after the other. `places` has the first row, how many rows, the first cell
+/// and how many cells of each
+#[napi(object)]
+pub struct WriteBlock {
+    pub columns: WriteColumns,
+    pub places: Uint32Array,
+}
+
+#[napi(object)]
+pub struct WriteSheet {
+    pub head: String,
+    pub tail: String,
+    /// where its four numbers are in `places`, or the columns of its own
+    pub place: Option<u32>,
+    pub columns: Option<WriteColumns>,
+    pub attributes: Option<Vec<WriteRowAttributes>>,
+    // nothing if there are none, as in most sheets
+    pub xml: Option<JoinedTexts>,
+    pub strings: Option<JoinedTexts>,
+    pub formulas: Option<JoinedTexts>,
 }
 
 #[napi(object)]
@@ -358,30 +388,40 @@ pub struct WritePart {
 pub struct WriteTask {
     parts: Vec<WritePart>,
     level: u32,
+    block: Option<WriteBlock>,
 }
 
 impl WritePart {
-    fn data(&self) -> write::Data<'_> {
+    fn data<'a>(&'a self, block: Option<&'a WriteBlock>) -> write::Data<'a> {
         if let Some(s) = &self.sheet {
+            let (columns, rows, cells) = match (s.place, block, &s.columns) {
+                (Some(place), Some(block), _) => {
+                    let at = |i: usize| block.places[place as usize + i] as usize;
+                    (&block.columns, at(0)..at(0) + at(1), at(2)..at(2) + at(3))
+                }
+                (_, _, Some(own)) => (own, 0..own.rows.len(), 0..own.cols.len()),
+                _ => panic!("a sheet without columns"),
+            };
             return write::Data::Sheet(write::Sheet {
                 head: &s.head,
                 tail: &s.tail,
-                rows: &s.rows,
-                ends: &s.ends,
-                spans: &s.spans,
-                attributes: &s.attributes,
-                cols: &s.cols,
-                types: &s.types,
-                values: &s.values,
-                styles: &s.styles,
-                xml: s.xml.list(),
-                strings: s.strings.list(),
-                formulas: s.formulas.list(),
+                rows: &columns.rows[rows.clone()],
+                ends: &columns.ends[rows.clone()],
+                spans: &columns.spans[rows.start * 2..rows.end * 2],
+                attributes: s.attributes.as_deref().unwrap_or(&[]),
+                cols: &columns.cols[cells.clone()],
+                types: &columns.types[cells.clone()],
+                values: &columns.values[cells.clone()],
+                styles: &columns.styles[cells],
+                xml: s.xml.as_ref().map_or_else(Vec::new, JoinedTexts::list),
+                strings: s.strings.as_ref().map_or_else(Vec::new, JoinedTexts::list),
+                formulas: s.formulas.as_ref().map_or_else(Vec::new, JoinedTexts::list),
             });
         }
         if let Some(s) = &self.strings {
             return write::Data::Strings(write::Strings {
                 count: s.count,
+                whole: &s.list.text,
                 has_repeats: s.has_repeats,
                 list: s.list.list(),
                 rich: s
@@ -408,7 +448,7 @@ impl Task for WriteTask {
             write::write(
                 self.parts
                     .iter()
-                    .map(|part| (part.name.clone(), part.data()))
+                    .map(|part| (part.name.clone(), part.data(self.block.as_ref())))
                     .collect(),
                 self.level,
             )
@@ -421,8 +461,8 @@ impl Task for WriteTask {
 }
 
 #[napi]
-pub fn write(parts: Vec<WritePart>, level: u32) -> AsyncTask<WriteTask> {
-    AsyncTask::new(WriteTask { parts, level })
+pub fn write(parts: Vec<WritePart>, level: u32, block: Option<WriteBlock>) -> AsyncTask<WriteTask> {
+    AsyncTask::new(WriteTask { parts, level, block })
 }
 
 #[napi(object)]
@@ -454,7 +494,7 @@ impl PieceTask {
             quick: self.packing.level == 1,
             is_last: self.packing.is_last,
         };
-        guard(|| Ok(write::piece(self.part.data(), packing)))
+        guard(|| Ok(write::piece(self.part.data(None), packing)))
     }
 }
 

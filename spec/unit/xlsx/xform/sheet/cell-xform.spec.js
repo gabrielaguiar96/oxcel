@@ -3,6 +3,7 @@ const testXformHelper = require('../test-xform-helper');
 const CellXform = verquire('xlsx/xform/sheet/cell-xform');
 const SharedStringsXform = verquire('xlsx/xform/strings/shared-strings-xform');
 const Enums = verquire('doc/enums');
+const XmlStream = verquire('utils/xml-stream');
 
 const fakeStyles = {
   addStyleModel(style, effectiveType) {
@@ -525,4 +526,39 @@ const expectations = [
 
 describe('CellXform', () => {
   testXformHelper(expectations);
+
+  it('makes the same XML at once as with a stream', () => {
+    const {Formula, Hyperlink, String: Text} = Enums.ValueType;
+    const xmlOf = (xform, model) => {
+      const xmlStream = new XmlStream();
+      xform.render(xmlStream, model);
+      return xmlStream.xml;
+    };
+    const slow = new CellXform();
+    slow.quickXml = () => undefined;
+    const clone = {address: 'B2', type: Formula, sharedFormula: 'B1', si: 3};
+    const check = (model, isQuick) => {
+      const xform = new CellXform();
+      expect(!!xform.quickXml(model)).to.equal(isQuick);
+      expect(xmlOf(xform, model)).to.equal(xmlOf(slow, model));
+    };
+    [0, -0, -1.5, 1e21, 1e-7].forEach(result => {
+      check({...clone, result}, true);
+      check({...clone, result, styleId: 4}, true);
+    });
+    expect(new CellXform().quickXml({...clone, result: 2})).to.equal('<c r="B2"><f t="shared" si="3"/><v>2</v></c>');
+    check({address: 'A1', type: Text, value: 'a', ssId: 0}, true);
+    check({address: 'A1', type: Hyperlink, text: 'a', hyperlink: 'b', ssId: 1, styleId: 2}, true);
+
+    // the ones that have more to say
+    [undefined, null, NaN, Infinity, '', 'a&b', true, new Date(0), {error: '#N/A'}].forEach(result =>
+      check({...clone, result}, false)
+    );
+    check({...clone, result: 1, extras: {cm: '1'}}, false);
+    check({...clone, result: 1, formula: 'A2*2'}, false);
+    check({...clone, result: 1, si: undefined}, false);
+    check({address: 'B1', type: Formula, formula: 'A1', shareType: 'shared', ref: 'B1:B2', si: 3, result: 1}, false);
+    check({address: 'A1', type: Hyperlink, text: 5, hyperlink: 'b'}, false);
+    check({address: 'A1', type: Text, value: 'a', ssId: 0, extras: {vm: '1'}}, false);
+  });
 });

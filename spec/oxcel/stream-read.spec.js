@@ -190,7 +190,7 @@ describe('WorkbookReader, the same as ExcelJS', function() {
     'white space':
       '\n <c r="A1" t="str">\n<v>a</v>\n</c>\n<c r="B1" t="str"><v> b </v></c> <c r="C1"><f>A1</f> <v>1</v> </c><c r="D1" t="inlineStr"><is> <t>x</t> </is></c>\r\n<c r="E1" t="str"><v>a\r\nb\rc</v></c>',
     'rich text in the cell':
-      '<c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="B1" t="str"><v><![CDATA[<b>]]></v></c><c r="C1" t="str"><v>a<!-- no -->b</v></c><c r="D1"><v>1</v><extLst/></c>',
+      '<c r="A1" t="inlineStr"><is><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></is></c><c r="B1" t="str"><v>&lt;b&gt;</v></c><c r="C1" t="str"><v>a<!-- no -->b</v></c><c r="D1"><v>1</v><extLst/></c>',
     'cells out of order': '<c r="C1"><v>3</v></c><c r="A1"><v>1</v></c><c r="C1" s="1"/><c r="B1" t="str"><v>x</v></c><c r="B1"><v>5</v></c>',
     entities: '<c r="A1" t="str"><v>&#65;&#x1F600;&quot;&apos;</v></c><c r="B1" t="str"><v>é 😀</v></c>',
   };
@@ -334,6 +334,87 @@ describe('WorkbookReader, the same as ExcelJS', function() {
         expect(count).to.equal(9000);
       }
     });
+  });
+
+  it('styles of columns and rows, with dates and gaps', async () => {
+    const cols = '<cols><col min="2" max="3" width="9" style="2"/><col min="5" max="5" width="9" style="1"/></cols>';
+    const row = (i, attributes, cells) =>
+      `<row r="${i}"${attributes}>${cells.map(([letter, more, value]) => `<c r="${letter}${i}"${more}><v>${value}</v></c>`).join('')}</row>`;
+    const all = [['A', '', 40000.5], ['B', '', 40001], ['C', ' t="s"', 0], ['D', ' s="2"', 40002], ['E', ' t="str"', 'x'], ['F', ' s="1"', 7]];
+    const lists = [all, all.filter((_, i) => i % 2), all.slice(3), [['H', '', 40003]], [['A', '', 1], ['C', ' t="b"', 1], ['D', '', 40004]]];
+    const rows = [];
+    ['', ' s="1" customFormat="1"', ' s="2" customFormat="1"'].forEach(attributes => lists.forEach(cells => rows.push(row(rows.length + 1, attributes, cells))));
+    for (const start of ['', cols]) {
+      const buffer = await withXml(sheetWith(rows.join('')).replace('<sheetData>', `${start}<sheetData>`));
+      for (const options of [ALL, {...ALL, sharedStrings: 'ignore'}, {...ALL, styles: 'ignore'}]) {
+        const {error} = await same(buffer, options);
+        if (error) throw error;
+      }
+    }
+  });
+
+  describe('the iterator of the rows', () => {
+    const iteratorOf = async work => {
+      const rows = Array.from({length: 3000}, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${i}</v></c></row>`);
+      let result;
+      for await (const ws of new WorkbookReader(toFile(await withXml(sheetWith(rows.join('')))), {})) result = await work(ws[Symbol.asyncIterator]());
+      return result;
+    };
+    const END = {value: undefined, done: true};
+
+    it('gives the rows in order to who does not wait for them', () =>
+      iteratorOf(async rows => {
+        const list = await Promise.all(Array.from({length: 3005}, () => rows.next()));
+        expect(list.slice(0, 3000).map(({value}) => value.number)).to.deep.equal(Array.from({length: 3000}, (_, i) => i + 1));
+        expect(list.slice(3000)).to.deep.equal(Array(5).fill(END));
+        expect(rows[Symbol.asyncIterator]()).to.equal(rows);
+      }));
+
+    it('ends with return, also when a row is on its way', () =>
+      iteratorOf(async rows => {
+        const [first, end, after] = await Promise.all([rows.next(), rows.return('x'), rows.next()]);
+        expect(first.value.number).to.equal(1);
+        expect(end).to.deep.equal({value: 'x', done: true});
+        expect(after).to.deep.equal(END);
+        expect(await rows.next()).to.deep.equal(END);
+      }));
+
+    it('ends with throw', () =>
+      iteratorOf(async rows => {
+        await rows.next();
+        const error = await rows.throw(new Error('mine')).catch(e => e);
+        expect(error.message).to.equal('mine');
+        expect(await rows.next()).to.deep.equal(END);
+      }));
+
+    it('gives an error once, and then the end', async () => {
+      const xml = sheetWith('<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"></v></c></row>');
+      let rows;
+      const read = async () => {
+        for await (const ws of new WorkbookReader(toFile(await withXml(xml)), {})) {
+          rows = ws[Symbol.asyncIterator]();
+          for (let row = await rows.next(); !row.done; row = await rows.next()) expect(row.value.number).to.equal(1);
+        }
+      };
+      expect(!!(await read().catch(e => e))).to.equal(true);
+      expect(await rows.next()).to.deep.equal(END);
+    });
+  });
+
+  it('small parts that unpack to a lot, or are damaged', async () => {
+    // less than 32 KB in the zip, but more than 1 MB of XML
+    const text = 'a'.repeat(3e6);
+    const {error, list} = await same(await withXml(sheetWith('<row r="1"><c r="A1" t="s"><v>0</v></c></row>'), {strings: `<sst ${MAIN}><si><t>${text}</t></si></sst>`}));
+    if (error) throw error;
+    expect(list.some(event => event.includes(text))).to.equal(true);
+
+    const good = await withXml();
+    const name = 'xl/styles.xml';
+    // the local header: its name comes after 30 bytes, and then the data
+    const start = good.indexOf(name) + name.length;
+    const bad = Buffer.from(good);
+    bad.fill(0xff, start, start + 20);
+    for (const input of [toFile(bad), inPieces(bad, 777)]) expect(!!(await eventsOf(WorkbookReader, input)).error).to.equal(true);
   });
 
   it('the stream of the user comes to its end', async () => {

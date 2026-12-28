@@ -120,12 +120,42 @@ describe('values', () => {
       expect(Date.now() - start).to.be.below(1500);
     });
 
+    it('are the same in a formula, in its result and in a text without shared strings', async () => {
+      const add = ws => LIST.forEach(text => ws.addRow([{formula: `"${text}"`, result: text}, text]));
+      const compare = async buffer => {
+        const ws = (await load(buffer)).worksheets[0];
+        const [rows] = await stream(buffer);
+        LIST.forEach((text, i) => {
+          for (const row of [ws.getRow(i + 1), rows[i]]) {
+            expect([row.getCell(1).formula, row.getCell(1).result]).to.deep.equal([`"${text}"`, text]);
+            expect(row.getCell(2).value).to.equal(text);
+          }
+        });
+      };
+      const buffer = await fileOf(add);
+      expect((await texts(buffer))[SHEET]).to.include('<f>"CODE_x005F_x0041_1"</f><v>CODE_x005F_x0041_1</v>'.replace(/"/g, '&quot;'));
+      await compare(buffer);
+      await compare(await streamOut(add));
+    });
+
+    it('are read in the text of a cell, with small letters too', async () => {
+      const cells = ['t="inlineStr"><is><t>a_x000d_b</t></is>', 't="str"><v>a_x000D_b</v>', 't="str"><f>"a_x000d_b"</f><v>a_x000D_b</v>'];
+      const row = cells.map((cell, i) => `<c r="${'ABC'[i]}1" ${cell}</c>`).join('');
+      const buffer = await patch(await fileOf(ws => ws.addRow([1])), {
+        [SHEET]: xml => xml.replace(/<c .*<\/c>/, () => row),
+      });
+      for (const one of [(await load(buffer)).worksheets[0].getRow(1), (await stream(buffer))[0][0]]) {
+        expect([1, 2, 3].map(col => one.getCell(col).text)).to.deep.equal(['a\rb', 'a\rb', 'a\rb']);
+        expect(one.getCell(3).formula).to.equal('"a\rb"');
+      }
+    });
+
     it('are read from a file of Excel in every reader', async () => {
       const buffer = await patch(await fileOf(ws => ws.addRow(['one'])), {
-        [STRINGS]: xml => xml.replace('>one<', '>a_x000D_\nb_x005F_x0041_<'),
+        [STRINGS]: xml => xml.replace('>one<', '>a_x000d_\nb_x005F_x0041__x000D_<'),
       });
-      expect((await load(buffer)).worksheets[0].getCell('A1').value).to.equal('a\r\nb_x0041_');
-      expect((await stream(buffer))[0][0].getCell(1).value).to.equal('a\r\nb_x0041_');
+      expect((await load(buffer)).worksheets[0].getCell('A1').value).to.equal('a\r\nb_x0041_\r');
+      expect((await stream(buffer))[0][0].getCell(1).value).to.equal('a\r\nb_x0041_\r');
     });
   });
 
