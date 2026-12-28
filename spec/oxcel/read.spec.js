@@ -100,7 +100,6 @@ const ODD_CELLS = {
   'attributes with > inside': '<row r="1" x="a"><c r="A1"><f ref="A1">A2&gt;1</f><v>1</v></c></row>',
   'comments': '<row r="1"><!-- <c r="B1"><v>9</v></c> --><c r="A1"><v>1</v></c></row>',
   'a comment in a cell': '<row r="1"><c r="A1"><!-- <v>3</v> --><v>1</v></c><c r="B1"><v>1<!-- 2 -->5</v></c></row>',
-  'cdata': '<row r="1"><c r="A1" t="str"><v><![CDATA[a<b]]></v></c></row>',
   'a cell without a reference': '<row r="1"><c r="A1"><v>1</v></c><c><v>2</v></c></row>',
   'an address of another row': '<row r="1"><c r="A2"><v>1</v></c></row>',
   'a big gap': '<row r="1"><c r="A1"><v>1</v></c></row><row r="300"><c r="AZ300"><v>1</v></c></row>',

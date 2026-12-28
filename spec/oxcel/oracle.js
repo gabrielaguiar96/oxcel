@@ -162,7 +162,11 @@ exports.originalReader = () => {
   // eslint-disable-next-line import/no-dynamic-require
   correctAll(name => require(path.join(root, 'lib', name)));
   // rows without a number and cells without an address
+  const textOf = "utils.xmlDecode(c.v.text).replace(/_x([0-9A-Fa-f]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)))";
   correct('worksheet-reader.js', [
+    // _x000D_ in the text of a cell
+    ['cellValue.result = utils.xmlDecode(c.v.text);', `cellValue.result = ${textOf};`],
+    ['cell.value = utils.xmlDecode(c.v.text);', `cell.value = ${textOf};`],
     ['cellValue.result = parseFloat(c.v.text);', "cellValue.result = c.t === 'e' ? {error: c.v.text} : c.t === 'b' ? parseInt(c.v.text, 10) !== 0 : parseFloat(c.v.text);"],
     ['Column.fromModel(cols)', 'Column.fromModel(this, cols)'],
     ["                      case 'b':\n", "                      case 'd':\n                        cell.value = utils.parseIsoDate(c.v.text);\n                        break;\n                      case 'b':\n"],
@@ -185,7 +189,7 @@ exports.originalReader = () => {
     // _x000D_ in a text
     [
       "          switch (node.name) {\n            case 'r':",
-      "          switch (node.name) {\n            case 't':\n              text = text && text.replace(/_x([0-9A-F]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)));\n              break;\n            case 'r':",
+      "          switch (node.name) {\n            case 't':\n              text = text && text.replace(/_x([0-9A-Fa-f]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)));\n              break;\n            case 'r':",
     ],
     ['if (this.sharedStrings && this.workbookRels) {', "if (this.sharedStrings && this.workbookRels && this.model && (this.options.styles !== 'cache' || this.hasStyles)) {"],
     ['this.model.sheets', '(this.model || {}).sheets'],
