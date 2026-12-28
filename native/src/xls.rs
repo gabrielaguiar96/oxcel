@@ -18,18 +18,21 @@ use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
 use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
 use crate::xls_macros;
+use crate::xls_password;
 use crate::xls_props;
-use crate::xls_records::{Known, Reader, Record, Records};
+use crate::xls_records::{is_impossible, is_of_cells, is_strange, least, size_of, Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_tables::Tables;
 use crate::xls_text::{hex, quote, CodePage};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
 /// the points of a shape of Excel 5.0
 const COORDINATES: u16 = 0x00a9;
+/// No record has a higher number. An old program may have one below it that nobody knows
+pub const LAST_KIND: u16 = 0x10ff;
 /// and the image of a picture
 const IMAGE: u16 = 0x007f;
 /// as many as an .xlsx has
@@ -80,7 +83,10 @@ pub struct Sheet {
 }
 
 fn damaged<T>(what: &str) -> Result<T> {
-    Err(Fail::Error(format!("The .xls file is damaged or incomplete: {what}")))
+    Err(Fail::Damaged(Box::new(Damage {
+        what: what.to_string(),
+        ..Damage::default()
+    })))
 }
 
 pub fn need<T>(value: Option<T>, what: &str) -> Result<T> {
@@ -88,6 +94,20 @@ pub fn need<T>(value: Option<T>, what: &str) -> Result<T> {
         Some(value) => Ok(value),
         None => damaged(what),
     }
+}
+
+fn damaged_at<T>(what: &str, cell: (u16, u16)) -> Result<T> {
+    Err(Fail::Damaged(Box::new(Damage {
+        what: what.to_string(),
+        cell: Some(cell),
+        part: None,
+    })))
+}
+
+/// The next record. There is always one until the end of a sheet and of the workbook
+fn next<'a>(records: &mut Records<'a>, what: &str) -> Result<Record<'a>> {
+    let record = records.next();
+    need(record, if records.is_broken { "a record has a wrong length" } else { what })
 }
 
 fn error<T>(message: &str) -> Result<T> {
@@ -132,6 +152,18 @@ impl NotRead {
             Some(known) => known.1 += count,
             None if count > 0 => self.0.push((what, count)),
             None => {}
+        }
+    }
+
+    /// What is damaged is left out, and the rest of the file is there
+    fn or<T>(&mut self, result: Result<T>, what: &'static str) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(Fail::Damaged(_)) => {
+                self.add(what, 1);
+                Ok(None)
+            }
+            Err(other) => Err(other),
         }
     }
 
@@ -186,12 +218,18 @@ struct Name<'a> {
 struct Globals<'a> {
     context: Context,
     bounds: Vec<Bound>,
+    /// where the sheets start, and each of them
+    end: usize,
+    places: Vec<usize>,
     names: Vec<Name<'a>>,
     strings: Texts,
     runs: Vec<u32>,
     phonetics: String,
     not_read: NotRead,
+    /// how many cell formats there are, and which of them may be those of others
     styles: u32,
+    doubts: HashSet<u32>,
+    is_bare: bool,
     drawings: Vec<u8>,
     /// a package with the theme of Excel 2007
     theme: Vec<u8>,
@@ -232,10 +270,28 @@ impl Context {
 }
 
 /// The workbook of these bytes. `only` has the places of the sheets that somebody wants. The others
-/// are there without cells
-pub fn read(input: &[u8], limits: Limits, only: Option<&[u32]>) -> Result<Workbook> {
-    let mut budget = budget(input, limits);
-    with_stream(input, |stream, container| workbook(stream, container, limits, only, &mut budget))
+/// are there without cells. `may_lack`: the file may lack some of its cells, and then the sheets say
+/// what is not there
+pub fn read(input: &[u8], limits: Limits, only: Option<&[u32]>, may_lack: bool) -> Result<Workbook> {
+    if may_lack {
+        return with_stream(input, true, |stream, container| {
+            let workbook = workbook(stream, container, limits, only, true, true, &mut budget(input, limits))?;
+            need(workbook, "a sheet is not where the file says")
+        });
+    }
+    with_stream(input, false, |stream, container| {
+        // Where all the sheets start costs time. If all of them are read, each one ends where the next
+        // one starts, and only if not, they are read once more
+        let read = |is_careful| workbook(stream, container, limits, only, is_careful, false, &mut budget(input, limits));
+        if only.is_none() {
+            match read(false) {
+                Ok(Some(workbook)) => return Ok(workbook),
+                Ok(None) | Err(Fail::Damaged(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        need(read(true)?, "a sheet is not where the file says")
+    })
 }
 
 pub struct SheetName {
@@ -248,10 +304,10 @@ pub struct SheetName {
 }
 
 /// The sheets that Excel shows, and whether there are macros. It reads no cell, and none of their texts
-pub fn sheets(input: &[u8], limits: Limits) -> Result<(Vec<SheetName>, bool)> {
+pub fn sheets(input: &[u8], limits: Limits, may_lack: bool) -> Result<(Vec<SheetName>, bool)> {
     let mut budget = budget(input, limits);
-    with_stream(input, |stream, container| {
-        let mut globals = globals(stream, container.is_none(), true, &mut budget)?;
+    with_stream(input, may_lack, |stream, container| {
+        let mut globals = globals(stream, container.is_none(), true, true, may_lack, &mut budget)?;
         // those of Excel 4.0 are in a sheet, and those of Excel 95 have one too
         let has_macros = globals.bounds.iter().any(|bound| !matches!(bound.kind, 0 | 2))
             || container.is_some_and(|container| MACROS.iter().any(|name| is_folder(container, name)));
@@ -285,20 +341,106 @@ fn budget(input: &[u8], limits: Limits) -> Budget {
 }
 
 /// `work` gets the records of the workbook, and the container if there is one
-fn with_stream<T>(input: &[u8], work: impl FnOnce(&[u8], Option<&Container>) -> Result<T>) -> Result<T> {
+fn with_stream<T>(input: &[u8], may_lack: bool, work: impl FnOnce(&[u8], Option<&Container>) -> Result<T>) -> Result<T> {
     if !input.starts_with(&MAGIC) {
         // some old programs write the records without a container, and only one sheet
-        return work(input, None);
+        let open = xls_password::open(input);
+        return work(open.as_ref().map_or(input, |open| &open.stream), None).map_err(|fail| in_stream(fail, "Workbook"));
     }
-    let container = need(Container::open(input), "the list of its parts is wrong")?;
-    let Some(entry) = container.find("Workbook").or_else(|| container.find("Book")) else {
+    let mut container = match Container::open(input) {
+        Some(container) => container,
+        None => return without_list(input, may_lack, work, "the list of its parts is wrong"),
+    };
+    let Some((name, entry)) = ["Workbook", "Book"].iter().find_map(|name| Some((name, container.find(name)?))) else {
         if container.find("EncryptedPackage").is_some() {
             return error("The file has a password. Remove the password and try again");
         }
+        if !container.is_listed {
+            return without_list(input, may_lack, work, "the list of its parts is cut");
+        }
         return error("The file is not a workbook of Excel. It may be a document of another old Office program");
     };
-    let stream = container.read(entry);
-    work(&stream, Some(&container))
+    let stream = if may_lack { container.read_left(entry) } else { container.read(entry) };
+    let Some(open) = xls_password::open(&stream) else {
+        return work(&stream, Some(&container)).map_err(|fail| in_stream(fail, name));
+    };
+    container.others = open.key.map_or(Vec::new(), |key| xls_props::hidden(&container, &key));
+    work(&open.stream, Some(&container)).map_err(|fail| in_stream(fail, name))
+}
+
+/// The list of the parts is often at the end of the file, and the workbook before it
+fn without_list<T>(input: &[u8], may_lack: bool, work: impl FnOnce(&[u8], Option<&Container>) -> Result<T>, why: &str) -> Result<T> {
+    let search = || {
+        // a file for old programs too has the same in the way of Excel 95
+        let newest = Container::search(input, |stream| is_workbook(stream) && u16_at(stream, 4) == Some(0x0600));
+        newest.or_else(|| Container::search(input, is_workbook))
+    };
+    match may_lack.then(search).flatten() {
+        Some(stream) => {
+            let open = xls_password::open(&stream);
+            work(open.as_ref().map_or(&stream, |open| &open.stream), None).map_err(|fail| in_stream(fail, "Workbook"))
+        }
+        None => damaged(why),
+    }
+}
+
+/// If the first record is that of a workbook with a list of sheets
+fn is_workbook(stream: &[u8]) -> bool {
+    is_sheet(stream, 0) && u16_at(stream, 6) == Some(5)
+}
+
+/// The part with the damage is the stream, or a sheet in it
+fn in_stream(mut fail: Fail, name: &str) -> Fail {
+    if let Fail::Damaged(damage) = &mut fail {
+        damage.part = Some(match &damage.part {
+            Some(sheet) => format!("{name}/{sheet}"),
+            None => name.to_string(),
+        });
+    }
+    fail
+}
+
+/// The error says which sheet it is, and which cell. `at` is where the sheet starts
+fn in_sheet(mut fail: Fail, name: &str, at: usize, records: &Records) -> Fail {
+    if let Fail::Damaged(damage) = &mut fail {
+        let place = match (damage.cell, last_cell(at, records)) {
+            (Some(cell), _) => format!("in the cell {} of", address(cell)),
+            (_, Some((cell, true))) => format!("in the cell {} of", address(cell)),
+            (_, Some((cell, false))) => format!("after the cell {} of", address(cell)),
+            _ => "in".to_string(),
+        };
+        let _ = write!(damage.what, ", {place} the sheet \"{name}\"");
+        damage.part = Some(name.to_string());
+    }
+    fail
+}
+
+/// The last cell that was read, and if the last record is about it. Only an error needs it, so the
+/// records are read again
+fn last_cell(at: usize, until: &Records) -> Option<((u16, u16), bool)> {
+    let mut records = Records::new(until.stream, at, until.is_biff8);
+    let (mut last, mut depth) = (None, 0usize);
+    while records.at < until.at {
+        let Some(r) = records.next() else {
+            break;
+        };
+        let is_last = records.at >= until.at && !until.is_over;
+        match r.kind {
+            BOF => depth += 1,
+            EOF => depth = depth.saturating_sub(1),
+            _ if depth != 1 => {}
+            // the text of a formula
+            0x0207 => last = last.map(|(cell, _)| (cell, is_last)),
+            0x0006 | 0x00bd | 0x00be | 0x00d6 | 0x00fd | 0x0201 | 0x0203..=0x0206 | 0x027e | 0x0406 => {
+                last = match (r.u16(0), r.u16(2)) {
+                    (Some(row), Some(col)) => Some(((row, col), is_last)),
+                    _ => last.map(|(cell, _)| (cell, false)),
+                };
+            }
+            _ => last = last.map(|(cell, _)| (cell, false)),
+        }
+    }
+    last
 }
 
 /// a sheet that nobody wants: where it starts, and where it ends
@@ -309,9 +451,11 @@ fn workbook(
     container: Option<&Container>,
     limits: Limits,
     only: Option<&[u32]>,
+    is_careful: bool,
+    may_lack: bool,
     budget: &mut Budget,
-) -> Result<Workbook> {
-    let mut globals = globals(stream, container.is_none(), false, budget)?;
+) -> Result<Option<Workbook>> {
+    let mut globals = globals(stream, container.is_none(), false, is_careful, may_lack, budget)?;
     let mut macros = None;
     let mut signature = None;
     let mut attached = Vec::new();
@@ -328,15 +472,27 @@ fn workbook(
             globals.not_read.add("macros", 1);
         }
         attached = xls_props::attached(container, budget)?;
+        globals.not_read.add("properties", container.others.iter().filter(|(_, bytes)| bytes.is_empty()).count());
     }
     let mut sheets = Vec::new();
     // each sheet has a part of the stream for itself. If they say something else, the same bytes
     // could be read again for each of many thousands of sheets
     let mut left = stream.len() * 2 + (64 << 10);
     let bounds = std::mem::take(&mut globals.bounds);
+    let globals_are_bare = globals.is_bare;
+    let Some(starts) = starts(&bounds, stream, is_careful, may_lack, &mut globals)? else {
+        return Ok(None);
+    };
+    let known: HashSet<usize> = starts.iter().copied().collect();
+    let is_lost = |at: usize| !is_careful && !globals_are_bare && is_shown(stream, at) && !known.contains(&at);
+    if is_lost(globals.end) {
+        return Ok(None);
+    }
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
             0 | 2 => {}
+            // it is not read, so nobody knows where it ends
+            _ if !is_careful => return Ok(None),
             _ => {
                 globals.not_read.add("macroSheets", 1);
                 continue;
@@ -345,14 +501,30 @@ fn workbook(
         budget.spend(SHEET_SIZE)?;
         if only.is_some_and(|only| !only.contains(&(index as u32))) {
             if bound.kind == 0 {
-                let mut records = Records { stream: &NO_SHEET, at: 0 };
-                sheets.push(sheet(&mut globals, &mut records, index, bound, limits, budget)?);
+                let mut records = Records::new(&NO_SHEET, 0, true);
+                sheets.push(sheet(&mut globals, &mut records, index, bound, limits, None, budget)?);
             }
             continue;
         }
-        let mut records = Records { stream, at: bound.at };
-        let sheet = sheet(&mut globals, &mut records, index, bound, limits, budget)?;
-        let used = records.at.saturating_sub(bound.at);
+        let at = starts[index];
+        let mut records = Records::new(stream, at, globals.context.is_biff8);
+        let is_guess = container.is_none_or(|container| !container.is_whole);
+        let mut lost = may_lack.then(|| Lost { is_guess, ..Lost::default() });
+        let result = sheet(&mut globals, &mut records, index, bound, limits, lost.as_mut(), budget);
+        let sheet = match result {
+            // nobody knows what the rest of it is
+            Err(Fail::Damaged(_)) if may_lack => {
+                let mut lost = Lost { others: 1, ..Lost::default() };
+                let mut empty = Records::new(&NO_SHEET, 0, true);
+                sheet(&mut globals, &mut empty, index, bound, limits, Some(&mut lost), budget)?
+            }
+            result => result.map_err(|fail| in_sheet(fail, &globals.context.sheets[index], at, &records))?,
+        };
+        if is_lost(records.at) {
+            return Ok(None);
+        }
+        globals.not_read.add("repairs", records.repairs);
+        let used = records.at.saturating_sub(at);
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
         sheets.push(sheet);
     }
@@ -364,7 +536,14 @@ fn workbook(
     globals.context.gone = kinds.filter(|(_, bound)| !matches!(bound.kind, 0 | 2)).map(|(index, _)| index).collect();
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
+    let media = drawing::media(&globals.drawings, budget)?;
+    if drawing::is_cut(&globals.drawings) {
+        globals.not_read.add("images", 1);
+    }
     globals.not_read.json(&mut meta);
+    if may_lack && container.is_none_or(|container| !container.is_whole) {
+        meta.push_str(",\"lacksParts\":true");
+    }
     if !globals.context.renamed.is_empty() {
         meta.push_str(",\"renamed\":[");
         for (i, (old, new)) in globals.context.renamed.iter().enumerate() {
@@ -385,17 +564,51 @@ fn workbook(
         None => meta.push_str("{}"),
     }
     meta.push('}');
-    Ok(Workbook {
+    Ok(Some(Workbook {
         meta,
         strings: globals.strings,
         runs: globals.runs,
         sheets,
-        media: drawing::media(&globals.drawings, budget)?,
+        media,
         theme: globals.theme,
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
         attached,
-    })
+    }))
+}
+
+/// Where each sheet starts. If the file says a wrong place, it is found. Nothing if that needs all the
+/// places, and they are not known yet
+fn starts(bounds: &[Bound], stream: &[u8], is_careful: bool, may_lack: bool, g: &mut Globals) -> Result<Option<Vec<usize>>> {
+    let places = std::mem::take(&mut g.places);
+    let mut times: HashMap<usize, usize> = HashMap::new();
+    bounds.iter().for_each(|bound| *times.entry(bound.at).or_default() += 1);
+    let mut starts = Vec::with_capacity(bounds.len());
+    for (index, bound) in bounds.iter().enumerate() {
+        // they are in the order of the list, unless another program wrote the file
+        let usual = places.get(index).filter(|_| places.len() == bounds.len());
+        // a chart in a sheet starts like one
+        let is_inside = places.last().is_some_and(|last| bound.at <= *last) && places.binary_search(&bound.at).is_err();
+        let is_wrong = is_inside || !is_sheet(stream, bound.at) || times[&bound.at] > 1 && usual != Some(&bound.at);
+        if is_wrong && !is_careful {
+            return Ok(None);
+        }
+        starts.push(match usual {
+            Some(place) if is_wrong => {
+                g.not_read.add("repairs", 1);
+                *place
+            }
+            // there is no sheet at the end
+            _ if may_lack && (is_inside || times[&bound.at] > 1) => stream.len(),
+            _ if is_inside && is_sheet(stream, bound.at) => return damaged("a sheet is not where the file says"),
+            _ => bound.at,
+        });
+    }
+    let count = starts.iter().collect::<HashSet<_>>().len();
+    if count < starts.len() && !may_lack {
+        return damaged("two sheets are in the same place");
+    }
+    Ok(Some(starts))
 }
 
 /// BIFF8, or the one before. The others are too old
@@ -411,7 +624,8 @@ fn is_biff8(record: &Record, is_bare: bool) -> Result<bool> {
     let (version, kind) = (record.u16(0).unwrap_or(0), record.u16(2).unwrap_or(0));
     Ok(match version {
         0x0600 => true,
-        0x0500 => false,
+        // and that of Microsoft Graph
+        0x0500..=0x05ff => false,
         // it does not say it
         0 => !is_bare && kind != 0x1000,
         2..=0x04ff => {
@@ -421,17 +635,86 @@ fn is_biff8(record: &Record, is_bare: bool) -> Result<bool> {
     })
 }
 
+/// If a record does not have all that it should
+fn is_cut(r: &Record, is_biff8: bool) -> bool {
+    let list = match r.kind {
+        0x0092 => 4,
+        0x00e5 => 8,
+        0x001a | 0x001b if is_biff8 => 6,
+        0x001a | 0x001b => 2,
+        // the permissions, if it says that they are not the usual ones
+        0x0867 if r.u16(12) == Some(2) && r.u32(15) != Some(0) => return r.data.len() < 23,
+        kind => return r.data.len() < least(kind, is_biff8),
+    };
+    // how many there are, and then all of them
+    r.u16(0).is_none_or(|count| r.data.len() < 2 + usize::from(count) * list)
+}
+
+/// If a sheet, a chart or macros start here
+fn is_sheet(stream: &[u8], at: usize) -> bool {
+    stream.get(at..at.saturating_add(2)) == Some(&BOF.to_le_bytes()[..])
+}
+
+/// If it is a sheet, a chart or macros. Some programs write others that Excel does not have in its list
+fn is_shown(stream: &[u8], at: usize) -> bool {
+    is_sheet(stream, at) && matches!(u16_at(stream, at + 6), Some(0x10 | 0x20 | 0x40))
+}
+
+/// Where the sheets start, from the end of the workbook on. A chart in a sheet is a part of it
+fn substreams(stream: &[u8], end: usize, is_biff8: bool) -> Vec<usize> {
+    let mut records = Records::new(stream, end, is_biff8);
+    let (mut places, mut depth) = (Vec::new(), 0usize);
+    loop {
+        let at = records.at;
+        match records.next() {
+            Some(r) if r.kind == BOF => {
+                if depth == 0 {
+                    places.push(at);
+                }
+                depth += 1;
+            }
+            Some(r) if r.kind == EOF => depth = depth.saturating_sub(1),
+            Some(_) => {}
+            None => return places,
+        }
+    }
+}
+
+/// Each sheet has a name, and no other has it. If a file says something else, it is damaged
+fn free_names(g: &mut Globals) {
+    let mut taken: HashSet<String> = g.context.sheets.iter().map(|name| name.to_lowercase()).collect();
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    for i in 0..g.context.sheets.len() {
+        let name = &mut g.context.sheets[i];
+        if !name.is_empty() && seen.insert(name.to_lowercase()) {
+            continue;
+        }
+        g.not_read.add("sheetNames", 1);
+        loop {
+            count += 1;
+            *name = format!("Sheet{count}");
+            if taken.insert(name.to_lowercase()) {
+                break;
+            }
+        }
+    }
+}
+
 /// `only_sheets`: all but their names stays out
 fn globals<'a>(
     stream: &'a [u8],
     may_be_bare: bool,
     only_sheets: bool,
+    is_careful: bool,
+    may_lack: bool,
     budget: &mut Budget,
 ) -> Result<Globals<'a>> {
-    let mut records = Records { stream, at: 0 };
-    let first = need(records.next(), "it is empty")?;
-    let is_bare = may_be_bare && first.u16(2) == Some(0x0010);
+    let mut records = Records::new(stream, 0, true);
+    let first = next(&mut records, "it is empty")?;
+    let is_bare = may_be_bare && matches!(first.u16(2), Some(0x0010 | 0x1000));
     let is_biff8 = is_biff8(&first, is_bare)?;
+    records.is_biff8 = is_biff8;
     let mut g = Globals {
         context: Context {
             is_biff8,
@@ -448,12 +731,16 @@ fn globals<'a>(
             gone: HashSet::new(),
         },
         bounds: Vec::new(),
+        end: 0,
+        places: Vec::new(),
         names: Vec::new(),
         strings: Texts::default(),
         runs: Vec::new(),
         phonetics: String::new(),
         not_read: NotRead::default(),
         styles: 0,
+        doubts: HashSet::new(),
+        is_bare,
         drawings: Vec::new(),
         theme: Vec::new(),
         meta: format!("{{\"biff8\":{is_biff8}"),
@@ -462,6 +749,12 @@ fn globals<'a>(
     let mut looks = Looks::default();
     let mut own_looks = String::new();
     let mut names = Vec::new();
+    let mut formats_in_doubt = Doubts::default();
+    let mut previous = (0, 0);
+    let (mut has_page, mut has_dates) = (false, false);
+    // Excel does not write the user without the code page. And the first year is before the precision,
+    // so there may be a record of two bytes that nobody writes there
+    let (mut has_user, mut has_other_dates) = (false, false);
     if is_bare {
         // there is only a sheet
         g.context.sheets.push("Sheet1".to_string());
@@ -471,17 +764,30 @@ fn globals<'a>(
         if is_bare {
             break;
         }
-        let r = need(records.next(), "the end of the workbook is not there")?;
+        let r = next(&mut records, "the end of the workbook is not there")?;
+        let (before, size) = std::mem::replace(&mut previous, (r.kind, r.data.len()));
+        if is_strange(&r) {
+            formats_in_doubt.has_lost_format = true;
+            g.not_read.add("repairs", usize::from(r.kind > LAST_KIND));
+        }
         // the end, a password, the code page and a sheet
         if only_sheets && !matches!(r.kind, EOF | 0x002f | 0x0042 | 0x0085) {
             continue;
         }
         match r.kind {
+            EOF if !r.data.is_empty() => return damaged(WRONG_END),
             EOF => break,
-            0x002f => return error("The file has a password, or its workbook is protected, so it is encrypted. Remove the password or the protection and try again"),
-            0x0042 => g.context.page = CodePage::new(r.u16(0).unwrap_or(1252)),
+            0x002f => return error("The file has a password. Remove the password and try again"),
+            0x0042 => {
+                has_page = true;
+                let page = r.u16(0);
+                // since Excel 97 no text needs it
+                let page = if is_biff8 { page.unwrap_or(1252) } else { need(page, "the kind of its characters is cut")? };
+                g.context.page = CodePage::new(page);
+            }
             0x0022 => {
-                let _ = write!(g.meta, ",\"date1904\":{}", r.u16(0) == Some(1));
+                has_dates = true;
+                let _ = write!(g.meta, ",\"date1904\":{}", need(r.u16(0), "the first year of its dates is cut")? == 1);
             }
             0x008c => {
                 let _ = write!(g.meta, ",\"country\":{}", r.u16(0).unwrap_or(0));
@@ -497,7 +803,8 @@ fn globals<'a>(
             }
             // asks to open it only to read
             0x005b => {
-                let user = if r.data.len() > 6 { g.context.string(&mut r.reader(4), !is_biff8)? } else { String::new() };
+                let user = if r.data.len() > 6 { g.context.string(&mut r.reader(4), !is_biff8) } else { Ok(String::new()) };
+                let user = g.not_read.or(user, "repairs")?.unwrap_or_default();
                 list(&mut g.meta, "readOnly", words(&r, 2));
                 g.meta.push_str(",\"readOnlyUser\":");
                 quote(&user, &mut g.meta);
@@ -508,22 +815,59 @@ fn globals<'a>(
             }
             0x0031 => {
                 separate(&mut fonts);
-                font(&g.context, &r, &mut fonts)?;
+                let start = fonts.len();
+                let result = font(&g.context, &r, &mut fonts);
+                if g.not_read.or(result, "styles")?.is_none() {
+                    // the others keep their numbers
+                    fonts.truncate(start);
+                    fonts.push_str("[\"Arial\",200,0,32767,400,0,0,0,0]");
+                }
             }
             0x041e => {
+                // they are one after the other, and the fonts are before them
+                formats_in_doubt.has_lost_format |= !matches!(before, 0x041e | 0x0031 | 0x0042);
+                let Some(id) = r.u16(0) else {
+                    formats_in_doubt.has_lost_format = true;
+                    g.not_read.add("styles", 1);
+                    continue;
+                };
+                formats_in_doubt.known.insert(id);
                 separate(&mut formats);
-                let _ = write!(formats, "[{},", need(r.u16(0), "a number format is cut")?);
+                let _ = write!(formats, "[{id},");
                 let mut reader = r.reader(2);
                 let count = if is_biff8 { reader.u16() } else { reader.u8().map(u16::from) };
+                if count.is_none() {
+                    formats_in_doubt.cut.insert(id);
+                    g.not_read.add("styles", 1);
+                }
+                let count = usize::from(count.unwrap_or(0));
                 let mut text = String::new();
                 // some programs write one character less than they say, and Excel opens the file
-                let _ = g.context.characters(&mut reader, usize::from(count.unwrap_or(0)), &mut text);
+                let result = g.context.characters(&mut reader, count, &mut text);
+                if text.encode_utf16().count() + 1 < count && g.not_read.or(result, "styles")?.is_none() {
+                    formats_in_doubt.cut.insert(id);
+                    text = "General".to_string();
+                }
                 quote(&text, &mut formats);
                 formats.push(']');
             }
             0x00e0 => {
+                // so are these, and one of them may be missing here
+                if before != 0x00e0 && (g.styles > 0 || size_of(r.kind, is_biff8) == Some(size) && !matches!(before, 0x041e | 0x0031)) {
+                    formats_in_doubt.from.get_or_insert(g.styles);
+                }
+                if !r.more().is_empty() {
+                    formats_in_doubt.from.get_or_insert(g.styles + 1);
+                }
+                formats_in_doubt.formats.push(r.u16(2));
                 separate(&mut styles);
-                need(style(is_biff8, &r, &mut styles), "a cell format is cut")?;
+                if style(is_biff8, &r, &mut styles).is_none() {
+                    // what is there, and then nothing special
+                    let mut bytes = r.data.to_vec();
+                    bytes.resize(20, 0);
+                    style(is_biff8, &Record::of(&bytes), &mut styles);
+                    g.not_read.add("styles", 1);
+                }
                 g.styles += 1;
                 looks.format(&r);
             }
@@ -565,14 +909,20 @@ fn globals<'a>(
             0x0894 => {
                 if let (Some(name), Some(first), Some(count)) = (g.names.last_mut(), r.u16(12), r.u16(14)) {
                     let mut reader = r.reader(16);
-                    let mut text = String::new();
-                    g.context.characters(&mut reader, usize::from(first), &mut text)?;
-                    text.clear();
-                    g.context.characters(&mut reader, usize::from(count), &mut text)?;
-                    name.comment = text;
+                    let mut read = |count| {
+                        let mut text = String::new();
+                        g.context.characters(&mut reader, usize::from(count), &mut text).map(|()| text)
+                    };
+                    let comment = read(first).and_then(|_| read(count));
+                    if let Some(comment) = g.not_read.or(comment, "definedNames")? {
+                        name.comment = comment;
+                    }
                 }
             }
+            0x005c => has_user = true,
             0x000e | 0x0040 | 0x008d | 0x01af | 0x01bc => {
+                let is_usual = matches!(before, 0x000c..=0x0013 | 0x0019 | 0x0040 | 0x0042 | 0x008d | 0x009c | 0x00c1 | 0x00da..=0x00e2 | 0x0160 | 0x01af..=0x01bc);
+                has_other_dates |= r.kind == 0x000e && size == 2 && !is_usual;
                 let name = match r.kind {
                     0x000e => "fullPrecision",
                     0x0040 => "backup",
@@ -593,13 +943,24 @@ fn globals<'a>(
                 }
             }
             0x01ba => {
-                g.meta.push_str(",\"codeName\":");
-                quote(&g.context.string(&mut r.reader(0), false)?, &mut g.meta);
+                if let Some(name) = g.not_read.or(g.context.string(&mut r.reader(0), false), "repairs")? {
+                    g.meta.push_str(",\"codeName\":");
+                    quote(&name, &mut g.meta);
+                }
             }
             0x0085 => {
                 let at = need(r.u32(0), "the list of sheets is cut")? as usize;
+                let count = usize::from(r.u8(6).unwrap_or(0));
+                // two bytes for each character, and some more. Another sheet has at least eight
+                if r.data.len() > 8 + count * 2 + 8 {
+                    return damaged("the list of sheets has a wrong length");
+                }
                 let (state, kind) = (r.u8(4).unwrap_or(0) & 3, r.u8(5).unwrap_or(0));
-                let mut name = g.context.string(&mut r.reader(6), true)?;
+                // `free_names` gives it another one
+                let mut name = match g.context.string(&mut r.reader(6), true) {
+                    Err(Fail::Damaged(_)) => String::new(),
+                    name => name?,
+                };
                 name.retain(|c| c != '\0');
                 g.context.sheets.push(name);
                 g.bounds.push(Bound { at, state, kind });
@@ -616,7 +977,11 @@ fn globals<'a>(
             0x0023 => {
                 if let Some(book) = g.context.books.last() {
                     let name = match book.source {
-                        Source::AddIn => g.context.string(&mut r.reader(6), true)?,
+                        // a formula that uses a function without a name is not known
+                        Source::AddIn => match g.context.string(&mut r.reader(6), true) {
+                            Err(Fail::Damaged(_)) => String::new(),
+                            name => name?,
+                        },
                         _ => String::new(),
                     };
                     if let Some(book) = g.context.books.last_mut() {
@@ -643,7 +1008,13 @@ fn globals<'a>(
                 };
                 g.context.books.push(Book { source, names: Vec::new() });
             }
-            0x0018 => name(&mut g, &r)?,
+            0x0018 => {
+                let result = name(&mut g, &r);
+                if g.not_read.or(result, "definedNames")?.is_none() {
+                    // the formulas use its number
+                    g.context.names.push(String::new());
+                }
+            }
             0x00eb => {
                 let bytes = r.whole(0);
                 budget.spend(bytes.len())?;
@@ -651,13 +1022,45 @@ fn globals<'a>(
                 // the pictures are counted when they come out
                 continue;
             }
-            0x00fc => strings(&mut g, &r, budget)?,
+            0x00fc => match strings(&mut g, &r, budget) {
+                // where the first wrong one is, nobody knows
+                Err(Fail::Damaged(_)) if may_lack => {
+                    g.strings = Texts::default();
+                    g.runs.clear();
+                    g.phonetics.clear();
+                }
+                result => result?,
+            },
             0x088f => g.not_read.add("tableStyles", 1),
             _ => {}
+        }
+        if is_cut(&r, is_biff8) {
+            g.not_read.add("repairs", 1);
         }
         // the text of the numbers is up to three times as long
         budget.spend(r.data.len() * 3)?;
     }
+    g.end = records.at;
+    if has_other_dates && !has_dates {
+        return damaged("the first year of its dates is not there");
+    }
+    if has_user && !has_page && !is_biff8 {
+        return damaged("the kind of its characters is not there");
+    }
+    if !is_bare && is_careful {
+        g.places = substreams(stream, g.end, is_biff8);
+        // without the list of its parts, there is something else after the last sheet
+        let has_end = !(may_lack && may_be_bare);
+        if has_end && g.places.iter().filter(|at| is_shown(stream, **at)).count() > g.bounds.len() {
+            return damaged("a sheet is not in the list of sheets");
+        }
+    }
+    g.doubts = formats_in_doubt.all();
+    if formats_in_doubt.from.is_some() {
+        g.not_read.add("styles", 1);
+    }
+    g.not_read.add("repairs", records.repairs);
+    free_names(&mut g);
     let own = &g.names;
     // the name of a macro of VBA is in its code
     g.context.rename(|i| own.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
@@ -669,6 +1072,128 @@ fn globals<'a>(
     style_names(&names, &mut g.meta);
     let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
     Ok(g)
+}
+
+/// Without its number format a date is a number, and with another one a number is a date
+#[derive(Default)]
+struct Doubts {
+    /// the number format of each cell format
+    formats: Vec<Option<u16>>,
+    /// from this cell format on, the numbers may be those of others
+    from: Option<u32>,
+    known: HashSet<u16>,
+    cut: HashSet<u16>,
+    /// it is not known which one
+    has_lost_format: bool,
+}
+
+impl Doubts {
+    fn is_in_doubt(&self, index: u32, format: Option<u16>) -> bool {
+        // from this number on, they are of the file
+        const FIRST: u16 = 164;
+        self.from.is_some_and(|from| index >= from)
+            || format.is_none_or(|id| self.cut.contains(&id) || self.has_lost_format && id >= FIRST && !self.known.contains(&id))
+    }
+
+    fn all(&self) -> HashSet<u32> {
+        let formats = (0..).zip(&self.formats);
+        formats.filter(|(i, format)| self.is_in_doubt(*i, **format)).map(|(i, _)| i).collect()
+    }
+}
+
+/// What is not in a sheet that lacks a part
+#[derive(Default)]
+struct Lost {
+    /// the cells without their value or their number format
+    cells: Vec<(u16, u16)>,
+    /// what has no known place, like the end of the sheet
+    others: usize,
+    /// the last one that was read
+    last: Option<(u16, u16)>,
+    /// where the sheet goes on in the file is not known for sure
+    is_guess: bool,
+}
+
+impl Lost {
+    /// The value of a cell, with its place if that is known
+    fn cell(&mut self, cell: Option<(u16, u16)>) {
+        match cell {
+            Some(cell) => self.cells.push(cell),
+            None => self.others += 1,
+        }
+    }
+
+    /// Nothing if the sheet has all its cells
+    fn json(&mut self, out: &mut String) {
+        const MOST: usize = 1000;
+        self.cells.sort_unstable();
+        self.cells.dedup();
+        let count = self.cells.len() + self.others;
+        if count == 0 {
+            return;
+        }
+        let _ = write!(out, ",\"incomplete\":{{\"count\":{count},\"cells\":[");
+        for (i, cell) in self.cells.iter().take(MOST).enumerate() {
+            let _ = write!(out, "{}\"{}\"", if i > 0 { "," } else { "" }, address(*cell));
+        }
+        out.push(']');
+        if let Some(cell) = self.last {
+            let _ = write!(out, ",\"last\":\"{}\"", address(cell));
+        }
+        out.push('}');
+    }
+}
+
+/// If a cell, or the formula of some cells, has all that the reader of a sheet needs
+fn is_whole(context: &Context, r: &Record) -> bool {
+    let is_in_sheet = |col: Option<u16>| col.is_some_and(|col| col < MAX_COLS);
+    let has = |size: usize| r.data.len() >= size && is_in_sheet(r.u16(2));
+    match r.kind {
+        0x0201 => has(6),
+        0x0205 => has(8),
+        0x027e | 0x00fd => has(10),
+        0x0203 => has(14),
+        0x0006 | 0x0206 | 0x0406 => has(14) && Tokens::at(r.data, 20).is_some(),
+        0x0021 | 0x0221 => r.data.len() >= 6 && Tokens::at(r.data, 12).is_some(),
+        0x04bc => r.data.len() >= 6 && Tokens::at(r.data, 8).is_some(),
+        0x00bd => several(r, 6).is_ok() && is_in_sheet(r.u16(r.data.len() - 2)),
+        0x00be => several(r, 2).is_ok() && is_in_sheet(r.u16(r.data.len() - 2)),
+        0x0204 | 0x00d6 => {
+            let mut reader = r.reader(6);
+            if !has(6) || matches!(context.string(&mut reader, false), Err(Fail::Damaged(_))) {
+                return false;
+            }
+            let mut word = || if context.is_biff8 { reader.u16() } else { reader.u8().map(u16::from) };
+            let count = if r.kind == 0x00d6 { word().unwrap_or(0) } else { 0 };
+            (0..u32::from(count) * 2).all(|_| word().is_some())
+        }
+        _ => true,
+    }
+}
+
+/// An error if a cell uses a cell format that is not there, or may be that of others
+fn look_at_styles(g: &Globals, cells: &mut Cells, lost: Option<&mut Lost>) -> Result<()> {
+    if g.is_bare {
+        return Ok(());
+    }
+    // they are from 1 on here
+    let is_bad = |style: &u32| *style > g.styles.max(1) || !g.doubts.is_empty() && g.doubts.contains(&(style - 1));
+    let Some(lost) = lost else {
+        return match cells.styles.iter().position(is_bad) {
+            Some(i) => damaged_at("the format is not there or may be a wrong one", (cells.rows[i], cells.cols[i])),
+            None => Ok(()),
+        };
+    };
+    for i in 0..cells.styles.len() {
+        if is_bad(&cells.styles[i]) {
+            cells.styles[i] = 0;
+            // the others only lose their looks
+            if cells.types[i] & !FORMULA == NUMBER {
+                lost.cells.push((cells.rows[i], cells.cols[i]));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The name of a style that the user sees in a list
@@ -1010,7 +1535,7 @@ struct Cells<'a> {
     types: Vec<u8>,
     values: Vec<f64>,
     styles: Vec<u32>,
-    formulas: Vec<(u32, Option<Tokens<'a>>)>,
+    formulas: Vec<(u32, Tokens<'a>)>,
     /// each cell comes after the one before
     is_sorted: bool,
 }
@@ -1034,6 +1559,29 @@ impl Cells<'_> {
         // zero is no style
         self.styles.push(u32::from(style) + 1);
         Ok(())
+    }
+
+    fn truncate(&mut self, count: usize) {
+        self.rows.truncate(count);
+        self.cols.truncate(count);
+        self.types.truncate(count);
+        self.values.truncate(count);
+        self.styles.truncate(count);
+        self.formulas.retain(|(at, _)| (*at as usize) < count);
+    }
+
+    fn last(&self) -> Option<(u16, u16)> {
+        self.rows.last().copied().zip(self.cols.last().copied())
+    }
+
+    /// If a cell would be before this record
+    fn is_before(&self, cell: (u16, u16), r: &Record) -> bool {
+        match r.kind {
+            0x0006 | 0x00bd | 0x00be | 0x00d6 | 0x00fd | 0x0201 | 0x0203..=0x0206 | 0x027e | 0x0406 => {
+                r.u16(0).zip(r.u16(2)).is_some_and(|next| cell < next)
+            }
+            _ => self.last().is_some_and(|last| last.0 == cell.0),
+        }
     }
 
     fn sort(&mut self) {
@@ -1087,7 +1635,43 @@ pub fn compact(bits: u32) -> f64 {
     }
 }
 
+/// A cell with a number, a text of the workbook, true, false, an error or nothing. `texts` is how many texts
+/// the workbook has
+#[inline(always)]
+fn plain_cell(r: &Record, texts: usize, cells: &mut Cells, strings: &mut Texts, budget: &mut Budget) -> Result<()> {
+    let (at, style) = place(r)?;
+    match r.kind {
+        0x0203 => number(cells, strings, at, style, need(r.f64(6), CUT_CELL)?, budget),
+        0x027e => number(cells, strings, at, style, compact(need(r.u32(6), CUT_CELL)?), budget),
+        0x00fd => {
+            let index = need(r.u32(6), CUT_CELL)?;
+            if index as usize >= texts {
+                return damaged("the text of a cell is not there");
+            }
+            cells.add(at, style, SHARED, f64::from(index), budget)
+        }
+        0x0205 => {
+            let (value, is_error) = (need(r.u8(6), CUT_CELL)?, need(r.u8(7), CUT_CELL)?);
+            if is_error == 0 {
+                return cells.add(at, style, BOOLEAN, f64::from(value.min(1)), budget);
+            }
+            let index = budget.push(strings, error_text(value))?;
+            cells.add(at, style, ERROR, index, budget)
+        }
+        _ => cells.add(at, style, EMPTY, 0.0, budget),
+    }
+}
+
+fn row_info(r: &Record) -> Option<RowInfo> {
+    Some(RowInfo { row: r.u16(0)?, height: r.u16(6)?, flags: r.u16(12)?, style: r.u16(14)? })
+}
+
+/// how much before the place where a sheet breaks may be of something else
+const UNSURE: usize = 2 * 8224;
 const CUT_CELL: &str = "a cell is cut";
+const NOT_CELL: &str = "a record that is not a cell is where one should be";
+const WRONG_END: &str = "the end is not where it should be";
+const NO_RESULT: &str = "the text of a formula is not there";
 
 fn place(r: &Record) -> Result<((u16, u16), u16)> {
     Ok((
@@ -1114,10 +1698,17 @@ fn sheet<'a>(
     index: usize,
     bound: &Bound,
     limits: Limits,
+    mut lost: Option<&mut Lost>,
     budget: &mut Budget,
 ) -> Result<Sheet> {
     let start = records.next().filter(|r| r.kind == BOF);
-    need(start, "a sheet is not where the file says")?;
+    let mut previous = 0;
+    // where the last record would be, if it was a cell
+    let mut gap: Option<(u16, u16)> = None;
+    let start = need(start, "a sheet is not where the file says")?;
+    if start.u16(2) == Some(0x8000) {
+        return error("The file is a chart of Microsoft Graph, not a workbook of Excel");
+    }
     let mut meta = String::from("{\"name\":");
     quote(&g.context.sheets[index], &mut meta);
     let _ = write!(meta, ",\"index\":{index},\"state\":{}", bound.state);
@@ -1161,8 +1752,44 @@ fn sheet<'a>(
     let mut inner = Drawing::default();
     let mut media = Vec::new();
     let is_chart = bound.kind == 2;
+    // where each of the last records ends, and how many cells there were before it
+    let mut trail: VecDeque<(usize, usize)> = VecDeque::new();
     loop {
-        let r = need(records.next(), "the end of a sheet is not there")?;
+        // most records are these, and nothing below is about them
+        while lost.is_none() && gap.is_none() && depth == 0 && !is_other_view && !is_chart {
+            let Some(r) = records.plain() else {
+                break;
+            };
+            previous = r.kind;
+            if r.kind != 0x0208 {
+                plain_cell(&r, g.strings.ends.len(), &mut cells, &mut strings, budget)?;
+                continue;
+            }
+            budget.spend(ROW_SIZE)?;
+            rows.extend(row_info(&r));
+        }
+        let r = match (next(records, "the end of a sheet is not there"), &mut lost) {
+            (Err(Fail::Damaged(_)), Some(lost)) => {
+                lost.others += 1;
+                // Bytes of something else may look like a cell, but not for long
+                if lost.is_guess && !records.is_at_end() {
+                    let from = records.at.saturating_sub(UNSURE);
+                    let first = trail.iter().find(|(at, _)| *at >= from);
+                    cells.truncate(first.map_or(cells.rows.len(), |(_, count)| *count));
+                    waits = waits.filter(|at| *at < cells.rows.len());
+                }
+                // a chart that lacks its end
+                not_read.add("charts", usize::from(depth > 0 && !is_chart));
+                break;
+            }
+            (r, _) => r?,
+        };
+        if lost.as_ref().is_some_and(|lost| lost.is_guess) {
+            trail.push_back((records.at, cells.rows.len()));
+            while trail.front().is_some_and(|(at, _)| at + UNSURE < records.at) {
+                trail.pop_front();
+            }
+        }
         if is_chart && depth == 0 && chart.add(&g.context, &r, budget)? {
             continue;
         }
@@ -1178,7 +1805,7 @@ fn sheet<'a>(
                 };
                 match result {
                     // the rest of the file is good
-                    Err(Fail::Error(_)) => not_read.add("shapeParts", 1),
+                    Err(Fail::Error(_) | Fail::Damaged(_)) => not_read.add("shapeParts", 1),
                     other => other?,
                 }
             }
@@ -1198,6 +1825,9 @@ fn sheet<'a>(
                         // what is about shapes that are not there
                         if shapes == "[]" {
                             not_read.add("shapes", inner.count());
+                        }
+                        if inner.is_cut() {
+                            not_read.add("shapes", 1);
                         }
                         inner.old.lost.iter().for_each(|what| not_read.add(what, 1));
                         let _ = write!(
@@ -1224,23 +1854,84 @@ fn sheet<'a>(
         if is_other_view && r.kind != EOF {
             continue;
         }
+        let before = std::mem::replace(&mut previous, r.kind);
+        if is_of_cells(r.kind) {
+            let is_whole = r.more().is_empty() || !matches!(r.kind, 0x00bd | 0x00be) && size_of(r.kind, g.context.is_biff8).is_none();
+            let was_cell = gap.take().filter(|cell| cells.is_before(*cell, &r));
+            if !is_whole || was_cell.is_some() {
+                let Some(lost) = &mut lost else {
+                    return damaged(NOT_CELL);
+                };
+                was_cell.iter().for_each(|cell| lost.cells.push(*cell));
+                if !is_whole {
+                    lost.cell(place(&r).ok().map(|(cell, _)| cell));
+                    continue;
+                }
+            }
+        } else {
+            gap = None;
+            // merged cells, links, comments and what a program for data writes have a place too
+            let has_place = matches!(r.kind, 0x00e5 | 0x01b8 | 0x0800 | 0x001c | 0x1065);
+            // and so does an object, that starts with the number and the size of its first part
+            let is_object = r.kind == BOF || r.kind == 0x005d && r.u32(0) == Some(0x0012_0015);
+            if is_of_cells(before) && !has_place && !is_object {
+                let as_cell = place(&r).ok().filter(|(_, style)| g.is_bare || u32::from(*style) < g.styles);
+                gap = as_cell.map(|(cell, _)| cell).filter(|cell| cell.1 < 256 && cells.last().is_none_or(|last| last < *cell));
+                if gap.is_some() && is_impossible(&r) {
+                    let Some(lost) = &mut lost else {
+                        return damaged(NOT_CELL);
+                    };
+                    lost.cell(gap.take());
+                    continue;
+                }
+            }
+            not_read.add("repairs", usize::from(r.kind > LAST_KIND));
+        }
+        if let Some(lost) = &mut lost {
+            let is_formula = matches!(r.kind, 0x0006 | 0x0206 | 0x0406);
+            if is_formula {
+                // the one before has no result
+                waits.take().iter().for_each(|at| lost.cells.push((cells.rows[*at], cells.cols[*at])));
+            }
+            if r.kind == EOF && !r.data.is_empty() {
+                lost.others += 1;
+                break;
+            }
+            if !is_whole(&g.context, &r) {
+                let is_group = matches!(r.kind, 0x0021 | 0x0221 | 0x04bc);
+                lost.cell(place(&r).ok().map(|(cell, _)| cell).filter(|cell| !is_group && cell.1 < MAX_COLS));
+                continue;
+            }
+            let is_text = r.kind == 0x00fd;
+            if is_text && r.u32(6).is_some_and(|index| index as usize >= g.strings.ends.len()) {
+                let (at, style) = place(&r)?;
+                cells.add(at, style, EMPTY, 0.0, budget)?;
+                lost.cells.push(at);
+                continue;
+            }
+            if r.kind == 0x0207 {
+                let is_good = !matches!(g.context.string(&mut r.reader(0), false), Err(Fail::Damaged(_)));
+                match waits {
+                    Some(at) if !is_good => {
+                        waits = None;
+                        lost.cells.push((cells.rows[at], cells.cols[at]));
+                        continue;
+                    }
+                    // that of a formula that is not there
+                    None => continue,
+                    Some(_) => {}
+                }
+            }
+        }
         match r.kind {
+            EOF if !r.data.is_empty() => return damaged(WRONG_END),
             EOF => break,
             BOF => {
                 depth = 1;
             }
 
             // cells
-            0x0203 => {
-                let (at, style) = place(&r)?;
-                let value = need(r.f64(6), CUT_CELL)?;
-                number(&mut cells, &mut strings, at, style, value, budget)?;
-            }
-            0x027e => {
-                let (at, style) = place(&r)?;
-                let value = compact(need(r.u32(6), CUT_CELL)?);
-                number(&mut cells, &mut strings, at, style, value, budget)?;
-            }
+            0x0201 | 0x0203 | 0x0205 | 0x00fd | 0x027e => plain_cell(&r, g.strings.ends.len(), &mut cells, &mut strings, budget)?,
             0x00bd => {
                 let (row, first, cells_here) = several(&r, 6)?;
                 for (i, b) in cells_here.chunks_exact(6).enumerate() {
@@ -1249,24 +1940,12 @@ fn sheet<'a>(
                     number(&mut cells, &mut strings, at, style, compact(bits), budget)?;
                 }
             }
-            0x0201 => {
-                let (at, style) = place(&r)?;
-                cells.add(at, style, EMPTY, 0.0, budget)?;
-            }
             0x00be => {
                 let (row, first, styles) = several(&r, 2)?;
                 for (i, b) in styles.chunks_exact(2).enumerate() {
                     let at = (row, first.saturating_add(i as u16));
                     cells.add(at, u16::from_le_bytes([b[0], b[1]]), EMPTY, 0.0, budget)?;
                 }
-            }
-            0x00fd => {
-                let (at, style) = place(&r)?;
-                let index = need(r.u32(6), CUT_CELL)?;
-                if index as usize >= g.strings.ends.len() {
-                    return damaged("the text of a cell is not there");
-                }
-                cells.add(at, style, SHARED, f64::from(index), budget)?;
             }
             // a text in the cell, and maybe its fonts
             0x0204 | 0x00d6 => {
@@ -1279,22 +1958,14 @@ fn sheet<'a>(
                 }
                 cells.add(at, style, SHARED, index, budget)?;
             }
-            0x0205 => {
-                let (at, style) = place(&r)?;
-                let (value, is_error) = (need(r.u8(6), CUT_CELL)?, need(r.u8(7), CUT_CELL)?);
-                if is_error == 0 {
-                    cells.add(at, style, BOOLEAN, f64::from(value.min(1)), budget)?;
-                } else {
-                    let index = budget.push(&mut strings, error_text(value))?;
-                    cells.add(at, style, ERROR, index, budget)?;
-                }
-            }
             // the last two are the numbers from before Excel 5.0, which some programs still write
             0x0006 | 0x0206 | 0x0406 => {
                 let (at, style) = place(&r)?;
                 let result = need(r.data.get(6..14), CUT_CELL)?;
                 let (mut kind, mut value) = (EMPTY, 0.0);
-                waits = None;
+                if let Some(at) = waits.take() {
+                    return damaged_at(NO_RESULT, (cells.rows[at], cells.cols[at]));
+                }
                 if result[6..] != [0xff, 0xff] {
                     kind = NUMBER;
                     value = need(r.f64(6), CUT_CELL)?;
@@ -1311,7 +1982,8 @@ fn sheet<'a>(
                         _ => (kind, value) = (RESULT, budget.push(&mut strings, "")?),
                     }
                 }
-                cells.formulas.push((cells.rows.len() as u32, Tokens::at(r.data, 20)));
+                let tokens = need(Tokens::at(r.data, 20), CUT_CELL)?;
+                cells.formulas.push((cells.rows.len() as u32, tokens));
                 cells.add(at, style, kind | FORMULA, value, budget)?;
             }
             0x0207 => {
@@ -1321,16 +1993,19 @@ fn sheet<'a>(
                     let text = if text.contains('&') { text.replace('&', "&amp;") } else { text };
                     cells.values[at] = budget.push(&mut strings, &text)?;
                     cells.types[at] = RESULT | FORMULA;
+                } else if cells.types.last().is_none_or(|kind| kind & FORMULA == 0) {
+                    return damaged("a text is not that of a formula");
                 }
             }
             0x04bc | 0x0221 | 0x0021 => {
                 let is_array = r.kind != 0x04bc;
-                let range = need(r.data.get(..6), "a formula is cut")?;
+                let range = need(r.data.get(..6), CUT_CELL)?;
+                let formula = need(Tokens::at(r.data, if is_array { 12 } else { 8 }), CUT_CELL)?;
                 let word = |at: usize| u16::from_le_bytes([range[at], range[at + 1]]);
                 let group = Group {
                     first: (word(0), u16::from(range[4])),
                     last: (word(2), u16::from(range[5])),
-                    formula: need(Tokens::at(r.data, if is_array { 12 } else { 8 }), "a formula is cut")?,
+                    formula,
                     is_array,
                 };
                 budget.spend(64)?;
@@ -1347,18 +2022,19 @@ fn sheet<'a>(
 
             // rows and columns
             0x0208 => {
-                let what = "a row is cut";
                 budget.spend(ROW_SIZE)?;
-                rows.push(RowInfo {
-                    row: need(r.u16(0), what)?,
-                    height: need(r.u16(6), what)?,
-                    flags: need(r.u16(12), what)?,
-                    style: need(r.u16(14), what)?,
-                });
+                match row_info(&r) {
+                    Some(info) => rows.push(info),
+                    None => not_read.add("sizes", 1),
+                }
             }
             0x007d => {
+                if r.data.len() < 10 {
+                    not_read.add("sizes", 1);
+                    continue;
+                }
                 separate(&mut cols);
-                let _ = write!(cols, "[{}", need(r.u16(0), "a column is cut")?);
+                let _ = write!(cols, "[{}", r.u16(0).unwrap_or(0));
                 for number in words(&r, 5).skip(1) {
                     let _ = write!(cols, ",{number}");
                 }
@@ -1405,8 +2081,11 @@ fn sheet<'a>(
                 list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more).chain([copies]));
             }
             0x0014 | 0x0015 if !r.data.is_empty() => {
-                meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
-                quote(&g.context.string(&mut r.reader(0), !g.context.is_biff8)?, &mut meta);
+                let text = g.context.string(&mut r.reader(0), !g.context.is_biff8);
+                if let Some(text) = not_read.or(text, "headers")? {
+                    meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
+                    quote(&text, &mut meta);
+                }
             }
             // for the first page and for the even ones
             0x089c if r.data.get(12..28).is_some_and(|view| view.iter().all(|byte| *byte == 0)) => {
@@ -1418,7 +2097,8 @@ fn sheet<'a>(
                     if i > 0 {
                         meta.push(',');
                     }
-                    let text = if size > 0 { g.context.string(&mut reader, false)? } else { String::new() };
+                    let text = if size > 0 { g.context.string(&mut reader, false) } else { Ok(String::new()) };
+                    let text = not_read.or(text, "headers")?.unwrap_or_default();
                     quote(&text, &mut meta);
                 }
                 meta.push(']');
@@ -1495,12 +2175,16 @@ fn sheet<'a>(
             }
             0x0010 => list(&mut meta, "calcDelta", r.f64(0).filter(|delta| delta.is_finite())),
             0x01ba => {
-                meta.push_str(",\"codeName\":");
-                quote(&g.context.string(&mut r.reader(0), false)?, &mut meta);
+                if let Some(name) = not_read.or(g.context.string(&mut r.reader(0), false), "repairs")? {
+                    meta.push_str(",\"codeName\":");
+                    quote(&name, &mut meta);
+                }
             }
             0x0050 => not_read.add("consolidation", 1),
             0x01ad => not_read.add("queryTables", 1),
-            0x001c => notes.add(&g.context, &r, budget)?,
+            0x001c => {
+                not_read.or(notes.add(&g.context, &r, budget), "comments")?;
+            }
             0x01be => {
                 if !rules.validation(&g.context, &r, budget)? {
                     not_read.add("dataValidations", 1);
@@ -1544,15 +2228,24 @@ fn sheet<'a>(
                 None => not_read.add("images", 1),
             },
             0x00ec => drawing.add(&r, budget)?,
-            0x005d => drawing.object(&g.context, &r, budget)?,
+            0x005d => {
+                if not_read.or(drawing.object(&g.context, &r, budget), "shapes")?.is_none() {
+                    drawing.lose_object(r.more(), budget)?;
+                }
+            }
             COORDINATES => drawing.old.points(&r, budget)?,
             IMAGE => {
-                if let Some(medium) = drawing.old.image(&r, &mut media, budget)? {
+                if let Some(Some(medium)) = not_read.or(drawing.old.image(&r, &mut media, budget), "images")? {
                     background = Some(medium);
                 }
             }
-            0x01b6 => drawing.text(&g.context, &r, budget)?,
+            0x01b6 => {
+                not_read.or(drawing.text(&g.context, &r, budget), "shapeParts")?;
+            }
             _ => {}
+        }
+        if is_cut(&r, g.context.is_biff8) {
+            not_read.add("repairs", 1);
         }
         if matches!(r.kind, 0x0014 | 0x0015 | 0x01ba | 0x001a | 0x001b | 0x089c) {
             budget.spend(r.data.len() * 6)?;
@@ -1563,9 +2256,20 @@ fn sheet<'a>(
         }
     }
 
+    if let Some(at) = waits {
+        let cell = (cells.rows[at], cells.cols[at]);
+        match &mut lost {
+            Some(lost) => lost.cells.push(cell),
+            None => return damaged_at(NO_RESULT, cell),
+        }
+    }
+    if let Some(lost) = &mut lost {
+        lost.last = cells.last();
+    }
     if !cells.is_sorted {
         cells.sort();
     }
+    look_at_styles(g, &mut cells, lost.as_deref_mut())?;
     let mut out = read::Sheet::default();
     out.strings = strings;
     formulas(&g.context, &mut cells, &groups, &group_at, &mut out, &mut not_read, budget)?;
@@ -1615,7 +2319,14 @@ fn sheet<'a>(
     not_read.add("tables", tables.lost);
     not_read.add("tableParts", tables.parts);
     drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
+    not_read.add("shapeParts", drawing.cut);
+    if drawing.is_cut() {
+        not_read.add("shapes", 1);
+    }
     not_read.json(&mut meta);
+    if let Some(lost) = lost {
+        lost.json(&mut meta);
+    }
     meta.push('}');
     let more = format!(
         "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"charts\":[{}]}}",
@@ -1752,26 +2463,24 @@ fn formulas(
         let mut share = None;
         let mut is_value = false;
         let mut text = Err(Why::Unknown);
-        if let Some(own) = own {
-            if let Some(target) = own.target() {
-                let near = || groups.iter().rev().take(NEAR).find(|group| group.has(at.0, at.1));
-                let group = group_at.get(&target).map(|at| &groups[*at]).filter(|group| group.has(at.0, at.1));
-                if let Some(group) = group.or_else(near) {
-                    is_value = group.is_array && group.first != at;
-                    if !is_value {
-                        budget.spend(group.formula.tokens.len())?;
-                        text = formula::decode(context, group.formula.tokens, group.formula.extra, at);
-                    }
-                    if group.is_array {
-                        share = Some(group);
-                    }
+        if let Some(target) = own.target() {
+            let near = || groups.iter().rev().take(NEAR).find(|group| group.has(at.0, at.1));
+            let group = group_at.get(&target).map(|at| &groups[*at]).filter(|group| group.has(at.0, at.1));
+            if let Some(group) = group.or_else(near) {
+                is_value = group.is_array && group.first != at;
+                if !is_value {
+                    budget.spend(group.formula.tokens.len())?;
+                    text = formula::decode(context, group.formula.tokens, group.formula.extra, at);
                 }
-            } else if own.tokens.first() == Some(&0x02) {
-                // the result of a data table
-                is_value = true;
-            } else {
-                text = formula::decode(context, own.tokens, own.extra, at);
+                if group.is_array {
+                    share = Some(group);
+                }
             }
+        } else if own.tokens.first() == Some(&0x02) {
+            // the result of a data table
+            is_value = true;
+        } else {
+            text = formula::decode(context, own.tokens, own.extra, at);
         }
         match text {
             Ok(text) => {

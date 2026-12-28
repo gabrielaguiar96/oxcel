@@ -696,7 +696,7 @@ describe('what an .xls has around its cells', () => {
       // the workbook has a color of its own at 12, which is almost green
       const palette = record(0x92, u16(56), ...Array.from({length: 56}, (_, i) => u32(i === 4 ? 0x01fe02 : 0)));
       expect(await colorOf(lines(12), {globals: [X.font('Arial'), X.xf(), palette]})).to.equal('11');
-      expect(await colorOf([record(0x23e, u16(0x96, 0, 0, 0xfe01, 0x02))], {version: 0x500})).to.equal('11');
+      expect(await colorOf([record(0x23e, u16(0x96, 0, 0, 0xfe01, 0x02))], {version: 0x500, globals: [record(0xe0, Buffer.alloc(16))]})).to.equal('11');
     });
 
     it('a view of one user is a warning, and changes nothing', async () => {

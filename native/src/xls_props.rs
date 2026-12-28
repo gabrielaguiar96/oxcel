@@ -2,6 +2,7 @@
 use crate::kinds::Result;
 use crate::xls::Budget;
 use crate::xls_cfb::{u16_at, u32_at, Container};
+use crate::xls_password::Key;
 use crate::xls_text::{quote, utf16, CodePage};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -33,14 +34,23 @@ const IN_MORE: [(u32, &str); 5] = [
 /// all the properties that the user made
 const MAX_CUSTOM: usize = 1 << 20;
 
+/// The streams with the properties, if they have a password too
+pub fn hidden(container: &Container, key: &Key) -> Vec<(&'static str, Vec<u8>)> {
+    // it is there too for what only a control or a document in a cell needs
+    let (Key::New(_, _, true), Some(all)) = (key, container.stream("encryption")) else {
+        return Vec::new();
+    };
+    [SUMMARY, MORE].map(|name| (name, key.properties(&all, name).unwrap_or_default())).into()
+}
+
 /// What is wrong here is left out: the data of the sheets is somewhere else
 pub fn read(container: &Container, out: &mut String) {
     out.push('{');
     let mut custom = String::new();
     for (name, wanted) in [(SUMMARY, &IN_SUMMARY[..]), (MORE, &IN_MORE[..])] {
-        if let Some(entry) = container.find(name) {
-            let _ = properties(&container.read(entry), wanted, out);
-            custom.push_str(&custom_properties(&container.read(entry)).unwrap_or_default());
+        if let Some(bytes) = container.stream(name) {
+            let _ = properties(&bytes, wanted, out);
+            custom.push_str(&custom_properties(&bytes).unwrap_or_default());
         }
     }
     if !custom.is_empty() {
@@ -55,7 +65,7 @@ pub fn read(container: &Container, out: &mut String) {
 /// The signature of the macros. An .xlsm has it as `vbaProjectSignature.bin`, without the two numbers
 /// before it. MS-OSHARED 2.3.2.2
 pub fn signature(container: &Container) -> Option<Vec<u8>> {
-    let bytes = container.read(container.find(MORE)?);
+    let bytes = container.stream(MORE)?;
     let set = bytes.get(u32_at(&bytes, 44)? as usize..)?;
     let count = u32_at(set, 4)?.min(256) as usize;
     let at = (0..count).find(|i| u32_at(set, 8 + i * 8) == Some(0x18))?;

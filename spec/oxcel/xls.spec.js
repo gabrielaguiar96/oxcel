@@ -401,8 +401,8 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
     });
 
-    it('reads a number format with less characters than it says', async () => {
-      const cut = record(0x41e, u16(164), u16(10, 0).subarray(0, 3), Buffer.from('0.000'));
+    it('reads a number format with one character less than it says', async () => {
+      const cut = record(0x41e, u16(164), u16(6, 0).subarray(0, 3), Buffer.from('0.000'));
       const sheet = await sheetOf([X.number(0, 0, 1)], {globals: [X.font('Arial'), cut, X.xf({format: 164})]});
       expect(sheet.getCell('A1').numFmt).to.equal('0.000');
     });
@@ -528,14 +528,10 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
     });
 
-    it('keeps the value if the size of the formula is wrong', async () => {
-      const whole = X.formula(0, 0, u8(0x1e, 1, 0), {result: 5});
-      const long = Buffer.from(whole);
+    it('give an error if a part of the formula is not there', async () => {
+      const long = X.formula(0, 0, u8(0x1e, 1, 0), {result: 5});
       long.writeUInt16LE(500, 4 + 20);
-      const none = record(0x06, whole.subarray(4, 24));
-      const sheet = await sheetOf([long, record(0x06, u16(1, 0, 0), none.subarray(10))]);
-      expect(sheet.getCell('A1').value).to.equal(5);
-      expect(sheet.getCell('A2').value).to.equal(5);
+      expect(await failure(X.file([long]))).to.match(/a cell is cut, in the cell A1/);
     });
   });
 
@@ -867,8 +863,7 @@ describe('the .xls of Excel 97 to 2003', () => {
       'a cell that is cut': () => X.file([record(0x203, u16(0, 0, 0))]),
       'numbers side by side with the wrong last column': () => X.file([record(0xbd, u16(0, 5, 0), u32(6), u16(2))]),
       'empty cells side by side with the wrong last column': () => X.file([record(0xbe, u16(0, 0, 0, 0, 9))]),
-      'a sheet that is not where the file says': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 3}]})}),
-      'a sheet after the end of the file': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: [], at: 0x7fffffff}]})}),
+      'a sheet that is not in the file': () => X.container({Workbook: X.stream({sheets: [{name: 'a', records: []}, {name: 'b', records: [], at: 3}]}).subarray(0, -24)}),
       'no end': () => X.file([X.number(0, 0, 1)]).subarray(0, 600),
       'only the start of the container': () => fs.readFileSync(FILE).subarray(0, 300),
       'half of the bytes': () => fs.readFileSync(FILE).subarray(0, 7000),
@@ -890,7 +885,11 @@ describe('the .xls of Excel 97 to 2003', () => {
       for (let at = stream.indexOf(record(0x85).subarray(0, 2)); stream.readUInt16LE(at) === 0x85; at += 4 + stream.readUInt16LE(at + 2)) {
         stream.writeUInt32LE(first, at + 4);
       }
-      expect(await failure(X.container({Workbook: stream}))).to.match(/two sheets are in the same place/);
+      const workbook = await load(X.container({Workbook: stream}));
+      expect(workbook.worksheets.map(({rowCount}) => rowCount)).to.deep.equal(sheets.map((_, i) => (i ? 0 : 2000)));
+      // without the last one, nobody knows which place is that of another sheet
+      const less = stream.subarray(0, -X.BOF(0x10).length - X.EOF.length);
+      expect(await failure(X.container({Workbook: less}))).to.match(/two sheets are in the same place/);
     });
 
     it('500 files broken at random give a workbook or a clear error', async function() {

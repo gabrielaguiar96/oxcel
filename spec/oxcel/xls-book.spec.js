@@ -123,7 +123,8 @@ const CELL = X.number(0, 0, 1);
         style(5, 'Of a cell'),
         record(0x293, u16(1)),
       ]);
-      expect(workbook.warnings).to.deep.equal([]);
+      // the last one
+      expect(warningsOf(workbook)).to.deep.equal([['repairs', 1]]);
       expect(list(xml, 'cellStyles', 'cellStyle')).to.deep.equal([
         '<cellStyle name="Normal" xfId="0" builtinId="0"/>',
         '<cellStyle name="Strong" xfId="1" builtinId="26"/>',
