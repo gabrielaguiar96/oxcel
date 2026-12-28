@@ -6,7 +6,7 @@
   "laps": 3,
   "versions": {
     "exceljs": "4.4.0",
-    "oxcel": "0.3.0"
+    "oxcel": "0.4.0"
   },
   "results": [
     {
@@ -14,25 +14,25 @@
       "version": "1.5.0",
       "case": "generate",
       "exceljs": {
-        "first": 1908,
-        "warm": 1633,
+        "first": 1881,
+        "warm": 1514,
         "base": 98,
-        "peak": 512,
+        "peak": 513,
         "bytes": 1975089,
         "range": [
-          1529,
-          1692
+          1448,
+          1618
         ]
       },
       "oxcel": {
-        "first": 172,
-        "warm": 83,
+        "first": 170,
+        "warm": 82,
         "base": 78,
         "peak": 125,
         "bytes": 2083481,
         "range": [
-          60,
-          90
+          58,
+          85
         ]
       }
     },
@@ -41,25 +41,25 @@
       "version": "1.5.0",
       "case": "export",
       "exceljs": {
-        "first": 1959,
-        "warm": 1518,
+        "first": 1947,
+        "warm": 1519,
         "base": 84,
         "peak": 533,
         "bytes": 1961441,
         "range": [
-          1433,
-          1548
+          1477,
+          1557
         ]
       },
       "oxcel": {
-        "first": 241,
-        "warm": 103,
+        "first": 252,
+        "warm": 101,
         "base": 64,
         "peak": 132,
-        "bytes": 2046275,
+        "bytes": 2046276,
         "range": [
-          100,
-          109
+          101,
+          103
         ]
       }
     },
@@ -68,25 +68,25 @@
       "version": "1.5.0",
       "case": "read",
       "exceljs": {
-        "first": 1674,
-        "warm": 1302,
+        "first": 1567,
+        "warm": 1232,
         "base": 62,
-        "peak": 336,
+        "peak": 345,
         "bytes": 0,
         "range": [
-          1199,
-          1358
+          1201,
+          1242
         ]
       },
       "oxcel": {
-        "first": 176,
-        "warm": 74,
+        "first": 167,
+        "warm": 77,
         "base": 46,
         "peak": 116,
         "bytes": 0,
         "range": [
-          45,
-          80
+          73,
+          78
         ]
       }
     }

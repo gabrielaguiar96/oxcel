@@ -6,7 +6,7 @@
   "laps": 3,
   "versions": {
     "exceljs": "4.4.0",
-    "oxcel": "0.3.0"
+    "oxcel": "0.4.0"
   },
   "results": [
     {
@@ -14,25 +14,25 @@
       "version": "1.5.0",
       "case": "generate",
       "exceljs": {
-        "first": 2447,
-        "warm": 1985,
+        "first": 3466,
+        "warm": 2788,
         "base": 98,
-        "peak": 515,
+        "peak": 513,
         "bytes": 1975089,
         "range": [
-          1914,
-          2012
+          2600,
+          2910
         ]
       },
       "oxcel": {
-        "first": 229,
-        "warm": 87,
-        "base": 79,
-        "peak": 125,
-        "bytes": 2083481,
+        "first": 295,
+        "warm": 149,
+        "base": 78,
+        "peak": 126,
+        "bytes": 2083483,
         "range": [
-          85,
-          113
+          113,
+          155
         ]
       }
     },
@@ -41,25 +41,25 @@
       "version": "1.5.0",
       "case": "export",
       "exceljs": {
-        "first": 2512,
-        "warm": 1937,
+        "first": 3432,
+        "warm": 2709,
         "base": 84,
-        "peak": 530,
+        "peak": 524,
         "bytes": 1961441,
         "range": [
-          1811,
-          1960
+          2543,
+          2880
         ]
       },
       "oxcel": {
-        "first": 335,
-        "warm": 145,
-        "base": 64,
-        "peak": 132,
-        "bytes": 2046275,
+        "first": 438,
+        "warm": 214,
+        "base": 65,
+        "peak": 133,
+        "bytes": 2046276,
         "range": [
-          142,
-          148
+          204,
+          225
         ]
       }
     },
@@ -68,25 +68,25 @@
       "version": "1.5.0",
       "case": "read",
       "exceljs": {
-        "first": 2104,
-        "warm": 1596,
+        "first": 2968,
+        "warm": 2364,
         "base": 63,
-        "peak": 363,
+        "peak": 337,
         "bytes": 0,
         "range": [
-          1562,
-          1609
+          2307,
+          2426
         ]
       },
       "oxcel": {
-        "first": 219,
-        "warm": 94,
+        "first": 273,
+        "warm": 131,
         "base": 46,
         "peak": 115,
         "bytes": 0,
         "range": [
-          92,
-          97
+          126,
+          142
         ]
       }
     }
