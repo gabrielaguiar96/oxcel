@@ -750,6 +750,22 @@ describe('Reading in another process', () => {
   });
 
   describe('a damaged file', () => {
+    it('has the warnings of an ordinary read, also those of formulas without a text', async () => {
+      const wb = new ExcelJS.Workbook();
+      wb.addWorksheet('a').getCell('A1').value = {formula: '1+1', result: 2};
+      wb.addWorksheet('b').getCell('A1').value = {formula: '1+1', result: 3};
+      const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+      for (const name of ['xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml']) {
+        zip.file(name, (await zip.file(name).async('string')).replace('<f>1+1</f>', '<f t="shared" si="0"/>'));
+      }
+      const buffer = await zip.generateAsync({type: 'nodebuffer'});
+      const usual = new ExcelJS.Workbook();
+      await usual.xlsx.load(buffer);
+      expect(usual.warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])).to.deep.equal([['formulas', 'a', 1], ['formulas', 'b', 1]]);
+      for await (const block of readRows(buffer)) expect(block.warnings).to.deep.equal(usual.warnings);
+      for await (const block of readRows(buffer, {sheets: ['b']})) expect(block.warnings).to.deep.equal(usual.warnings.slice(1));
+    });
+
     const JSZip = require('jszip');
     const THEME = 'xl/theme/theme1.xml';
     const STRINGS = 'xl/sharedStrings.xml';

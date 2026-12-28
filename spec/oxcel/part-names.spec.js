@@ -389,7 +389,9 @@ describe('the names of the parts of a file', function() {
           links.push(eventType);
         }
       }
-      return {sheets: sheets.sort(([a], [b]) => (a < b ? -1 : 1)), links, warnings: reader.warnings.map(({message}) => message)};
+      const of = isParts => reader.warnings.filter(({feature}) => (feature === 'parts') === isParts).map(({message}) => message);
+      // `leftOut` is what a stream does not give, see stream-warnings.spec.js
+      return {sheets: sheets.sort(([a], [b]) => (a < b ? -1 : 1)), links, warnings: of(true), leftOut: of(false)};
     };
     // the parts in another order
     const reordered = async (parts, isFirst) => {
@@ -430,8 +432,31 @@ describe('the names of the parts of a file', function() {
       const usual = await readAll(await pack(everything()));
       const {'_rels/.rels': root, ...parts} = renamed(everything(), strange());
       const isFirst = name => /^\[Content|\.rels$/.test(name);
-      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal(usual);
+      // and only they know the ribbon
+      const leftOut = usual.leftOut.filter(message => !message.includes('ribbon'));
+      expect(leftOut).to.have.length(usual.leftOut.length - 1);
+      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal({...usual, leftOut});
       expect(await readAll(await reordered({...parts, '_rels/.rels': root}, name => !isRoot(name)))).to.deep.equal(usual);
+    });
+
+    // the rows are there, as in ExcelJS, but nobody has to find out alone that they are not of the workbook
+    it('give a warning for a sheet that the workbook does not have', async () => {
+      const parts = await unpack(await x.build(simple()));
+      parts['xl/worksheets/sheet7.xml'] = parts['xl/worksheets/sheet1.xml'];
+      const {sheets, warnings} = await readAll(await pack(parts));
+      expect(sheets).to.have.length(3);
+      expect(warnings).to.deep.equal(['xl/worksheets/sheet7.xml is read as a sheet, but the workbook has no such sheet']);
+      expect((await readAll(await pack(parts), {worksheets: 'ignore'})).warnings).to.deep.equal([]);
+    });
+
+    it('give a warning for a wrong workbook that comes before the first rels', async () => {
+      const parts = renamed(await unpack(await x.build(simple())), name => (name === 'xl/workbook.xml' ? 'xl/libro.xml' : undefined));
+      parts['xl/workbook.xml'] = [textOf(parts['xl/libro.xml']).replace(/<sheet .*?\/>/, ''), 'application/xml'];
+      const read = first => reordered(parts, first).then(buffer => readAll(buffer));
+      const [warning, ...others] = (await read(name => name === 'xl/workbook.xml')).warnings;
+      expect(warning).to.include('xl/workbook.xml was read as the workbook');
+      expect(others).to.deep.equal([]);
+      expect((await read(name => name === '_rels/.rels')).warnings).to.deep.equal([]);
     });
 
     it('may be the usual ones, with a list of the types that is damaged', async () => {

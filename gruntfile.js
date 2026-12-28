@@ -46,6 +46,7 @@ module.exports = function(grunt) {
           debug: true,
           standalone: 'ExcelJS',
           builtins: Object.assign({}, builtins, {
+            buffer: require.resolve('./scripts/browser-buffer'),
             stream: require.resolve('./scripts/browser-stream'),
             _process: require.resolve('./scripts/browser-process'),
           }),

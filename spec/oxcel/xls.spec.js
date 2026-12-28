@@ -260,6 +260,8 @@ describe('the .xls of Excel 97 to 2003', () => {
       const globals = [X.font('Verdana', {height: 180}), X.font('Arial', {weight: 700}), X.xf(), X.xf({font: 1})];
       const sheet = await sheetOf([X.number(0, 0, 1, 1), X.number(1, 0, 1, 1)], {globals});
       expect(sheet.workbook.defaultFont).to.deep.equal({name: 'Verdana', size: 9});
+      expect(sheet.getCell('C9').font).to.equal(undefined);
+      expect(sheet.getCell('C9').effectiveFont).to.include({name: 'Verdana', size: 9});
       sheet.getCell('A1').numFmt = '0.00';
       expect(sheet.getCell('A1').style).to.deep.equal({font: {name: 'Arial', size: 10, bold: true}, numFmt: '0.00'});
       expect(sheet.getCell('A2').style).to.deep.equal({font: {name: 'Arial', size: 10, bold: true}});
@@ -355,6 +357,17 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(sheet.getCell('A1').formula).to.equal('1');
     });
 
+    // Excel shows 1900-02-28 for 59, and has a day 60 that never was
+    it('reads the first days of 1900', async () => {
+      const values = [1, 59, 61];
+      const one = cat(u8(0x1e), u16(1));
+      const formulas = values.map((result, row) => X.formula(row, 1, one, {result, style: 1}));
+      const sheet = await sheetOf([...values.map((value, row) => X.number(row, 0, value, 1)), ...formulas], {globals: formats});
+      const days = ['1900-01-01', '1900-02-28', '1900-03-01'].map(day => new Date(day));
+      expect([1, 2, 3].map(row => sheet.getCell(row, 1).value)).to.deep.equal(days);
+      expect([1, 2, 3].map(row => sheet.getCell(row, 2).result)).to.deep.equal(days);
+    });
+
     it('reads dates from 1900 and from 1904', async () => {
       const records = [X.number(0, 0, 40000, 1), X.number(1, 0, 40000)];
       const a = await sheetOf(records, {globals: formats});
@@ -365,6 +378,23 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(b.worksheets[0].getCell('A1').value).to.deep.equal(new Date(Date.UTC(2013, 6, 7)));
       const again = await load(await b.xlsx.writeBuffer());
       expect(again.worksheets[0].getCell('A1').value).to.deep.equal(new Date(Date.UTC(2013, 6, 7)));
+    });
+
+    it('reads the day of a data validation, from 1900 and from 1904', async () => {
+      // the type is a date, and the operator is >
+      const flags = 4 + 0x100 + (4 << 20); // eslint-disable-line no-bitwise
+      const none = Buffer.from([1, 0, 0, 0]);
+      const rule = record(0x1be, X.u32(flags), none, none, none, none, u16(3, 0), Buffer.from([0x1e]), u16(40000), u16(0, 0), u16(1, 0, 0, 0, 0));
+      const records = [X.number(0, 0, 1), record(0x1b2, u16(0), X.u32(0, 0, 0xffffffff, 1)), rule];
+      for (const [first, day] of [[0, new Date(Date.UTC(2009, 6, 6))], [1, new Date(Date.UTC(2013, 6, 7))]]) {
+        const workbook = await load(X.file(records, {globals: [record(0x22, u16(first)), ...formats]}));
+        const formulaeOf = wb => wb.worksheets[0].getCell('A1').dataValidation.formulae;
+        expect(formulaeOf(workbook)).to.deep.equal([day]);
+        const buffer = await workbook.xlsx.writeBuffer();
+        const sheet = await (await JSZip.loadAsync(buffer)).file('xl/worksheets/sheet1.xml').async('string');
+        expect(sheet).to.include('<formula1>40000</formula1>');
+        expect(formulaeOf(await load(buffer))).to.deep.equal([day]);
+      }
     });
 
     // calamine issue 883: the letters of a currency or a unit are no date
@@ -445,6 +475,29 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(sheet.getCell('A2').formula).to.equal('A1+B$2');
       expect(sheet.getCell('A1').font).to.include({name: 'Arial', size: 10});
     });
+
+    it('reads the lists in a formula of Excel 5.0, that has the size of one in another way', async () => {
+      const font = record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), Buffer.from('Arial'));
+      const tokens = cat(u8(0x60), Buffer.alloc(7));
+      const one = n => cat(u8(1), f64(n));
+      const text = cat(u8(2, 3), Buffer.from('two'));
+      const records = [
+        X.formula(0, 0, tokens, {extra: cat(u8(2), u16(2), one(1), text, one(3), one(4))}),
+        // 256 columns
+        X.formula(1, 0, tokens, {extra: cat(u8(0), u16(1), ...Array(256).fill(one(7)))}),
+        X.formula(2, 0, tokens, {extra: cat(u8(1), u16(0)), result: 5}),
+      ];
+      const workbook = await load(
+        X.container({
+          Book: X.stream({version: 0x500, globals: [font, record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0))], sheets: [{name: 'Old', records}]}),
+        })
+      );
+      expect(workbook.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['formulas', 1]]);
+      const sheet = workbook.getWorksheet('Old');
+      expect(sheet.getCell('A1').formula).to.equal('{1,"two";3,4}');
+      expect(sheet.getCell('A2').formula).to.equal(`{${Array(256).fill(7).join()}}`);
+      expect(sheet.getCell('A3').value).to.equal(5);
+    });
   });
 
   describe('formulas', () => {
@@ -481,6 +534,85 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(workbook.worksheets[0].getCell('A1').value).to.deep.equal({formula: '7', result: 1, shareType: 'array', ref: 'A1:A2'});
       expect(workbook.worksheets[0].getCell('A2').value).to.equal(2);
       expect(workbook.warnings).to.deep.equal([]);
+    });
+
+    // LibreOffice gives a copy of an array of one cell the place of the one it is a copy of
+    it('gives a copy of an array of one cell its formula, with its own places', async () => {
+      const link = cat(u8(1), u16(1, 1));
+      // B2 is SUM(($A$1:$A$3=$A2)*(B$1:B$3)), and it is one cell
+      const area = (left, flags) => cat(u8(0x65), u16(0, 2, left | flags, left | flags));
+      const tokens = cat(area(0, 0), u8(0x64), u16(1, 0x8000), u8(0x0b, 0x15), area(1, 0x4000), u8(0x15, 5, 0x19, 0x10), u16(0));
+      const array = range => record(0x221, u16(range[0], range[1]), u8(range[2], range[3]), u16(0), u32(0), u16(tokens.length), tokens);
+      const read = range => load(X.file([X.formula(1, 1, link, {result: 1}), array(range), X.formula(2, 2, link, {result: 5}), X.formula(3, 3, cat(u8(1), u16(2, 2)), {result: 9})]));
+      const workbook = await read([1, 1, 1, 1]);
+      const [sheet] = workbook.worksheets;
+      expect(sheet.getCell('B2').value).to.deep.equal({formula: 'SUM(($A$1:$A$3=$A2)*(B$1:B$3))', result: 1, shareType: 'array', ref: 'B2:B2'});
+      expect(sheet.getCell('C3').value).to.deep.equal({formula: 'SUM(($A$1:$A$3=$A3)*(C$1:C$3))', result: 5, shareType: 'array', ref: 'C3:C3'});
+      expect(sheet.getCell('D4').value).to.deep.equal({formula: 'SUM(($A$1:$A$3=$A4)*(D$1:D$3))', result: 9, shareType: 'array', ref: 'D4:D4'});
+      expect(workbook.warnings).to.deep.equal([]);
+      // nobody knows what it is if the array has more cells
+      const other = await read([1, 1, 1, 2]);
+      expect(other.worksheets[0].getCell('C3').value).to.equal(5);
+      expect(other.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['formulas', 2]]);
+    });
+
+    // Excel 97 to 2003 takes the words over a column for its name, and Excel 2007 writes the cells
+    it('has the cells in place of the words that are their name', async () => {
+      const word = (kind, row, col, flags = 0x8000) => cat(u8(0x18, kind), u16(row, col | flags));
+      const cells = cat(u8(0x25), u16(1, 4, 0xc001, 0xc001));
+      const sum = cat(u8(0x19, 0x10), u16(0));
+      // two cells have the words, and the last one is over the data
+      const two = cat(u32(0x80000002), u16(0, 0, 1, 3));
+      // only the first number says that they stay where they are
+      const fixed = cat(u32(2), u16(0, 0xc000, 1, 0xc003));
+      const formulas = {
+        'SUM(B2:B5)': [cat(word(0x0a, 0, 1), cells, sum)],
+        'SUM(B2:B5) ': [cat(word(0x0b, 9, 9), cells, sum), two],
+        'B8*$C8': [cat(word(0x07, 0, 1), word(0x07, 0, 2, 0), u8(5))],
+        'A3+A$4': [cat(word(0x06, 2, 1, 0xc000), word(0x06, 3, 1, 0), u8(3))],
+        'D8': [word(0x0f, 9, 9), two],
+        '$D8': [word(0x0f, 9, 9, 0), fixed],
+        'B3': [cat(word(0x03, 0, 1), word(0x02, 2, 0), u8(0x0f))],
+        'SUM($B$3)': [cat(word(0x02, 2, 0, 0), word(0x03, 0, 1, 0), u8(0x0f), sum)],
+        'D3': [cat(word(0x0d, 9, 9), word(0x02, 2, 0), u8(0x0f)), two],
+        'SUM(#REF!)': [cat(word(0x10, 0, 0), sum)],
+        '#REF!': [word(0x01, 0, 0)],
+      };
+      for (const [text, [tokens, extra]] of Object.entries(formulas)) {
+        const sheet = await sheetOf([X.formula(7, 0, tokens, {result: 1, extra})]); // eslint-disable-line no-await-in-loop
+        expect(sheet.getCell('A8').formula, text).to.equal(text.trim());
+        expect(sheet.workbook.warnings).to.deep.equal([]);
+      }
+      const unknown = {
+        'a column that ends where nobody knows': [cat(word(0x03, 0, 1), sum)],
+        'something around a column': [cat(word(0x03, 0, 1), u8(0x15), word(0x02, 2, 0), u8(0x0f))],
+        'something around a row': [cat(word(0x03, 0, 1), word(0x02, 2, 0), u8(0x14, 0x0f))],
+        'two columns': [cat(word(0x03, 0, 1), word(0x03, 0, 2), u8(0x0f))],
+        'words that are not there': [word(0x0f, 0, 0)],
+        'words that are cut': [word(0x0f, 0, 0), u32(0x3fffffff)],
+        'no words': [word(0x0f, 0, 0), u32(0)],
+        'another kind': [word(0x05, 0, 0)],
+        // Excel does not open a file with =#REF!(1)
+        'a function that is gone': [cat(word(0x10, 0, 0), u8(0x1e), u16(1), u8(0x22, 2), u16(255))],
+      };
+      for (const [what, [tokens, extra]] of Object.entries(unknown)) {
+        const sheet = await sheetOf([X.formula(7, 0, tokens, {result: 1, extra})]); // eslint-disable-line no-await-in-loop
+        expect(sheet.getCell('A8').value, what).to.equal(1);
+        expect(sheet.workbook.warnings.map(({feature}) => feature)).to.deep.equal(['formulas']);
+      }
+    });
+
+    it('knows that a word of a formula is not a name', async () => {
+      const name = (text, tokens) => record(0x18, u16(0), u8(0, text.length), u16(tokens.length, 0, 0), u8(0, 0, 0, 0, 0), Buffer.from(text), tokens);
+      const seven = cat(u8(0x1e), u16(7));
+      const read = (...names) => load(X.file([X.formula(0, 0, cat(u8(0x43), u16(1, 0)))], {globals: [X.font('Arial'), X.xf(), ...names]}));
+      const {worksheets, warnings, definedNames} = await read(name('age', u8()), name('Seven', seven), name('SEVEN', seven));
+      expect(worksheets[0].getCell('A1').formula).to.equal('age');
+      expect(definedNames.model.map(one => one.name)).to.deep.equal(['Seven']);
+      expect(warnings).to.deep.equal([]);
+      // two names that are not the same
+      const other = await read(name('Seven', seven), name('SEVEN', cat(u8(0x1e), u16(8))));
+      expect(other.warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['definedNames', 1]]);
     });
 
     // calamine issue 847: a formula that is cut, or that says something wrong, ended the process

@@ -20,7 +20,7 @@ const QUERY: u32 = 3;
 
 #[derive(Default)]
 pub struct Tables {
-    /// `["table",id,flags,range,header,totals,"name",[column...]]`, and what other records say of it:
+    /// `["table",id,flags,range,header,totals,"name",source,[column...]]`, and what other records say of it:
     /// `["look",id,"header","data","totals","border","header border","totals border"]`,
     /// `["style",id,flags,"name"]` and `["name",id,"name","comment"]`. See `column` for a column
     pub json: String,
@@ -132,7 +132,7 @@ fn table(context: &Context, bytes: &mut Bytes, out: &mut String, budget: &mut Bu
     }
     let _ = write!(out, "[\"table\",{id},{flags},[{top},{left},{bottom},{right}],{},{}", header.min(1), totals.min(1));
     text(&context.table_name(name), out);
-    out.push_str(",[");
+    let _ = write!(out, ",{source},[");
     let known = Known {
         source,
         has_header: header != 0,
@@ -165,8 +165,9 @@ struct Known {
     last: u16,
 }
 
-/// `[id,"name",function,flags,"totals","data",filter,formula,label,"header"]`. The looks are bytes. A
-/// filter, a formula and a label may be null, and a formula that is not known is 0.
+/// `[id,"name",function,flags,"totals","data",filter,formula,label,"header",query]`. The looks are
+/// bytes. A filter, a formula and a label may be null, and a formula that is not known is 0. The last
+/// one is the number of the column in the query of the table.
 ///
 /// None if it is damaged, or how many of its parts are lost
 fn column(context: &Context, bytes: &mut Bytes, table: &Known, at: u16, out: &mut String) -> Option<usize> {
@@ -233,11 +234,10 @@ fn column(context: &Context, bytes: &mut Bytes, table: &Known, at: u16, out: &mu
     } else {
         out.push_str(",null");
     }
+    let mut query = 0;
     match table.source {
         SHAREPOINT => server(bytes)?,
-        QUERY => {
-            bytes.take(4)?;
-        }
+        QUERY => query = bytes.u32()?,
         _ => {}
     }
     if table.has_header {
@@ -250,7 +250,7 @@ fn column(context: &Context, bytes: &mut Bytes, table: &Known, at: u16, out: &mu
             bytes.text()?;
         }
     }
-    out.push(']');
+    let _ = write!(out, ",{query}]");
     Some(lost)
 }
 

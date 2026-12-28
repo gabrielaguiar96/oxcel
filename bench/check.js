@@ -4,28 +4,11 @@ const assert = require('assert');
 const ExcelJS = require('exceljs');
 const cases = require('./cases');
 const others = require('./others');
+const look = require('./look');
 
 const works = {
   oxcel: async () => [require('..'), name => cases[name].run],
   ...Object.fromEntries(Object.entries(others).map(([lib, work]) => [lib, async () => [await work.load(), name => work[name]]])),
-};
-const argb = color => color && (color.argb || '').slice(-6);
-const look = async bytes => {
-  const book = new ExcelJS.Workbook();
-  await book.xlsx.load(bytes);
-  const [sheet] = book.worksheets;
-  const cell = (row, column) => sheet.getRow(row).getCell(column);
-  return {
-    rows: sheet.rowCount,
-    columns: sheet.columnCount,
-    values: [1, 2, 3, 20000].map(row => sheet.getRow(row).values.slice(1)),
-    date: cell(5, 2).numFmt,
-    money: cell(5, 5).numFmt,
-    head: [cell(1, 1).font && !!cell(1, 1).font.bold, cell(1, 1).fill && argb(cell(1, 1).fill.fgColor)],
-    widths: [1, 2, 20].map(column => Math.round(sheet.getColumn(column).width || 0)),
-    frozen: (((sheet.views || [])[0] || {}).ySplit || 0),
-    filter: sheet.autoFilter,
-  };
 };
 
 (async () => {

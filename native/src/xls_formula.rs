@@ -137,6 +137,8 @@ pub struct Context {
     pub books: Vec<Book>,
     /// a book, and its first and last sheet
     pub sheet_refs: Vec<(u16, i16, i16)>,
+    /// what the formulas of cells are about
+    pub used: Used,
     /// see `rename`: the old name in small letters, and the new one
     pub renamed: HashMap<String, String>,
     /// The names of this workbook, in small letters, that Excel has a function for: a macro may have the name `Sum`
@@ -146,11 +148,33 @@ pub struct Context {
     /// The sheets that are not in the workbook. A formula with one of them is not known, if it is that of
     /// a name: Excel repairs a file where a name has a sheet that is not there
     pub gone: HashSet<i16>,
+    /// if the file has the data of a pivot table that this can read
+    pub has_pivots: bool,
+}
+
+/// One for each sheet and each name, or none if nobody asks
+#[derive(Default)]
+pub struct Used {
+    pub sheets: Vec<std::cell::Cell<bool>>,
+    pub names: Vec<std::cell::Cell<bool>>,
+}
+
+impl Used {
+    #[inline]
+    fn mark(list: &[std::cell::Cell<bool>], at: usize) {
+        if let Some(is_used) = list.get(at) {
+            is_used.set(true);
+        }
+    }
 }
 
 impl Context {
     /// `Sheet1!`, `'My sheet'!` or `First:Last!`
     fn prefix(&self, first: i16, last: i16) -> String {
+        Used::mark(&self.used.sheets, first as usize);
+        if last != first {
+            Used::mark(&self.used.sheets, last as usize);
+        }
         prefix_of(&self.sheets, first, last, "")
     }
 
@@ -257,6 +281,7 @@ impl Context {
     }
 
     fn name(&self, number: usize) -> Result<&str> {
+        Used::mark(&self.used.names, number.wrapping_sub(1));
         number
             .checked_sub(1)
             .and_then(|at| self.names.get(at))
@@ -416,6 +441,8 @@ struct Spaces {
 
 pub struct Decoder<'c> {
     context: &'c Context,
+    /// writes a name of a formula of a pivot table
+    name: NameWriter<'c>,
     /// the cell of the formula: the references of a shared formula start from it
     anchor: (u16, u16),
     /// the formula of a name, where a cell without a sheet is one of the sheet that uses the name: `!A1`
@@ -427,26 +454,66 @@ pub struct Decoder<'c> {
     work: usize,
     /// the sheets of another workbook, if the formula is there
     outside: Option<&'c [String]>,
+    /// how many rows and columns away the formula is from the cell that it was written for
+    moved: (u16, u16),
+    /// the operands that are a whole row or column of a label, until something says which cell it is
+    labels: Vec<Label>,
+}
+
+/// In a formula of Excel 97 to 2003 the words over a column, or next to a row, may be its name
+struct Label {
+    /// where it is in the text
+    start: usize,
+    is_col: bool,
+    cell: Cell,
 }
 
 /// `extra` is what comes after the tokens: the values of the array constants
 pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
-    read(context, None, tokens, extra, anchor, false).map(|(text, _)| text)
+    read(context, None, tokens, extra, anchor, (0, 0), false, &no_name).map(|(text, _)| text)
 }
 
-/// The same, and what is left of `extra`
+/// The formula of the cell `from`, as it would be in the cell `to`
+pub fn decode_copy(context: &Context, tokens: &[u8], extra: &[u8], from: (u16, u16), to: (u16, u16)) -> Result<String> {
+    let moved = (to.0.wrapping_sub(from.0), to.1.wrapping_sub(from.1));
+    read(context, None, tokens, extra, to, moved, false, &no_name).map(|(text, _)| text)
+}
+
+/// The same as `decode`, and what is left of `extra`
 pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor: (u16, u16)) -> Result<(String, &'e [u8])> {
-    read(context, None, tokens, extra, anchor, false)
+    read(context, None, tokens, extra, anchor, (0, 0), false, &no_name)
 }
 
-/// The same for a name. Excel repairs a file where a cell in it says no sheet
+/// The same as `decode` for a name. Excel repairs a file where a cell in it says no sheet
 pub fn decode_name(context: &Context, tokens: &[u8], extra: &[u8]) -> Result<String> {
-    read(context, None, tokens, extra, (0, 0), true).map(|(text, _)| text)
+    read(context, None, tokens, extra, (0, 0), (0, 0), true, &no_name).map(|(text, _)| text)
+}
+
+/// The name of a field or of an item in a formula of a pivot table
+pub fn push_pivot_name(name: &str, out: &mut String) {
+    if needs_quotes(name) {
+        let _ = write!(out, "'{}'", name.replace('\'', "''"));
+    } else {
+        out.push_str(name);
+    }
+}
+
+/// Writes the name with a number, or gives None if it is not known. Only the names that a formula uses are
+/// written, for a small file may have many of them, and each may be long
+pub type NameWriter<'n> = &'n dyn Fn(usize, &mut String) -> Option<()>;
+
+fn no_name(_: usize, _: &mut String) -> Option<()> {
+    None
+}
+
+/// A formula of a field or of an item in a pivot table
+pub fn decode_pivot(context: &Context, tokens: &[u8], name: NameWriter) -> Result<String> {
+    read(context, None, tokens, &[], (0, 0), (0, 0), false, name).map(|(text, _)| text)
 }
 
 /// The formula of a name of another workbook, that has these sheets
 pub fn decode_outside(context: &Context, sheets: &[String], tokens: &[u8]) -> Result<String> {
-    read(context, Some(sheets), tokens, &[], (0, 0), true).map(|(text, _)| text)
+    read(context, Some(sheets), tokens, &[], (0, 0), (0, 0), true, &no_name).map(|(text, _)| text)
 }
 
 fn read<'e>(
@@ -455,11 +522,16 @@ fn read<'e>(
     tokens: &[u8],
     extra: &'e [u8],
     anchor: (u16, u16),
+    moved: (u16, u16),
     is_name: bool,
+    name: NameWriter,
 ) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
         outside,
+        moved,
+        labels: Vec::new(),
         context,
+        name,
         anchor,
         is_name,
         out: String::with_capacity(tokens.len() * 2),
@@ -474,7 +546,7 @@ fn read<'e>(
             return Err(Why::Unknown);
         }
     }
-    if decoder.stack.len() != 1 || decoder.out.is_empty() {
+    if decoder.stack.len() != 1 || decoder.out.is_empty() || !decoder.labels.is_empty() {
         return Err(Why::Unknown);
     }
     Ok((decoder.out, extra.0))
@@ -539,7 +611,10 @@ impl Decoder<'_> {
                 const OPERATORS: [&str; 15] =
                     ["+", "-", "*", "/", "^", "&", "<", "<=", "=", ">=", ">", "<>", " ", ",", ":"];
                 let at = self.stack.pop().ok_or(Why::Unknown)?;
-                self.last()?;
+                let first = self.last()?;
+                if id == 0x0f && self.cross(first, at) {
+                    return Ok(());
+                }
                 let mut text = std::mem::take(&mut self.spaces.token);
                 text.push_str(OPERATORS[usize::from(id - 3)]);
                 self.insert(at, &text);
@@ -570,6 +645,7 @@ impl Decoder<'_> {
                 let text = self.text(tokens, count)?;
                 push_text(&text, &mut self.out);
             }
+            0x18 if is_biff8 => self.label(tokens, extra)?,
             0x19 => self.attribute(tokens)?,
             0x1c => {
                 self.operand();
@@ -694,6 +770,70 @@ impl Decoder<'_> {
         self.out.push(')');
     }
 
+    /// Words in place of a reference. Excel 2007 puts the reference there when it opens the file
+    fn label(&mut self, tokens: &mut Tokens, extra: &mut Tokens) -> Result<()> {
+        let kind = tokens.u8()?;
+        if kind == 0x1d {
+            // a field or an item, in a formula of a pivot table
+            let at = tokens.u32()? as usize;
+            self.operand();
+            return (self.name)(at, &mut self.out).ok_or(Why::Unknown);
+        }
+        let mut cell = self.cell(tokens, false)?;
+        // one of the flags is that the words have quotes, and the other is for the row and the column
+        let mut is_relative = cell.flags & ROW_RELATIVE != 0;
+        if matches!(kind, 0x0b | 0x0d | 0x0f) {
+            // more than one cell has the words, and the last one is next to the data
+            let count = extra.u32()?;
+            is_relative = count >> 31 != 0;
+            let bytes = extra.take(((count & 0x3fff_ffff) as usize).checked_mul(4).ok_or(Why::Unknown)?)?;
+            let last = bytes.len().checked_sub(4).ok_or(Why::Unknown)?;
+            cell = self.cell(&mut Tokens(&bytes[last..]), false)?;
+        }
+        cell.flags = if is_relative { ROW_RELATIVE | COL_RELATIVE } else { 0 };
+        match kind {
+            // the reference comes next
+            0x0a | 0x0b => {}
+            // the words are gone
+            0x01 | 0x10 => {
+                self.operand();
+                self.out.push_str("#REF!");
+            }
+            // the cell in the row or in the column of the formula
+            0x06 | 0x07 | 0x0f => {
+                self.operand();
+                if kind == 0x06 {
+                    self.push_cell(Cell { col: self.anchor.1, flags: cell.flags | COL_RELATIVE, ..cell });
+                } else {
+                    self.push_cell(Cell { row: self.anchor.0, flags: cell.flags | ROW_RELATIVE, ..cell });
+                }
+            }
+            0x02 | 0x03 | 0x0d => {
+                self.operand();
+                self.labels.push(Label { start: self.last()?, is_col: kind != 0x02, cell });
+            }
+            _ => return Err(Why::Unknown),
+        }
+        Ok(())
+    }
+
+    /// The cell where the row and the column of two labels are both, if these operands are labels
+    fn cross(&mut self, first: usize, second: usize) -> bool {
+        let [.., one, two] = &self.labels[..] else {
+            return false;
+        };
+        // with something around one of them it is another thing
+        let is_alone = self.out[first..].trim().is_empty();
+        if !is_alone || one.start != first || two.start != second || one.is_col == two.is_col {
+            return false;
+        }
+        let (row, col) = if one.is_col { (two.cell, one.cell) } else { (one.cell, two.cell) };
+        self.labels.truncate(self.labels.len() - 2);
+        self.spaces.token.clear();
+        self.push_cell(Cell { row: row.row, col: col.col, flags: (row.flags & ROW_RELATIVE) | (col.flags & COL_RELATIVE) });
+        true
+    }
+
     fn text(&self, tokens: &mut Tokens, count: usize) -> Result<String> {
         if !self.context.is_biff8 {
             return self.context.page.decode(tokens.take(count)?).ok_or(Why::Unknown);
@@ -736,7 +876,7 @@ impl Decoder<'_> {
 
     /// `name` is empty if it is the first argument
     fn call(&mut self, name: &str, count: usize) -> Result<()> {
-        if name == "GETPIVOTDATA" && !self.is_name {
+        if name == "GETPIVOTDATA" && !self.is_name && !self.context.has_pivots {
             return Err(Why::Pivot);
         }
         let first = self.stack.len().checked_sub(count).ok_or(Why::Unknown)?;
@@ -755,6 +895,10 @@ impl Decoder<'_> {
             .map(|(from, to)| arguments.get(from - start..to - start).unwrap_or(""));
         if name.is_empty() {
             let name = list.next().ok_or(Why::Unknown)?.trim_start();
+            // Excel does not open a file with this
+            if name.starts_with('#') {
+                return Err(Why::Unknown);
+            }
             // so that Excel does not take its own function, which may want other arguments
             if !self.context.like_functions.is_empty() && self.context.like_functions.contains(&name.to_lowercase()) {
                 self.out.push_str("_xludf.");
@@ -795,6 +939,12 @@ impl Decoder<'_> {
         }
         if is_offset && flags & COL_RELATIVE != 0 {
             col = self.anchor.1.wrapping_add(col) & 0xff;
+        }
+        if !is_offset && flags & ROW_RELATIVE != 0 {
+            row = row.wrapping_add(self.moved.0) & if is_biff8 { 0xffff } else { 0x3fff };
+        }
+        if !is_offset && flags & COL_RELATIVE != 0 {
+            col = col.wrapping_add(self.moved.1) & 0xff;
         }
         Cell { row, col, flags }
     }
@@ -947,8 +1097,16 @@ impl Decoder<'_> {
 
     /// an array constant: {1,2;3,4}
     fn array(&mut self, extra: &mut Tokens) -> Result<()> {
-        let cols = usize::from(extra.u8()?) + 1;
-        let rows = usize::from(extra.u16()?) + 1;
+        let (cols, rows) = (usize::from(extra.u8()?), usize::from(extra.u16()?));
+        let (cols, rows) = if self.context.is_biff8 {
+            (cols + 1, rows + 1)
+        } else {
+            // Excel 5.0 has how many there are, and 256 do not fit
+            (if cols == 0 { 256 } else { cols }, rows)
+        };
+        if rows == 0 {
+            return Err(Why::Unknown);
+        }
         self.out.push('{');
         for i in 0..rows * cols {
             if i > 0 {

@@ -43,7 +43,14 @@ export async function load(node: Buffer, bytes: Uint8Array, array: ArrayBuffer) 
   const own: ExcelBuffer = written;
   const plain: ArrayBuffer = written;
   const copy: Buffer = Buffer.from(written);
-  return [own, plain, copy, written.byteLength];
+
+  // it is a Buffer of Node
+  const view: Uint8Array = written;
+  const csv: Buffer = await workbook.csv.writeBuffer();
+  const all: Buffer = Buffer.concat([written, csv]);
+  fs.writeFileSync('b.xlsx', written);
+  const text: string = written.toString('base64') + written[0] + written.readUInt32LE(0);
+  return [own, plain, copy, written.byteLength, view, all, text];
 }
 
 export function images(node: Buffer, bytes: Uint8Array, array: ArrayBuffer) {
@@ -109,13 +116,26 @@ export function sheet(range: Range) {
 
   const cell = worksheet.getCell('A1');
   cell.note = {texts: [{text: 'note'}], author: 'me', size: {width: 200, height: 100}};
-  return [type, columns, parseInt(cell.col, 10), Number(cell.row)];
+  // the number of the column is a number, and ExcelJS has `string` in its types
+  const next: number = cell.col + cell.fullAddress.col;
+  return [type, columns, parseInt(cell.col, 10), Number(cell.row), next, cell.row === 1];
 }
 
 export async function streams() {
-  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx')});
+  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx'), date1904: true});
   writer.stream.on('error', () => undefined);
   writer.addWorksheet('one').addRow([1]).commit();
+  // with this type, what does not work in a stream is an error
+  const sheet: stream.xlsx.WorksheetWriter = writer.addWorksheet('two');
+  sheet.columns = [{key: 'a', width: 9}];
+  sheet.addRows([[1], {a: 2}]);
+  sheet.eachRow((row, number) => row.number === number);
+  sheet.addChart({type: 'pie', data: 'A1:B3'}, 'D2');
+  // @ts-expect-error
+  sheet.insertRow(1, []);
+  // @ts-expect-error
+  sheet.addTable({name: 'Table', ref: 'A1', columns: [], rows: []});
+  sheet.commit();
   await writer.commit();
   await workbook.xlsx.write(fs.createWriteStream('b.xlsx'));
   await workbook.xlsx.read(fs.createReadStream('b.xlsx'));
@@ -173,6 +193,8 @@ export function charts(): Array<Chart | FileChart> {
   const options: ChartOptions = {type: 'pie', data: 'Sales', labels: {percent: true}, legend: 'right'};
   // the font and the color of a cell are good for a chart
   options.font = worksheet.getCell('A1').font;
+  const {name = 'Calibri'} = worksheet.getCell('A1').effectiveFont;
+  worksheet.getCell('A1').font = {...worksheet.getCell('A1').effectiveFont, name, bold: true};
   const chart: Chart = worksheet.addChart(options, {tl: {col: 1, row: 1}, ext: {width: 480, height: 288}});
   chart.options = {...chart.options, title: 'New'};
   const row: number = chart.range.tl.row;
@@ -200,7 +222,7 @@ export function charts(): Array<Chart | FileChart> {
   panel.chart.options = {...panel.chart.options, title: 'New'};
   workbook.chartsheets.forEach(sheet => workbook.removeChartsheet(sheet));
   worksheet.getCharts().forEach(own => {
-    if (own.isFromFile) {
+    if (own.isFromFile === true) {
       const cells: string | undefined = own.series[0].values;
       return [own.type === 'waterfall', own.type === 'column', own.title, own.range && own.range.tl.col, cells];
     }

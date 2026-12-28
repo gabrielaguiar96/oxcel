@@ -1,9 +1,11 @@
 {
   "private": true,
-  "description": "What oxcel is compared with",
+  "description": "What oxcel is compared with, and the browsers",
   "dependencies": {
     "documonster": "0.36.0",
+    "esbuild": "0.28.2",
     "exceljs": "4.4.0",
-    "hucre": "1.4.0"
+    "hucre": "1.4.0",
+    "playwright-core": "1.66.1"
   }
 }

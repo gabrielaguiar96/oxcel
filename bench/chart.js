@@ -1,6 +1,6 @@
 // Draws docs/benchmark-light.svg and docs/benchmark-dark.svg, and writes the tables of the README:
 //   node bench/chart.js
-// from bench/results: a folder for each machine, with the results of Node and of Bun
+// from bench/results: a folder for each machine, with the results of Node, of Bun and of the browsers
 const fs = require('fs');
 const path = require('path');
 
@@ -8,7 +8,7 @@ const folder = path.join(__dirname, 'results');
 const machines = fs
   .readdirSync(folder)
   .filter(name => !name.includes('.'))
-  .map(name => ['node', 'bun'].map(runtime => JSON.parse(fs.readFileSync(path.join(folder, name, `${runtime}.json`)))));
+  .map(name => ['node', 'bun', 'browser'].map(runtime => JSON.parse(fs.readFileSync(path.join(folder, name, `${runtime}.json`)))));
 // the machine in the middle, by the gain in the formatted export with Node
 const gain = ([{results: rows}]) => {
   const {exceljs, oxcel} = rows.find(row => row.case === 'export');
@@ -16,7 +16,7 @@ const gain = ([{results: rows}]) => {
 };
 machines.sort((x, y) => gain(x) - gain(y));
 machines.forEach(machine => console.log(machine[0].system, gain(machine).toFixed(1)));
-const [onNode, onBun] = machines[machines.length >> 1];
+const [onNode, onBun, onBrowsers] = machines[machines.length >> 1];
 const results = [...onNode.results, ...onBun.results];
 const NAMES = {generate: 'Write plain values', export: 'Write a formatted export', read: 'Read every cell'};
 const RUNTIMES = {node: 'Node', bun: 'Bun'};
@@ -110,10 +110,21 @@ const others = [
     lib => `| ${LIBS[lib]}${lib === 'oxcel' ? '' : ` ${versions[lib]}`} | ${onNode.results.map(row => `${seconds(row[lib].warm)} | ${row[lib].peak} MB`).join(' | ')} |`
   ),
 ].join('\n');
+// with the least time of each line in bold
+const BROWSERS = {chromium: 'Chromium', firefox: 'Firefox', webkit: 'WebKit (Safari)'};
+const browsers = [
+  `| | | ${Object.keys(LIBS).map(lib => (lib === 'oxcel' ? 'oxcel' : `${LIBS[lib]} ${onBrowsers.versions[lib]}`)).join(' | ')} |`,
+  `| ---${' | ---'.repeat(Object.keys(LIBS).length + 1)} |`,
+  ...onBrowsers.results.map(row => {
+    const least = Math.min(...Object.keys(LIBS).map(lib => row[lib].warm));
+    const cells = Object.keys(LIBS).map(lib => (row[lib].warm === least ? `**${seconds(least)}**` : seconds(row[lib].warm)));
+    return `| ${BROWSERS[row.browser]} ${row.version.split('.')[0]} | ${NAMES[row.case]} | ${cells.join(' | ')} |`;
+  }),
+].join('\n');
 
 const readme = path.join(__dirname, '../README.md');
 let text = fs.readFileSync(readme, 'utf8');
-Object.entries({table, others}).forEach(([name, content]) => {
+Object.entries({table, others, browsers}).forEach(([name, content]) => {
   const place = new RegExp(`(<!-- ${name} -->\\n)[^]*(<!-- /${name} -->)`);
   if (!place.test(text)) throw new Error(`the README has no place for ${name}`);
   text = text.replace(place, (_, start, end) => `${start}${content}\n${end}`);

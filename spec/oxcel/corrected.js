@@ -190,7 +190,23 @@ const correct = load => {
   });
 
   // number formats: what is a text, what is a date, and the ones of some languages
-  Object.assign(load('utils/utils'), {isDateFmt: utils.isDateFmt, parseIsoDate: utils.parseIsoDate});
+  // The first days of 1900 depend on the format. The original asks if it is one of dates just before it
+  // makes a date, and a cell is written with its own
+  let numFmt = utils.DATE_FORMAT;
+  Object.assign(load('utils/utils'), {
+    parseIsoDate: utils.parseIsoDate,
+    isDateFmt(format) {
+      numFmt = format;
+      return utils.isDateFmt(format);
+    },
+    excelToDate: (value, date1904) => utils.toDate(value, date1904, numFmt),
+    dateToExcel: (value, date1904) => utils.toNumber(value, date1904, numFmt),
+  });
+  replace(cell, 'render', render => function(xmlStream, model) {
+    numFmt = (model.style && model.style.numFmt) || utils.DATE_FORMAT;
+    render.call(this, xmlStream, model);
+    numFmt = utils.DATE_FORMAT;
+  });
   const Format = load('xlsx/xform/style/numfmt-xform');
   Format.getDefaultFmtCode = NumFmtXform.getDefaultFmtCode;
   Format.prototype.parseOpen = NumFmtXform.prototype.parseOpen;

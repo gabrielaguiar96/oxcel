@@ -16,15 +16,19 @@ use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
+use crate::xls_embedded::{count_copies, Stores};
 use crate::xls_formula::{self as formula, error_text, Context, Why};
 use crate::xls_links::Links;
 use crate::xls_macros;
 use crate::xls_password;
+use crate::xls_pivots::{self, Cache, Sources, Views};
 use crate::xls_props;
+use crate::xls_queries::{self as queries, Queries};
 use crate::xls_records::{is_impossible, is_of_cells, is_strange, least, size_of, Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_tables::Tables;
 use crate::xls_text::{hex, quote, CodePage};
+use crate::xls_views;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
@@ -54,6 +58,8 @@ pub struct Workbook {
     pub sheets: Vec<Sheet>,
     /// the pictures that the shapes use
     pub media: Vec<Medium>,
+    /// the data of the pivot tables
+    pub caches: Vec<Cache>,
     /// a package, as in MS-XLS 2.4.326, or nothing
     pub theme: Vec<u8>,
     /// what an .xlsm has as `vbaProject.bin`, or nothing
@@ -83,7 +89,7 @@ pub struct Sheet {
     pub links: Vec<u32>,
 }
 
-fn damaged<T>(what: &str) -> Result<T> {
+pub fn damaged<T>(what: &str) -> Result<T> {
     Err(Fail::Damaged(Box::new(Damage {
         what: what.to_string(),
         ..Damage::default()
@@ -157,7 +163,7 @@ impl NotRead {
     }
 
     /// What is damaged is left out, and the rest of the file is there
-    fn or<T>(&mut self, result: Result<T>, what: &'static str) -> Result<Option<T>> {
+    pub fn or<T>(&mut self, result: Result<T>, what: &'static str) -> Result<Option<T>> {
         match result {
             Ok(value) => Ok(Some(value)),
             Err(Fail::Damaged(_)) => {
@@ -178,7 +184,7 @@ impl NotRead {
 }
 
 /// adds `,"name":[1,2]`
-fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIterator<Item = T>) {
+pub fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIterator<Item = T>) {
     let _ = write!(out, ",\"{name}\":[");
     for (i, number) in numbers.into_iter().enumerate() {
         let _ = write!(out, "{}{number}", if i > 0 { "," } else { "" });
@@ -186,7 +192,7 @@ fn list<T: std::fmt::Display>(out: &mut String, name: &str, numbers: impl IntoIt
     out.push(']');
 }
 
-fn words<'r>(record: &'r Record, count: usize) -> impl Iterator<Item = u16> + 'r {
+pub fn words<'r>(record: &'r Record, count: usize) -> impl Iterator<Item = u16> + 'r {
     (0..count).map_while(|i| record.u16(i * 2))
 }
 
@@ -233,11 +239,17 @@ struct Globals<'a> {
     doubts: HashSet<u32>,
     is_bare: bool,
     drawings: Vec<u8>,
+    /// the same for the pictures of the headers, that have numbers of their own
+    header_drawings: Vec<u8>,
     /// a package with the theme of Excel 2007
     theme: Vec<u8>,
+    pivots: Sources<'a>,
     meta: String,
 }
 
+/// a picture of a header or footer: MS-XLS 2.4.138
+const HEADER_PICTURE: u16 = 0x0866;
+const HEADER_START: usize = 14;
 const NO_TABLE: &str = "The .xls file is from a Chinese, Japanese or Korean Excel 5.0 or 95, and oxcel does not know its characters. Save it with a newer program and try again";
 
 impl Context {
@@ -486,9 +498,11 @@ fn workbook(
         } else if MACROS.iter().any(|name| is_folder(container, name)) {
             globals.not_read.add("macros", 1);
         }
+        globals.not_read.add("externalDocuments", count_copies(container));
         attached = xls_props::attached(container, budget)?;
         globals.not_read.add("properties", container.others.iter().filter(|(_, bytes)| bytes.is_empty()).count());
     }
+    let stores = Stores::new(container);
     let mut sheets = Vec::new();
     // each sheet has a part of the stream for itself. If they say something else, the same bytes
     // could be read again for each of many thousands of sheets
@@ -503,6 +517,13 @@ fn workbook(
     if is_lost(globals.end) {
         return Ok(None);
     }
+    // the names of those that are not read, for the formulas about them
+    let mut gone = String::new();
+    // for the same: most workbooks have only worksheets, and need no list
+    if bounds.iter().any(|bound| bound.kind != 0 || is_dialog(stream, bound)) {
+        globals.context.used.sheets.resize(globals.context.sheets.len(), Default::default());
+        globals.context.used.names.resize(globals.context.names.len(), Default::default());
+    }
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
             0..=2 => {}
@@ -510,6 +531,9 @@ fn workbook(
             _ if !is_careful => return Ok(None),
             _ => {
                 globals.not_read.add("macroSheets", 1);
+                gone.push(if gone.is_empty() { '[' } else { ',' });
+                quote(&globals.context.sheets[index], &mut gone);
+                budget.spend(globals.context.sheets[index].len())?;
                 continue;
             }
         }
@@ -517,7 +541,7 @@ fn workbook(
         if only.is_some_and(|only| !only.contains(&(index as u32))) {
             if bound.kind == 0 && !is_dialog(stream, bound) {
                 let mut records = Records::new(&NO_SHEET, 0, true);
-                sheets.push(sheet(&mut globals, &mut records, index, bound, limits, None, budget)?);
+                sheets.push(sheet(&mut globals, &stores, &mut records, index, bound, limits, None, budget)?);
             }
             continue;
         }
@@ -525,16 +549,21 @@ fn workbook(
         let mut records = Records::new(stream, at, globals.context.is_biff8);
         let is_guess = container.is_none_or(|container| !container.is_whole);
         let mut lost = may_lack.then(|| Lost { is_guess, ..Lost::default() });
-        let result = sheet(&mut globals, &mut records, index, bound, limits, lost.as_mut(), budget);
+        // those of a sheet with macros do not count
+        let of_others = (bound.kind != 0).then(|| std::mem::take(&mut globals.context.used));
+        let result = sheet(&mut globals, &stores, &mut records, index, bound, limits, lost.as_mut(), budget);
         let sheet = match result {
             // nobody knows what the rest of it is
             Err(Fail::Damaged(_)) if may_lack => {
                 let mut lost = Lost { others: 1, ..Lost::default() };
                 let mut empty = Records::new(&NO_SHEET, 0, true);
-                sheet(&mut globals, &mut empty, index, bound, limits, Some(&mut lost), budget)?
+                sheet(&mut globals, &stores, &mut empty, index, bound, limits, Some(&mut lost), budget)?
             }
             result => result.map_err(|fail| in_sheet(fail, &globals.context.sheets[index], at, &records))?,
         };
+        if let Some(used) = of_others {
+            globals.context.used = used;
+        }
         if is_lost(records.at) {
             return Ok(None);
         }
@@ -547,15 +576,41 @@ fn workbook(
         return error("The .xls file has no sheet that oxcel can read");
     }
 
+    let caches = std::mem::take(&mut globals.pivots).read(&globals.context, container, budget)?;
     let kinds = (0..=i16::MAX).zip(&bounds);
     globals.context.gone = kinds.filter(|(_, bound)| !matches!(bound.kind, 0..=2)).map(|(index, _)| index).collect();
     let mut meta = std::mem::take(&mut globals.meta);
+    let used = std::mem::take(&mut globals.context.used);
+    if !used.sheets.is_empty() {
+        for (key, list, texts) in [
+            ("usedSheets", used.sheets, &globals.context.sheets),
+            ("usedNames", used.names, &globals.context.names),
+        ] {
+            let _ = write!(meta, ",\"{key}\":[");
+            let mut comma = "";
+            for (_, text) in list.iter().zip(texts).filter(|(is_used, _)| is_used.get()) {
+                budget.spend(text.len() + 3)?;
+                meta.push_str(comma);
+                quote(text, &mut meta);
+                comma = ",";
+            }
+            meta.push(']');
+        }
+    }
     names(&mut globals, budget, &mut meta)?;
-    let media = drawing::media(&globals.drawings, budget)?;
+    let mut media = drawing::media(&globals.drawings, false, budget)?;
+    // the pictures of the headers come after the others
+    let _ = write!(meta, ",\"pictures\":{}", media.len());
+    media.append(&mut drawing::media(&globals.header_drawings, true, budget)?);
     if drawing::is_cut(&globals.drawings) {
         globals.not_read.add("images", 1);
     }
     globals.not_read.json(&mut meta);
+    if !gone.is_empty() {
+        meta.push_str(",\"goneSheets\":");
+        meta.push_str(&gone);
+        meta.push(']');
+    }
     if may_lack && container.is_none_or(|container| !container.is_whole) {
         meta.push_str(",\"lacksParts\":true");
     }
@@ -585,6 +640,7 @@ fn workbook(
         runs: globals.runs,
         sheets,
         media,
+        caches,
         theme: globals.theme,
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
@@ -741,10 +797,12 @@ fn globals<'a>(
             of_sheets: HashSet::new(),
             books: Vec::new(),
             sheet_refs: Vec::new(),
+            used: formula::Used::default(),
             renamed: HashMap::new(),
             like_functions: HashSet::new(),
             renamed_sheets: HashMap::new(),
             gone: HashSet::new(),
+            has_pivots: false,
         },
         bounds: Vec::new(),
         end: 0,
@@ -758,13 +816,17 @@ fn globals<'a>(
         doubts: HashSet::new(),
         is_bare,
         drawings: Vec::new(),
+        header_drawings: Vec::new(),
         theme: Vec::new(),
+        pivots: Sources::default(),
         meta: format!("{{\"biff8\":{is_biff8}"),
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
+    let mut connections = String::new();
     let mut looks = Looks::default();
     let mut links = Links::default();
     let mut own_looks = String::new();
+    let mut own_views = String::new();
     let mut names = Vec::new();
     let mut formats_in_doubt = Doubts::default();
     let mut previous = (0, 0);
@@ -810,6 +872,12 @@ fn globals<'a>(
                 let _ = write!(g.meta, ",\"country\":{}", r.u16(0).unwrap_or(0));
             }
             0x003d => list(&mut g.meta, "window", words(&r, 7)),
+            // the numbers that the views have for the sheets
+            0x013d => list(&mut g.meta, "sheetIds", words(&r, r.data.len() / 2)),
+            0x01a9 => match xls_views::of_workbook(&g.context, &r, &mut own_views, budget) {
+                Some(result) => result?,
+                None => g.not_read.add("customViews", 1),
+            },
             0x0012 | 0x0013 | 0x0019 => {
                 let name = match r.kind {
                     0x0012 => "protect",
@@ -986,7 +1054,10 @@ fn globals<'a>(
                 let book = links.book(&g.context, &r, budget)?;
                 g.context.books.push(book);
             }
-            0x0023 => links.name(&mut g.context, &r, budget)?,
+            0x0023 => {
+                let is_whole = links.name(&mut g.context, &r, budget)?;
+                g.not_read.add("externalValues", usize::from(!is_whole));
+            }
             0x0059 => links.sheet(&g.context, &r),
             0x005a => {
                 let is_whole = links.cells(&g.context, &r, budget)?;
@@ -1020,6 +1091,12 @@ fn globals<'a>(
                 // the pictures are counted when they come out
                 continue;
             }
+            HEADER_PICTURE => {
+                let bytes = r.whole(HEADER_START);
+                budget.spend(bytes.len())?;
+                g.header_drawings.extend_from_slice(&bytes);
+                continue;
+            }
             0x00fc => match strings(&mut g, &r, budget) {
                 // where the first wrong one is, nobody knows
                 Err(Fail::Damaged(_)) if may_lack => {
@@ -1029,7 +1106,21 @@ fn globals<'a>(
                 }
                 result => result?,
             },
+            kind if is_biff8 && Sources::is_part(kind) => {
+                g.pivots.add(r, budget)?;
+                continue;
+            }
             0x088f => g.not_read.add("tableStyles", 1),
+            0x0876 => {
+                match queries::connection(&r, budget)? {
+                    Some(text) => {
+                        separate(&mut connections);
+                        connections.push_str(&text);
+                    }
+                    None => g.not_read.add("connections", 1),
+                }
+                continue;
+            }
             _ => {}
         }
         if is_cut(&r, is_biff8) {
@@ -1039,6 +1130,7 @@ fn globals<'a>(
         budget.spend(r.data.len() * 3)?;
     }
     g.end = records.at;
+    g.context.has_pivots = !g.pivots.is_empty();
     if has_other_dates && !has_dates {
         return damaged("the first year of its dates is not there");
     }
@@ -1065,9 +1157,10 @@ fn globals<'a>(
     g.context.find_names_of_sheets();
     g.context.rename_sheets();
     Links::count_lost(&g.context.books, &mut g.not_read);
+    let _ = write!(g.meta, ",\"connections\":[{connections}]");
     g.meta.push_str(",\"links\":");
     links.json(&mut g.meta);
-    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}]", looks.json());
+    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}],\"views\":[{own_views}]", looks.json());
     style_names(&names, &mut g.meta);
     let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
     Ok(g)
@@ -1268,7 +1361,7 @@ fn font(context: &Context, r: &Record, out: &mut String) -> Result<()> {
 /// that fills its lines, and which parts are not those of the style with a name
 fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     let (font, format, flags) = (r.u16(0)?, r.u16(2)?, r.u16(4)?);
-    let numbers: [u32; 23] = if is_biff8 {
+    let numbers: [u32; 24] = if is_biff8 {
         let (align, more) = (u32::from(r.u16(6)?), u32::from(r.u8(8)?));
         let (a, b, c) = (r.u32(10)?, r.u32(14)?, u32::from(r.u16(18)?));
         [
@@ -1295,6 +1388,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             c >> 7 & 127,
             align >> 7 & 1,
             u32::from(r.u8(9)?) >> 2,
+            c >> 14 & 1,
         ]
     } else {
         let align = u32::from(r.u16(6)?);
@@ -1323,6 +1417,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             a >> 7 & 127,
             align >> 7 & 1,
             align >> 10 & 63,
+            0,
         ]
     };
     let _ = write!(out, "[{font},{format},{flags}");
@@ -1456,6 +1551,8 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         match text {
             // one of VBA needs no name: all of it is in the project
             _ if name.flags & 4 != 0 => meta.push('0'),
+            // a word that a formula has and that is the name of nothing
+            _ if name.tokens.is_empty() && name.flags & 14 == 0 => meta.push_str("\"\""),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
         }
@@ -1508,6 +1605,11 @@ struct Group<'a> {
 impl Group<'_> {
     fn has(&self, row: u16, col: u16) -> bool {
         (self.first.0..=self.last.0).contains(&row) && (self.first.1..=self.last.1).contains(&col)
+    }
+
+    /// an array of only one cell
+    fn is_one(&self) -> bool {
+        self.is_array && self.first == self.last
     }
 }
 
@@ -1678,6 +1780,7 @@ fn several<'a>(r: &Record<'a>, size: usize) -> Result<(u16, u16, &'a [u8])> {
 
 fn sheet<'a>(
     g: &mut Globals,
+    stores: &Stores,
     records: &mut Records<'a>,
     index: usize,
     bound: &Bound,
@@ -1723,14 +1826,18 @@ fn sheet<'a>(
     // the formula whose text comes in the next record
     let mut waits: Option<usize> = None;
     let mut drawing = Drawing::default();
+    let mut header = Drawing::default();
     let mut background = None;
     let mut printer = Vec::new();
     let mut notes = Notes::default();
     let mut rules = Rules::default();
     let mut filters = Filters::default();
     let mut extras = Extras::default();
+    let mut data_tables: HashMap<(u16, u16), DataTable> = HashMap::new();
     let mut tables = Tables::default();
-    let mut is_other_view = false;
+    let mut queries = Queries::default();
+    let mut pivots = Views::default();
+    let mut views = xls_views::Views::default();
     // a chart in the sheet has records of its own
     let mut depth = 0;
     let mut chart = Chart::default();
@@ -1743,7 +1850,7 @@ fn sheet<'a>(
     let mut trail: VecDeque<(usize, usize)> = VecDeque::new();
     loop {
         // most records are these, and nothing below is about them
-        while lost.is_none() && gap.is_none() && depth == 0 && !is_other_view && !is_chart {
+        while lost.is_none() && gap.is_none() && depth == 0 && !views.is_open() && !is_chart {
             let Some(r) = records.plain() else {
                 break;
             };
@@ -1777,6 +1884,10 @@ fn sheet<'a>(
                 trail.pop_front();
             }
         }
+        // the same things once more, for a view that a user made
+        if depth == 0 && views.add(&g.context, &r, &mut media, &mut not_read, budget)? {
+            continue;
+        }
         if is_chart && depth == 0 && chart.add(&g.context, &r, budget)? {
             continue;
         }
@@ -1784,7 +1895,7 @@ fn sheet<'a>(
             if depth == 1 && !chart.add(&g.context, &r, budget)? {
                 let result = match r.kind {
                     0x00ec => inner.add(&r, budget),
-                    0x005d => inner.object(&g.context, &r, budget),
+                    0x005d => inner.object(&g.context, &r, &Stores::default(), &mut media, budget),
                     0x01b6 => inner.text(&g.context, &r, budget),
                     COORDINATES => inner.old.points(&r, budget),
                     IMAGE => inner.old.image(&r, &mut media, budget).map(|_| ()),
@@ -1808,7 +1919,7 @@ fn sheet<'a>(
                         }
                         separate(&mut charts);
                         let mut inner = std::mem::take(&mut inner);
-                        let shapes = inner.json(&mut media, budget)?;
+                        let shapes = inner.json(&Stores::default(), &mut media, budget)?;
                         // what is about shapes that are not there
                         if shapes == "[]" {
                             not_read.add("shapes", inner.count());
@@ -1828,17 +1939,6 @@ fn sheet<'a>(
                 }
                 _ => {}
             }
-            continue;
-        }
-        // the same things once more, for a view that a user made
-        if matches!(r.kind, 0x01aa | 0x01ab) {
-            if r.kind == 0x01aa {
-                not_read.add("customViews", 1);
-            }
-            is_other_view = r.kind == 0x01aa;
-            continue;
-        }
-        if is_other_view && r.kind != EOF {
             continue;
         }
         let before = std::mem::replace(&mut previous, r.kind);
@@ -1976,8 +2076,6 @@ fn sheet<'a>(
             0x0207 => {
                 if let Some(at) = waits.take() {
                     let text = g.context.string(&mut r.reader(0), false)?;
-                    // the reader of the rows decodes this once more
-                    let text = if text.contains('&') { text.replace('&', "&amp;") } else { text };
                     cells.values[at] = budget.push(&mut strings, &text)?;
                     cells.types[at] = RESULT | FORMULA;
                 } else if cells.types.last().is_none_or(|kind| kind & FORMULA == 0) {
@@ -2005,7 +2103,15 @@ fn sheet<'a>(
                 }
                 groups.push(group);
             }
-            0x0236 => not_read.add("dataTables", 1),
+            0x0236 => match data_table(&r) {
+                Some((first, table)) => {
+                    budget.spend(LINK_SIZE)?;
+                    if data_tables.insert(first, table).is_some() {
+                        not_read.add("dataTables", 1);
+                    }
+                }
+                None => not_read.add("dataTables", 1),
+            },
 
             // rows and columns
             0x0208 => {
@@ -2063,47 +2169,14 @@ fn sheet<'a>(
                     }
                 }
             }
-            0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
-            0x00a1 => {
-                let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
-                let copies = f64::from(r.u16(32).unwrap_or(1));
-                list(&mut meta, "paper", words(&r, 8).map(f64::from).chain(more).chain([copies]));
+            0x0014 | 0x0015 | 0x001a | 0x001b | 0x0026..=0x0029 | 0x0083 | 0x0084 | 0x00a1 | 0x089c => {
+                xls_views::page(&g.context, &r, None, &mut meta, &mut margins, &mut not_read, budget)?;
             }
-            0x0014 | 0x0015 if !r.data.is_empty() => {
-                let text = g.context.string(&mut r.reader(0), !g.context.is_biff8);
-                if let Some(text) = not_read.or(text, "headers")? {
-                    meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
-                    quote(&text, &mut meta);
-                }
-            }
-            // for the first page and for the even ones
-            0x089c if r.data.get(12..28).is_some_and(|view| view.iter().all(|byte| *byte == 0)) => {
-                list(&mut meta, "pages", r.u16(28));
-                let sizes = [30, 32, 34, 36].map(|at| r.u16(at).unwrap_or(0));
-                let mut reader = r.reader(38);
-                meta.push_str(",\"pageTexts\":[");
-                for (i, size) in sizes.into_iter().enumerate() {
-                    if i > 0 {
-                        meta.push(',');
-                    }
-                    let text = if size > 0 { g.context.string(&mut reader, false) } else { Ok(String::new()) };
-                    let text = not_read.or(text, "headers")?.unwrap_or_default();
-                    quote(&text, &mut meta);
-                }
-                meta.push(']');
-            }
-            0x0866 if r.data.len() > 14 => not_read.add("headerImages", 1),
-            0x0083 => list(&mut meta, "centerX", words(&r, 1)),
-            0x0084 => list(&mut meta, "centerY", words(&r, 1)),
+            // each record says again what it is, also if it only goes on
+            HEADER_PICTURE => header.go_on(&[&r.whole(HEADER_START)], budget)?,
             0x002a => list(&mut meta, "headings", words(&r, 1)),
             0x002b => list(&mut meta, "gridLines", words(&r, 1)),
             0x0081 => list(&mut meta, "options", words(&r, 1)),
-            0x001a | 0x001b => {
-                // a break, and where it starts and ends, or only the break in Excel 5.0
-                let name = if r.kind == 0x001b { "rowBreaks" } else { "colBreaks" };
-                let count = usize::from(r.u16(0).unwrap_or(0)) * if g.context.is_biff8 { 3 } else { 1 };
-                list(&mut meta, name, (0..count).map_while(|i| r.u16(2 + i * 2)));
-            }
 
             // protection
             0x0012 => list(&mut meta, "protect", words(&r, 1)),
@@ -2174,8 +2247,28 @@ fn sheet<'a>(
                     quote(&name, &mut meta);
                 }
             }
-            0x0050 => not_read.add("consolidation", 1),
+            // a chart has it too, but it has no cells for the result
+            0x0050 if !is_chart => {
+                list(&mut meta, "consolidation", words(&r, 4));
+                extras.consolidates = true;
+            }
+            0x0051 | 0x0052 | 0x01b5 => {
+                if !extras.source(&g.context, &r, budget)? {
+                    not_read.add("consolidation", 1);
+                }
+            }
+            0x00b0 if g.context.is_biff8 => {
+                queries.finish(budget)?;
+                pivots.start(&r, budget)?;
+            }
+            0x00b0 => not_read.add("pivotTables", 1),
+            kind if pivots.is_open() && xls_pivots::is_part(kind) && pivots.go_on(&g.context, &r, budget)? => {}
+            0x01ad if g.context.is_biff8 => {
+                pivots.finish(budget)?;
+                queries.start(&g.context, &r, budget)?;
+            }
             0x01ad => not_read.add("queryTables", 1),
+            0x00cd | 0x00dc | 0x0802..=0x0807 | 0x080a | 0x0864 => queries.go_on(&g.context, &r, budget)?,
             0x001c => {
                 not_read.or(notes.add(&g.context, &r, budget), "comments")?;
             }
@@ -2191,7 +2284,6 @@ fn sheet<'a>(
                 }
             }
             0x087b => rules.more(&r, budget)?,
-            0x00b0 => not_read.add("pivotTables", 1),
             0x004d => {
                 let bytes = r.whole(0);
                 budget.spend(bytes.len())?;
@@ -2223,7 +2315,7 @@ fn sheet<'a>(
             },
             0x00ec => drawing.add(&r, budget)?,
             0x005d => {
-                if not_read.or(drawing.object(&g.context, &r, budget), "shapes")?.is_none() {
+                if not_read.or(drawing.object(&g.context, &r, stores, &mut media, budget), "shapes")?.is_none() {
                     drawing.lose_object(r.more(), budget)?;
                 }
             }
@@ -2241,7 +2333,7 @@ fn sheet<'a>(
         if is_cut(&r, g.context.is_biff8) {
             not_read.add("repairs", 1);
         }
-        if matches!(r.kind, 0x0014 | 0x0015 | 0x01ba | 0x001a | 0x001b | 0x089c) {
+        if r.kind == 0x01ba {
             budget.spend(r.data.len() * 6)?;
         }
         // A sheet has each of these once, and a hostile file many times
@@ -2266,7 +2358,9 @@ fn sheet<'a>(
     look_at_styles(g, &mut cells, lost.as_deref_mut())?;
     let mut out = read::Sheet::default();
     out.strings = strings;
-    formulas(&g.context, &mut cells, &groups, &group_at, &mut out, &mut not_read, budget)?;
+    let data_table_list = formulas(&g.context, &mut cells, &groups, &group_at, &mut data_tables, &mut out, &mut not_read, budget)?;
+    // those without their first cell
+    not_read.add("dataTables", data_tables.len());
     let row_info = join_rows(&cells.rows, rows, default_height, limits, &mut out)?;
     out.cols = cells.cols.iter().map(|col| u32::from(*col) + 1).collect();
     out.types = cells.types;
@@ -2317,7 +2411,16 @@ fn sheet<'a>(
     tables.finish(&g.context, budget)?;
     not_read.add("tables", tables.lost);
     not_read.add("tableParts", tables.parts);
+    queries.finish(budget)?;
+    not_read.add("queryTables", queries.lost);
+    not_read.add("queryParts", queries.parts);
+    pivots.finish(budget)?;
+    not_read.add("pivotTables", pivots.lost);
+    not_read.add("pivotParts", pivots.parts);
     drawing.old.lost.iter().for_each(|what| not_read.add(what, 1));
+    if header.is_damaged() {
+        not_read.add("headerImages", 1);
+    }
     not_read.add("shapeParts", drawing.cut);
     if drawing.is_cut() {
         not_read.add("shapes", 1);
@@ -2328,8 +2431,9 @@ fn sheet<'a>(
     }
     meta.push('}');
     let more = format!(
-        "{{\"shapes\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"tables\":[{}],\"charts\":[{}]}}",
-        drawing.json(&mut media, budget)?,
+        "{{\"shapes\":{},\"headers\":{},\"connections\":{},\"notes\":[{}],\"validations\":[{}],\"conditions\":[{}],\"filters\":[{}],\"newFilters\":[{}],\"scenarios\":[{}],\"features\":[{}],\"watches\":[{}],\"sorts\":[{}],\"dataTables\":[{data_table_list}],\"sources\":[{}],\"tables\":[{}],\"queries\":[{}],\"pivots\":[{}],\"views\":[{}],\"charts\":[{}]}}",
+        drawing.json(stores, &mut media, budget)?,
+        header.json(&Stores::default(), &mut media, budget)?,
         drawing.connections(budget)?,
         notes.json,
         rules.validations,
@@ -2340,7 +2444,11 @@ fn sheet<'a>(
         extras.features,
         extras.watches,
         extras.sorts,
+        extras.sources,
         tables.json,
+        queries.json(),
+        pivots.json,
+        views.json,
         charts
     );
     Ok(Sheet {
@@ -2359,7 +2467,7 @@ fn sheet<'a>(
 
 /// Two bytes, and then a DEVMODEW: how big it is without the part of the driver, and with it. An
 /// .xlsx has the same. A Mac and Excel 5.0 have something else
-fn is_printer(bytes: &[u8]) -> bool {
+pub fn is_printer(bytes: &[u8]) -> bool {
     let data = Record::of(bytes);
     let sizes = data.u16(2 + 68).zip(data.u16(2 + 70));
     data.u16(0) == Some(0) && sizes.is_some_and(|(own, driver)| usize::from(own) + usize::from(driver) + 2 == bytes.len())
@@ -2450,12 +2558,15 @@ fn formulas(
     cells: &mut Cells,
     groups: &[Group],
     group_at: &HashMap<(u16, u16), usize>,
+    data_tables: &mut HashMap<(u16, u16), DataTable>,
     out: &mut read::Sheet,
     not_read: &mut NotRead,
     budget: &mut Budget,
-) -> Result<()> {
+) -> Result<String> {
     /// if the place is wrong, the group is one of the last ones
     const NEAR: usize = 16;
+    let mut tables = String::new();
+    let mut copies = HashMap::new();
     for (cell, own) in std::mem::take(&mut cells.formulas) {
         let i = cell as usize;
         let at = (cells.rows[i], cells.cols[i]);
@@ -2472,11 +2583,28 @@ fn formulas(
                     text = formula::decode(context, group.formula.tokens, group.formula.extra, at);
                 }
                 if group.is_array {
-                    share = Some(group);
+                    share = Some((group.first, group.last));
                 }
+            } else if let Some(index) = copies.get(&target).or_else(|| group_at.get(&target)).copied().filter(|at| groups[*at].is_one()) {
+                // LibreOffice writes so an array of one cell that is a copy of the one next to it, or of its copy
+                let group = &groups[index];
+                copies.insert(at, index);
+                budget.spend(group.formula.tokens.len())?;
+                text = formula::decode_copy(context, group.formula.tokens, group.formula.extra, group.first, at);
+                share = Some((at, at));
             }
         } else if own.tokens.first() == Some(&0x02) {
-            // the result of a data table
+            // the result of a data table, and the first cell says what the table is
+            if let Some(table) = data_tables.remove(&at) {
+                let index = budget.push(&mut out.formulas, "")?;
+                let first = address(at);
+                let is_one = at == table.last;
+                let reference = if is_one { first.clone() } else { format!("{first}:{}", address(table.last)) };
+                out.shares.push(index as u32, [Some(b"dataTable"), None, Some(reference.as_bytes())]);
+                separate(&mut tables);
+                let _ = write!(tables, "[\"{first}\",{}]", table.text);
+                continue;
+            }
             is_value = true;
         } else {
             text = formula::decode(context, own.tokens, own.extra, at);
@@ -2484,8 +2612,8 @@ fn formulas(
         match text {
             Ok(text) => {
                 let index = budget.push(&mut out.formulas, &text)?;
-                if let Some(group) = share {
-                    let reference = format!("{}:{}", address(group.first), address(group.last));
+                if let Some((first, last)) = share {
+                    let reference = format!("{}:{}", address(first), address(last));
                     out.shares
                         .push(index as u32, [Some(b"array"), None, Some(reference.as_bytes())]);
                 }
@@ -2503,7 +2631,45 @@ fn formulas(
             }
         }
     }
-    Ok(())
+    Ok(tables)
+}
+
+/// A what-if data table: the last of its cells, and `flags,"first input","second input"`
+struct DataTable {
+    last: (u16, u16),
+    text: String,
+}
+
+/// The first cell of the table too, or None if it is damaged. MS-XLS 2.4.319
+fn data_table(r: &Record) -> Option<((u16, u16), DataTable)> {
+    let (first, last) = ((r.u16(0)?, u16::from(r.u8(4)?)), (r.u16(2)?, u16::from(r.u8(5)?)));
+    let flags = r.u16(6)?;
+    let has_two = flags & 8 != 0;
+    // LibreOffice writes the rows with four bytes, and what is not there as other four
+    let is_wide = match (r.data.len(), has_two) {
+        (16, _) => false,
+        (18, false) | (20, true) => true,
+        _ => return None,
+    };
+    let mut text = flags.to_string();
+    for (i, gone, is_there) in [(0, 16, true), (1, 32, has_two)] {
+        let cell = if !is_there {
+            (0, 0)
+        } else if is_wide {
+            (u16::try_from(r.u32(8 + i * 6)?).ok()?, r.u16(12 + i * 6)?)
+        } else {
+            (r.u16(8 + i * 4)?, r.u16(10 + i * 4)?)
+        };
+        // one that the user took away has no place
+        if !is_there || flags & gone != 0 {
+            text.push_str(",null");
+        } else if cell.1 > 255 {
+            return None;
+        } else {
+            let _ = write!(text, ",\"{}\"", address(cell));
+        }
+    }
+    (first.0 <= last.0 && first.1 <= last.1).then_some((first, DataTable { last, text }))
 }
 
 /// zero-based row and column

@@ -10,6 +10,36 @@ const THEME = 'xl/theme/theme1.xml';
 const again = async buffer => (await load(buffer)).xlsx.writeBuffer();
 
 describe('styles', () => {
+  it('stay apart, also if there are more fills and borders than a usual file has', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('S');
+    const color = i => ({argb: `FF${i.toString(16).padStart(6, '0')}`});
+    const styleOf = i => ({
+      ...(i % 2 && {fill: {type: 'pattern', pattern: 'solid', fgColor: color(i)}}),
+      ...(i % 3 && {border: {top: {style: 'thin', color: color(i)}}}),
+      ...(i % 5 && {font: {size: 5 + (i % 7), name: 'Arial'}}),
+      ...(i % 7 && {numFmt: `0.0"${i % 11}"`}),
+      ...(i % 11 === 1 && {alignment: {horizontal: 'center'}}),
+    });
+    const count = 2600;
+    // each one two times
+    for (let i = 0; i < 2 * count; i++) {
+      sheet.getCell(i + 1, 1).value = i;
+      sheet.getCell(i + 1, 1).style = styleOf(i % count);
+    }
+    const buffer = await workbook.xlsx.writeBuffer();
+    const xfs = /<cellXfs count="(\d+)">(.*?)<\/cellXfs>/.exec((await texts(buffer))[STYLES]);
+    const all = xfs[2].match(/<xf .*?(?:\/>|<\/xf>)/g);
+    expect(new Set(all.map(xf => xf.replace(/<\/xf>$/, ''))).size).to.equal(+xfs[1]);
+    const read = (await load(buffer)).getWorksheet('S');
+    // a cell of a file has these where the first one had none
+    const font = {size: 11, color: {theme: 1}, name: 'Calibri', family: 2, scheme: 'minor'};
+    const nothing = {fill: {type: 'pattern', pattern: 'none'}, border: {}, font};
+    for (let i = 0; i < 2 * count; i += 13) {
+      expect({...nothing, ...read.getCell(i + 1, 1).style}).to.deep.equal({...nothing, ...styleOf(i % count)});
+    }
+  });
+
   describe('of a font', () => {
     it('are off with val="0" or "false"', async () => {
       const buffer = await patch(
@@ -198,6 +228,31 @@ describe('styles', () => {
       expect((await load(await wb.xlsx.writeBuffer())).defaultFont).to.deep.equal({size: 20, name: 'Calibri', family: 2, scheme: 'minor', color: {theme: 1}});
     });
 
+    it('tell the font that Excel shows', async () => {
+      const calibri = {size: 11, color: {theme: 1}, name: 'Calibri', family: 2, scheme: 'minor'};
+      const wb = new ExcelJS.Workbook();
+      const cell = wb.addWorksheet('S').getCell('A1');
+      expect(cell.effectiveFont).to.deep.equal(calibri);
+      wb.defaultFont = {name: 'Arial', size: 9};
+      expect(cell.effectiveFont).to.deep.equal({size: 9, name: 'Arial', color: {theme: 1}});
+      expect(cell.font).to.equal(undefined);
+      expect(cell.style).to.deep.equal({});
+
+      const buffer = await withArial();
+      const [[row]] = await stream(buffer);
+      for (const cells of [row, (await load(buffer)).worksheets[0].getRow(1)]) {
+        const [a, b] = [cells.getCell('A'), cells.getCell('B')];
+        expect(a.font).to.equal(undefined);
+        expect(a.effectiveFont).to.deep.equal(ARIAL);
+        expect(b.effectiveFont).to.deep.equal(b.font).and.to.deep.equal({bold: true});
+        b.effectiveFont.bold = false;
+        expect(b.font).to.deep.equal({bold: true});
+      }
+      // the styles are not read, so nobody knows
+      const [[plain]] = await stream(buffer, {styles: 'ignore'});
+      expect(plain.getCell('A').effectiveFont).to.deep.equal({});
+    });
+
     it('have the default font of a stream', async () => {
       const font = {name: 'Arial', size: 9};
       const edit = ws => {
@@ -354,6 +409,29 @@ describe('styles', () => {
       expect(xfOf(all, '<c r="B1"')).to.contain('fillId="0"').and.to.contain('xfId="2"').and.to.contain('applyFill="1"');
       expect(xfOf(all, '<c r="C1"')).to.equal(xfOf(all, '<c r="A1"'));
       expect(xfOf(all, '<c r="A2"')).to.contain('xfId="0"').and.to.contain('applyFont="1"');
+    });
+
+    it('stay with `ownStyles` when somebody reads or copies them, and not when they change', async () => {
+      const buffer = await named();
+      const before = (await texts(await again(buffer)))[STYLES];
+      const wb = new ExcelJS.Workbook();
+      wb.ownStyles = true;
+      await wb.xlsx.load(buffer);
+      const [ws] = wb.worksheets;
+      const read = () => {
+        ws.eachRow(row => row.eachCell(cell => [cell.font, cell.fill, cell.border]));
+        for (const line of [ws.getRow(3), ws.getColumn(5)]) expect([line.font, line.fill, line.border]).to.have.length(3);
+      };
+      read();
+      ws.getCell('A1').style = {...ws.getCell('A1').style};
+      expect((await texts(await wb.xlsx.writeBuffer()))[STYLES]).to.equal(before);
+      ws.mergeCells('B1:C1');
+      read();
+      const {[STYLES]: merged, ...others} = await texts(await wb.xlsx.writeBuffer());
+      expect(merged.replace(/<cellXfs.*/, '')).to.equal(before.replace(/<cellXfs.*/, ''));
+      expect(xfOf({[STYLES]: merged, ...others}, '<c r="B1"')).to.not.contain('applyFont="1"');
+      ws.getCell('B1').font.bold = true;
+      expect(xfOf(await texts(await wb.xlsx.writeBuffer()), '<c r="C1"')).to.contain('applyFont="1"');
     });
 
     it('are left out in another workbook', async () => {

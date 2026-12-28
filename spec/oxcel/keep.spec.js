@@ -25,6 +25,68 @@ describe('pivot tables of a file', function() {
     expect(isRefreshed(await write(wb))).to.equal(true);
   });
 
+  it('of many ranges are calculated again if the data of one of them has changed, and none is gone', async () => {
+    const NAME = 'xl/pivotCache/pivotCacheDefinition1.xml';
+    const run = async (edit, isSet, more = '') => {
+      const wb = await loadAll(parts => {
+        const [source] = /<cacheSource.*<\/cacheSource>/.exec(parts[NAME][0]);
+        const sets = `<rangeSet i1="0" ref="A1:B4" sheet="Data"/><rangeSet i1="1" ref="K7:L8" sheet="Pivot"/><rangeSet i1="2" name="More"/>${more}`;
+        replace(parts, NAME, source, `<cacheSource type="consolidation"><consolidation><rangeSets count="${more ? 4 : 3}">${sets}</rangeSets></consolidation></cacheSource>`);
+        if (more) {
+          const far = `<Relationship Id="rId9" Type="${REL}/externalLinkPath" Target="file:///far.xlsx" TargetMode="External"/>`;
+          replace(parts, 'xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels', '</Relationships>', `${far}</Relationships>`);
+        }
+        if (isSet) replace(parts, NAME, 'refreshedBy="Ana"', 'refreshedBy="Ana" refreshOnLoad="1"');
+        replace(parts, 'xl/workbook.xml', '<definedName name="Slicer_Region">', '<definedName name="More">Data!$P$1:$Q$2</definedName><definedName name="Slicer_Region">');
+      });
+      const [data, pivot] = ['Data', 'Pivot'].map(name => wb.getWorksheet(name));
+      edit({wb, data, pivot});
+      const file = await write(wb);
+      const again = await write(wb);
+      expect(only(again, CACHE)).to.equal(only(file, CACHE));
+      return [isRefreshed(file), [...only(file, CACHE).matchAll(/<rangeSet i1="\d" ([^>]*)\/>/g)].map(([, text]) => text)];
+    };
+    const same = ['ref="A1:B4" sheet="Data"', 'ref="K7:L8" sheet="Pivot"', 'name="More"'];
+    expect(await run(() => {})).to.deep.equal([false, same]);
+    expect(await run(() => {}, true)).to.deep.equal([true, same]);
+    // in another file
+    expect(await run(() => {}, false, '<rangeSet i1="3" ref="A1:B2" sheet="Far" r:id="rId9"/>')).to.deep.equal([false, [...same, 'ref="A1:B2" sheet="Far" r:id="rId9"']]);
+    expect((await run(({data}) => (data.getCell('F9').value = 'outside')))[0]).to.equal(false);
+    // one of each
+    expect((await run(({data}) => (data.getCell('B3').value = 1)))[0]).to.equal(true);
+    expect((await run(({pivot}) => (pivot.getCell('L8').value = 1)))[0]).to.equal(true);
+    expect((await run(({data}) => (data.getCell('Q2').value = 1)))[0]).to.equal(true);
+    // new names and places
+    expect(await run(({data}) => (data.name = 'New'))).to.deep.equal([false, ['ref="A1:B4" sheet="New"', ...same.slice(1)]]);
+    const below = ({pivot}) => {
+      pivot.getCell('A30').value = 'end';
+      pivot.insertRow(1, []);
+    };
+    expect(await run(below)).to.deep.equal([false, [same[0], 'ref="K8:L9" sheet="Pivot"', same[2]]]);
+    // one is gone, and another one has changed
+    for (const isSet of [false, true]) {
+      const change = data => (data.getCell('B3').value = 1);
+      const lost = [
+        ({wb, data, pivot}) => {
+          pivot.getCell('L8').value = 1;
+          wb.removeWorksheet(data.id);
+        },
+        ({data, pivot}) => {
+          change(data);
+          pivot.getCell('A30').value = 'end';
+          pivot.spliceRows(7, 2);
+        },
+        ({data, pivot}) => {
+          pivot.getCell('L8').value = 1;
+          data.getCell('Z1').value = 'end';
+          data.spliceColumns(16, 2);
+        },
+      ];
+      // eslint-disable-next-line no-await-in-loop
+      for (const edit of lost) expect((await run(edit, isSet))[0]).to.equal(false);
+    }
+  });
+
   it('have their number formats, that get other numbers in the new file', async () => {
     const custom = parts => {
       const own = '<numFmts count="3"><numFmt numFmtId="170" formatCode="0.0 &quot;kg&quot;"/><numFmt numFmtId="171" formatCode="yyyy/mm"/><numFmt numFmtId="172" formatCode="0.000"/></numFmts><fonts count="2">';

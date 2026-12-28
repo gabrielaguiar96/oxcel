@@ -181,7 +181,8 @@ describe('the tables of a sheet', () => {
         expect(other.getCell('A1').value).to.deep.equal({
           formula: 'SUM(#REF!)+SUM(Sales[[#This Row],[b]:[b]])+Sales[c]&"Sales[a]"',
         });
-        expect(other.getCell('A2').value).to.deep.equal({formula: 'ROWS(Sales)', result: 4});
+        // the table has another row
+        expect(other.getCell('A2').value).to.deep.equal({formula: 'ROWS(Sales)'});
         worksheet.spliceRows(1, 10);
         expect(other.getCell('A2').value).to.deep.equal({formula: 'ROWS(#REF!)'});
         expect(other.getCell('A3').value).to.deep.equal({formula: 'Sales!A1+Sales(1)', result: 4});
