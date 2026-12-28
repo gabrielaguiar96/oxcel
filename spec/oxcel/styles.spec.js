@@ -10,6 +10,36 @@ const THEME = 'xl/theme/theme1.xml';
 const again = async buffer => (await load(buffer)).xlsx.writeBuffer();
 
 describe('styles', () => {
+  it('stay apart, also if there are more fills and borders than a usual file has', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('S');
+    const color = i => ({argb: `FF${i.toString(16).padStart(6, '0')}`});
+    const styleOf = i => ({
+      ...(i % 2 && {fill: {type: 'pattern', pattern: 'solid', fgColor: color(i)}}),
+      ...(i % 3 && {border: {top: {style: 'thin', color: color(i)}}}),
+      ...(i % 5 && {font: {size: 5 + (i % 7), name: 'Arial'}}),
+      ...(i % 7 && {numFmt: `0.0"${i % 11}"`}),
+      ...(i % 11 === 1 && {alignment: {horizontal: 'center'}}),
+    });
+    const count = 2600;
+    // each one two times
+    for (let i = 0; i < 2 * count; i++) {
+      sheet.getCell(i + 1, 1).value = i;
+      sheet.getCell(i + 1, 1).style = styleOf(i % count);
+    }
+    const buffer = await workbook.xlsx.writeBuffer();
+    const xfs = /<cellXfs count="(\d+)">(.*?)<\/cellXfs>/.exec((await texts(buffer))[STYLES]);
+    const all = xfs[2].match(/<xf .*?(?:\/>|<\/xf>)/g);
+    expect(new Set(all.map(xf => xf.replace(/<\/xf>$/, ''))).size).to.equal(+xfs[1]);
+    const read = (await load(buffer)).getWorksheet('S');
+    // a cell of a file has these where the first one had none
+    const font = {size: 11, color: {theme: 1}, name: 'Calibri', family: 2, scheme: 'minor'};
+    const nothing = {fill: {type: 'pattern', pattern: 'none'}, border: {}, font};
+    for (let i = 0; i < 2 * count; i += 13) {
+      expect({...nothing, ...read.getCell(i + 1, 1).style}).to.deep.equal({...nothing, ...styleOf(i % count)});
+    }
+  });
+
   describe('of a font', () => {
     it('are off with val="0" or "false"', async () => {
       const buffer = await patch(

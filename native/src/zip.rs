@@ -162,9 +162,15 @@ impl Entry<'_> {
         if content.try_reserve_exact(self.size).is_err() {
             return Err(crate::kinds::Fail::TooBig(self.size));
         }
-        content.resize(self.size, 0);
-        match INFLATE.with_borrow_mut(|inflate| inflate.deflate_decompress(self.data, &mut content)) {
-            Ok(size) if size == self.size => Ok(content),
+        // SAFETY: these bytes are of `content`, and libdeflate only writes to them. To fill them with zeros first took
+        // as long as a tenth of all that is done to read a file
+        let room = unsafe { std::slice::from_raw_parts_mut(content.as_mut_ptr(), self.size) };
+        match INFLATE.with_borrow_mut(|inflate| inflate.deflate_decompress(self.data, room)) {
+            Ok(size) if size == self.size => {
+                // SAFETY: it has written all of them
+                unsafe { content.set_len(size) };
+                Ok(content)
+            }
             _ => refuse("cannot inflate"),
         }
     }
