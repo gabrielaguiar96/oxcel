@@ -173,7 +173,7 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 
 ## Binary workbooks (.xlsb)
 
-`readFile`, `read`, `load`, `readRows` and `listSheets` also open an `.xlsb`, with each engine and in the browser. It is the same package as an `.xlsx`, with most of its parts in binary. oxcel makes of each one the XML that Excel writes, and then it is read as any other `.xlsx`:
+`readFile`, `read`, `load`, `readRows` and `listSheets` also open an `.xlsb`, with each engine, and in the browser with [another file](#in-the-browser-with-all-formats). It is the same package as an `.xlsx`, with most of its parts in binary. oxcel makes of each one the XML that Excel writes, and then it is read as any other `.xlsx`:
 
 - **It has all that an `.xlsx` has here**: values, formulas, styles, tables, names, conditional formats, validations, notes, pictures, charts, macros, sparklines, links to other workbooks, and what oxcel keeps without knowing it.
 - **It does not keep** pivot tables, slicers, timelines and queries to other data. Their cells are there, with a warning.
@@ -183,7 +183,7 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 
 ## OpenDocument (.ods)
 
-The format of LibreOffice, which Excel and Google Sheets open too. `readFile`, `read`, `load`, `readRows` and `listSheets` read it, whatever its name is, and it can be written, with each engine and in the browser:
+The format of LibreOffice, which Excel and Google Sheets open too. `readFile`, `read`, `load`, `readRows` and `listSheets` read it, whatever its name is, and it can be written, with each engine, and in the browser with [another file](#in-the-browser-with-all-formats):
 
 ```js
 await workbook.xlsx.readFile('sales.ods');
@@ -197,6 +197,14 @@ const buffer = await workbook.xlsx.writeBuffer({format: 'ods'}); // and here the
 - A formula with something that Excel does not have becomes its last value, with a warning.
 - LibreOffice knows sheets with names that Excel does not take. They get a shorter name or a line, also in the formulas.
 - An `.ods` with a password does not open, and none is written. `WorkbookReader` and `WorkbookWriter` (streaming) and `allowIncomplete` do not know the format. An `.xlsx` is written faster.
+
+### In the browser with all formats
+
+The file that a page gets by itself has no `.xlsb` and `.ods`, because few pages need them and it would be a quarter bigger. There, such a file gives an error that says so. `dist/exceljs.formats.min.js` is the same with both:
+
+```js
+import ExcelJS from '@oxcel/exceljs/dist/exceljs.formats.min.js';
+```
 
 ## What is left of a damaged file
 
