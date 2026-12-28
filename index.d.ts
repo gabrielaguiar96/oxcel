@@ -2010,6 +2010,12 @@ export interface XlsxReadOptions {
 	 * for a file that opens without it. A browser does not have it
 	 */
 	allowIncomplete?: boolean;
+
+	/**
+	 * The password of a file that is encrypted. Without the right one, the error has the code `OXCEL_PASSWORD`.
+	 * It is for an .xlsx: an .xls opens only with the password that Excel tries by itself
+	 */
+	password?: string;
 }
 
 export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions, 'date1904'> {
@@ -2025,6 +2031,12 @@ export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions
 	 * another name of Excel is an error. For `writeBuffer` and `write` the default is `false`.
 	 */
 	macros?: boolean;
+
+	/**
+	 * Encrypts the whole file with this password, as Excel does it (AES-256): nobody opens it without the
+	 * password. 1 to 255 characters
+	 */
+	password?: string;
 }
 
 export interface Xlsx {
@@ -2164,6 +2176,8 @@ export interface ReadRowsOptions {
 
 	/** the same as in `XlsxReadOptions`: what is left of a damaged Excel file, with a warning */
 	allowIncomplete?: boolean;
+	/** the same as in `XlsxReadOptions`: the password of an encrypted .xlsx */
+	password?: string;
 	/** `plain`: the result of a formula, the text of a link, and null for an empty cell */
 	values?: 'plain';
 	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
@@ -2221,7 +2235,7 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
  */
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
-	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv' | 'allowIncomplete'>
+	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv' | 'allowIncomplete' | 'password'>
 ): Promise<{
 	sheets: SheetInfo[];
 	hasMacros: boolean;

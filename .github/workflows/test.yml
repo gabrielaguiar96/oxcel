@@ -64,3 +64,18 @@ jobs:
       - run: node node_modules/mocha/bin/_mocha --exit --timeout 30000 --require ./spec/config/setup spec/oxcel/isolated.spec.js
         env:
           OXCEL_ENGINE: rust
+
+  # Cloudflare Workers take the file for the browser. The version is fixed: one of July 2026 stops by itself
+  workers:
+    name: Cloudflare Workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --no-audit --no-fund
+      - run: npm install --no-save --no-audit --no-fund workerd@1.20261217.1
+      - run: npm run build
+      - run: node scripts/try-workers.js
