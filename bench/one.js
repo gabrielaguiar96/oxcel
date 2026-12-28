@@ -1,5 +1,9 @@
 // One process: node bench/one.js library case laps. The result is a line of JSON.
 // With 0 laps it only makes what the case needs
+// SHIFT is how much garbage it makes before anything else. With only one amount, a big garbage collection can come just
+// before the first call for one library and in it for another
+let junk = 0; // eslint-disable-line no-unused-vars
+for (let i = 0; i < (process.env.SHIFT || 0) * 4000; i++) junk += [i, i, i, i].length;
 const cases = require('./cases');
 const others = require('./others');
 
