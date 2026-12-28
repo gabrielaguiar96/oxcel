@@ -28,16 +28,15 @@ module.exports = function(grunt) {
     },
     browserify: {
       options: {
+        // what only a server does. For an .xls, lib/xls/index.js says that a browser cannot read it
+        ignore: ['./lib/xls/!(index|xml).js', './lib/engine/native.js', './lib/xlsx/incomplete.js'],
         transform: [
           [
             'babelify',
             {
               // enable babel transpile for node_modules
               global: true,
-              presets: ['@babel/preset-env'],
-              // core-js should not be transpiled
-              // See https://github.com/zloirock/core-js/issues/514
-              ignore: [/node_modules[\\/]core-js/],
+              presets: [['@babel/preset-env', {targets: {chrome: '66', edge: '79', firefox: '60', safari: '12'}}]],
             },
           ],
         ],
@@ -47,7 +46,10 @@ module.exports = function(grunt) {
           standalone: 'ExcelJS',
           builtins: Object.assign({}, builtins, {
             buffer: require.resolve('./scripts/browser-buffer'),
+            crypto: require.resolve('./scripts/browser-crypto'),
             stream: require.resolve('./scripts/browser-stream'),
+            util: require.resolve('./scripts/browser-util'),
+            zlib: require.resolve('./scripts/browser-zlib'),
             _process: require.resolve('./scripts/browser-process'),
           }),
         },
@@ -74,6 +76,7 @@ module.exports = function(grunt) {
 
     terser: {
       options: {
+        ecma: 2017,
         output: {
           preamble: '/*! ExcelJS <%= grunt.template.today("dd-mm-yyyy") %> */\n',
           ascii_only: true,

@@ -232,19 +232,14 @@ try {
 
 ## Browserify[⬆](#contents)<!-- Link generated with jump2header -->
 
-ExcelJS publishes two browserified bundles inside the dist/ folder:
+There are two files for a browser in the dist/ folder, each with a minified one next to it. In oxcel both have the same code
+and need no polyfills. They work in browsers from 2018 on: Chrome 66, Edge 79, Firefox 60 and Safari 12.
 
-One with implicit dependencies on core-js polyfills...
 ```html
-<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-polyfill/6.26.0/polyfill.js"></script>
-<script src="exceljs.js"></script>
+<script src="exceljs.min.js"></script>
 ```
 
-And one without...
-```html
-<script src="--your-project's-pollyfills-here--"></script>
-<script src="exceljs.bare.js"></script>
-```
+For an older browser, compile `dist/es5` with your own polyfills.
 
 
 # Interface[⬆](#contents)<!-- Link generated with jump2header -->
