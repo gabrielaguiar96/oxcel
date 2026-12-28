@@ -89,6 +89,8 @@ describe('a part that is too long for a string', () => {
         const older = verquire('engine/native')();
         const [{strings}] = await older.read(Buffer.alloc(0), {});
         expect([strings.get(0), strings.get(1)]).to.deep.equal(['one', 'two']);
+        // it would leave out all but the first piece
+        expect(older.joinPieces).to.equal(undefined);
         const list = ['one', 'two'];
         const [part] = await older.write([{name: 'a', data: {strings: {count: 2, list, rich: new Map()}}}], 1);
         expect(part.strings.list).to.deep.equal({text: 'one two ', lengths: new Uint32Array([3, 3])});

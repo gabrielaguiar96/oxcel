@@ -397,6 +397,31 @@ describe('writing', function() {
     }
   });
 
+  it('knows all its shared strings after it joined them for the engine', () => {
+    const {StringTable} = verquire('xlsx/fast-write');
+    // as in engine/native.js, in two pieces
+    const join = list => [list.slice(0, 5), list.slice(5)].filter(({length}) => length).map(some => `${some.join(' ')} `);
+    const textOf = i => ['', `text ${i}`, 'ação', `a\ud800${i}`, '😀'][i % 5];
+    [0, 1, 4095, 4096, 4097, 8192, 20000].forEach(count => {
+      const [joins, keeps] = [new StringTable(1, join), new StringTable(1)];
+      [joins, keeps].forEach(table => {
+        for (let i = 0; i < count; i++) table.add(i % 1000 === 7 ? {richText: [{text: `rich ${i}`}]} : textOf(i));
+      });
+      const {list, joined, uniqueCount} = joins;
+      expect(list).to.deep.equal(keeps.list);
+      expect([joins.count, uniqueCount, joins.rich]).to.deep.equal([keeps.count, keeps.uniqueCount, keeps.rich]);
+      if (uniqueCount <= 4096) {
+        expect(joined).to.equal(undefined);
+        return;
+      }
+      const {text, more, lengths} = joined;
+      expect([text, ...more].join('')).to.equal(`${list.join(' ')} `);
+      expect([...lengths]).to.deep.equal(list.map(string => (string || '').length));
+      // it is the same if somebody asks again
+      expect(joins.joined).to.deep.equal(joined);
+    });
+  });
+
   it('ends the stream and gives back the xlsx object', async () => {
     const wb = everything(ExcelJS);
     const stream = new PassThrough();

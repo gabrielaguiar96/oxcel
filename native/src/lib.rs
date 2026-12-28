@@ -284,12 +284,16 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
     AsyncTask::new(ReadTask { input, limits })
 }
 
+/// `more` below. A binary without this constant would leave these strings out, and nobody would know
+#[napi]
+pub const TAKES_PIECES: bool = true;
+
 /// Many strings as one. Each one has `lengths[i]` UTF-16 units, and one more character after it
 /// that keeps the surrogates of two strings apart
 #[napi(object)]
 pub struct JoinedTexts {
     pub text: String,
-    /// what comes after `text`, if all of it is too long for a string of JavaScript
+    /// what comes after `text`, in as many pieces as the caller likes. None of them ends in the middle of a string
     pub more: Option<Vec<String>>,
     pub lengths: Uint32Array,
 }
