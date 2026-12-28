@@ -133,6 +133,31 @@ describe('links', () => {
     expect(values(await load(await workbook.xlsx.writeBuffer()))).to.deep.equal(expected);
   });
 
+  it('gives a cell with two links the tooltip of its own one', async () => {
+    const tips = async (one, two) => {
+      const links = `<hyperlink ref="A1" r:id="rId1"${one}/><hyperlink ref="A1" r:id="rId2"${two}/>`;
+      return (await load(await withLinks(links, [['a']], ['http://a.b/', 'http://c.d/']))).getWorksheet('S').getCell('A1').value;
+    };
+    expect(await tips(' tooltip="one"', '')).to.deep.equal({text: 'a', hyperlink: 'http://c.d/'});
+    expect(await tips('', ' tooltip="two"')).to.deep.equal({text: 'a', hyperlink: 'http://c.d/', tooltip: 'two'});
+  });
+
+  it('finds each rel, in any order, and says if one is missing', async () => {
+    const rows = [['a', 'b', 'c']];
+    const targets = ['http://a.b/', 'http://c.d/', 'http://e.f/'];
+    const read = async (one, two, three) => {
+      const links = `<hyperlink ref="A1" ${one}/><hyperlink ref="B1" ${two}/><hyperlink ref="C1" ${three}/>`;
+      const workbook = await load(await withLinks(links, rows, targets));
+      const cells = ['A1', 'B1', 'C1'].map(address => workbook.getWorksheet('S').getCell(address).hyperlink);
+      return [cells.map(link => targets.indexOf(link)), workbook.warnings.map(({feature}) => feature)];
+    };
+    expect(await read('r:id="rId1"', 'r:id="rId2"', 'r:id="rId3"')).to.deep.equal([[0, 1, 2], []]);
+    expect(await read('r:id="rId3"', 'r:id="rId1"', 'r:id="rId1"')).to.deep.equal([[2, 0, 0], []]);
+    expect(await read('r:id = "rId3"', 'r:id=\'rId2\'', 'r:id="rId1"')).to.deep.equal([[2, 1, 0], []]);
+    expect(await read('r:id="rId1"', 'r:id="rId9"', 'r:id="rId3"')).to.deep.equal([[0, -1, 2], ['parts']]);
+    expect(await read('r:id="rId1"', 'r:id = \'rId9\'', 'r:id="rId3"')).to.deep.equal([[0, -1, 2], ['parts']]);
+  });
+
   describe('of a cell that has more than one', () => {
     const [ONE, TWO] = ['http://a.b/1', 'http://a.b/2'];
     const FILE = [['a', 'b'], ['c', {formula: 'A1', result: 'a'}], ['e']];
