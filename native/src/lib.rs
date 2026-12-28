@@ -451,7 +451,7 @@ impl WritePart {
         if let Some(s) = &self.strings {
             return write::Data::Strings(write::Strings {
                 count: s.count,
-                whole: &s.list.text,
+                pieces: [&s.list.text].into_iter().chain(s.list.more.iter().flatten()).map(String::as_str).collect(),
                 has_repeats: s.has_repeats,
                 list: s.list.list(),
                 rich: s

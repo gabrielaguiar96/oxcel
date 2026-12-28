@@ -24,8 +24,8 @@ pub struct Sheet<'a> {
 
 pub struct Strings<'a> {
     pub count: u32,
-    /// where the texts of the list are, in the same order
-    pub whole: &'a str,
+    /// where the texts of the list are, in the same order. There is always one
+    pub pieces: Vec<&'a str>,
     /// `list` may have a text more than once
     pub has_repeats: bool,
     pub list: Vec<&'a str>,
@@ -119,6 +119,13 @@ impl<'a, F: Fn(u8) -> bool> Good<'a, F> {
         }
     }
 
+    /// where a part of the long text begins, if this is one of its parts
+    #[inline(always)]
+    fn place(&self, part: &str) -> Option<usize> {
+        let from = (part.as_ptr() as usize).wrapping_sub(self.text.as_ptr() as usize);
+        (from <= self.text.len() && part.len() <= self.text.len() - from).then_some(from)
+    }
+
     /// false if it is not known
     #[inline(always)]
     pub fn has(&mut self, from: usize, to: usize) -> bool {
@@ -128,15 +135,8 @@ impl<'a, F: Fn(u8) -> bool> Good<'a, F> {
     fn look(&mut self, from: usize, to: usize) -> bool {
         self.start = from;
         self.end = from;
-        // a string of another piece of a very long text is not in this one, and can seem to be anywhere
-        self.next = from.saturating_add(Self::STEP);
-        for bytes in self
-            .text
-            .get(from..)
-            .unwrap_or(&[])
-            .chunks_exact(Self::STEP)
-            .take(64)
-        {
+        self.next = from + Self::STEP;
+        for bytes in self.text[from..].chunks_exact(Self::STEP).take(64) {
             // no early end, so the compiler can look at many bytes at a time
             if !bytes.iter().fold(true, |good, byte| good & (self.is_good)(*byte)) {
                 break;
@@ -582,7 +582,9 @@ impl Strings<'_> {
                     packer.as_mut().map_or(&mut plain, |p| &mut p.xml).extend_from_slice(head.as_bytes());
                 }
                 let mut places = vec![];
-                let mut good = Good::new(self.whole, |byte| !is_special(byte) & (byte != b'_'));
+                let is_plain = |byte: u8| !is_special(byte) & (byte != b'_');
+                let mut piece = 0;
+                let mut good = Good::new(self.pieces[0], is_plain);
                 let mut rich = self.rich.partition_point(|(index, _)| *index < range.start);
                 for i in range {
                     let out = packer.as_mut().map_or(&mut plain, |p| &mut p.xml);
@@ -592,8 +594,13 @@ impl Strings<'_> {
                         continue;
                     }
                     let text = self.list[i];
-                    let from = (text.as_ptr() as usize).wrapping_sub(self.whole.as_ptr() as usize);
-                    let is_good = good.has(from, from.wrapping_add(text.len()));
+                    let mut from = good.place(text);
+                    while from.is_none() && piece + 1 < self.pieces.len() {
+                        piece += 1;
+                        good = Good::new(self.pieces[piece], is_plain);
+                        from = good.place(text);
+                    }
+                    let is_good = from.is_some_and(|from| good.has(from, from + text.len()));
                     // a space of one byte that is good
                     let has_space = |byte: Option<&u8>| byte.is_some_and(|byte| *byte == b' ');
                     let is_ascii = |byte: Option<&u8>| byte.is_none_or(u8::is_ascii);

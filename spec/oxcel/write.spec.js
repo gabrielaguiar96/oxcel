@@ -397,6 +397,20 @@ describe('writing', function() {
     }
   });
 
+  it('writes the strings that come after the first ones as those', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Strings');
+    const marks = ['a & b', '<b>', ' space', 'space ', 'line\nline', '_x0041_', 'ação', '😀', '', 'plain'];
+    const values = Array.from({length: 13000}, (_, i) =>
+      i % 1000 === 7 ? {richText: [{text: `rich ${i}`}]} : `${marks[i % 10]}${i % 3 ? i : ''}${marks[(i >> 3) % 10]}`
+    );
+    ws.addRows(values.map(value => [value]));
+    const back = new ExcelJS.Workbook();
+    await back.xlsx.load(await wb.xlsx.writeBuffer());
+    const read = values.map((_, i) => back.getWorksheet('Strings').getCell(i + 1, 1).value);
+    expect(read).to.deep.equal(values);
+  });
+
   it('knows all its shared strings after it joined them for the engine', () => {
     const {StringTable} = verquire('xlsx/fast-write');
     // as in engine/native.js, in two pieces
