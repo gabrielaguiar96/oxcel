@@ -264,6 +264,37 @@ const data = {name: 'Data', records: [X.number(0, 0, 5)]};
     expect(file.names.filter(one => /ctrlProp/.test(one))).to.deep.equal([]);
   });
 
+  it('has what Windows says about its printer, and so do a dialog and a worksheet', async () => {
+    const pages = ['Data', 'Macro1', 'Dialog1'].map(about => {
+      const bytes = Buffer.alloc(220);
+      bytes.write(about, 'utf16le');
+      u16(0x401, 0, 220, 0).copy(bytes, 64);
+      return bytes;
+    });
+    const printed = i => [
+      record(0x4d, u16(0), pages[i]),
+      record(0xa1, u16(9, 100, 1, 1, 1, 2, 600, 600), X.f64(0.5), X.f64(0.5), u16(1)),
+    ];
+    const dialog = {name: 'Dialog1', records: [record(0x81, u16(0x4d1)), ...printed(2)]};
+    const {workbook, file} = await save([{...data, records: [...printed(0), ...data.records]}, sheet([...printed(1), X.number(0, 0, 1)]), dialog]);
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    const printers = file.sheets.map(({part}) => {
+      const [, id] = /<pageSetup [^>]*r:id="(\w+)"/.exec(file.text(part)) || [];
+      const rels = file.text(part.replace(/[^/]*$/, '_rels/$&.rels')).match(/<Relationship [^>]*>/g);
+      const [, target] = /Target="[^"]*\/([^"/]*)"/.exec(rels.find(rel => rel.includes(`"${id}"`)));
+      return file.parts[`xl/printerSettings/${target}`].equals(pages[file.sheets.findIndex(one => one.part === part)]);
+    });
+    expect(printers).to.deep.equal([true, true, true]);
+  });
+
+  it('with a name that Excel does not take has another one, and the formulas and names follow', async () => {
+    const after = [record(0x1ae, u16(2, 0x401)), record(0x17, u16(2, 0, 0, 0, 0, 1, 1)), name('Start', ref3d(1, 0, 0), {flags: 8 | 2})];
+    const {workbook, macros: [macro], book} = await save([data, sheet([X.formula(0, 0, ref3d(1, 4, 0))], {name: 'My:macros'})], {after});
+    expect(warningsOf(workbook)).to.deep.equal(['My_macros renamedSheets 1']);
+    expect(formulasOf(macro)).to.deep.equal(['My_macros!$A$5']);
+    expect(book).to.include('name="My_macros"').and.to.include('>&apos;My_macros&apos;!$A$1</definedName>');
+  });
+
   it('what such a sheet has no place for in an .xlsx is in the warnings', async () => {
     const {workbook, macros: [macro]} = await save([
       data,

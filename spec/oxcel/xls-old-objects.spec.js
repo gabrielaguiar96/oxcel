@@ -1,5 +1,8 @@
 // The shapes of Excel 5.0 and 95, that have no OfficeArt: each one is only a record. No program that is
-// at hand writes them, so here they are as records, from the Developer's Kit of Office 97.
+// at hand writes them, so here they are as records, from the Developer's Kit of Office 97. The images
+// are in xlwt-images.xls too, that xlwt 1.3.0 for Python wrote.
+const fs = require('fs');
+const path = require('path');
 const JSZip = require('jszip');
 const X = require('./xls-file');
 const C = require('./chart-records');
@@ -16,6 +19,7 @@ const OVAL = 3;
 const ARC = 4;
 const CHART = 5;
 const TEXT = 6;
+const PICTURE = 8;
 const POLYGON = 9;
 
 const AUTOMATIC = [0, 0, 0, 1];
@@ -48,6 +52,19 @@ const polygon = (id, points, {state = 1, fill, line: border, ...others} = {}) =>
     object(POLYGON, id, cat(looks({fill, line: border}), u16(state), Buffer.alloc(10), u16(points.length), Buffer.alloc(8)), others),
     record(0xa9, u16(...points.flat()))
   );
+const NOTHING = [0, 0, 0, 0];
+const NO_LINE = [0, 255, 0, 0];
+// `source` is a formula with the document or the cells that a picture is from
+const picture = (id, image, {fill = NOTHING, line: border = NO_LINE, frame, source = u8(), ...others} = {}) =>
+  cat(
+    object(PICTURE, id, cat(looks({fill, line: border, frame}), u16(9, 0, 0, source.length, 0, 1, 0, 0)), {...others, more: source}),
+    image || u8()
+  );
+const imageOf = (format, data, system = 1) => record(0x7f, u16(format, system), u32(data.length), data);
+// two pixels, red and blue
+const DIB = cat(u32(12), u16(2, 1, 1, 24), u8(0, 0, 255, 255, 0, 0, 0, 0));
+const BITMAP = imageOf(9, DIB);
+const METAFILE = cat(u16(1, 9, 0x300), u32(12), u16(0), u32(3), u16(0), u32(3), u16(0));
 const runsOf = runs => cat(...runs.map(([at, font]) => u16(at, font, 0, 0)));
 const textOwn = (letters, runs, {flags, turn, link, font, ...look}) =>
   cat(looks(look), u16(letters.length, 0, runs.length * 8, font, 0, flags, turn, 0, link.length, 0, 0, 0, 0));
@@ -393,10 +410,122 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
     expect(warnings.filter(([feature]) => feature === 'shapeParts')).to.deep.equal([['shapeParts', 1]]);
   });
 
+  describe('that are pictures', () => {
+    const mediaOf = workbook => workbook.model.media.map(({extension, buffer}) => [extension, Buffer.from(buffer)]);
+
+    it('of xlwt, in a workbook of Excel 97', async () => {
+      const workbook = await load(fs.readFileSync(path.join(__dirname, 'data/xls/xlwt-images.xls')));
+      expect(warningsOf(workbook)).to.deep.equal([]);
+      const [sheet, other] = workbook.worksheets;
+      const placeOf = ({imageId, range: {tl, br}}) => [imageId, tl.nativeCol, tl.nativeRow, br.nativeCol, br.nativeRow];
+      expect(sheet.getImages().map(placeOf)).to.deep.equal([[0, 1, 2, 2, 5], [1, 3, 8, 3, 9], [0, 1, 12, 1, 13]]);
+      // the same image is in the file only once
+      expect(other.getImages().map(placeOf)).to.deep.equal([[1, 0, 0, 0, 0]]);
+      const media = mediaOf(workbook);
+      expect(media.map(([extension]) => extension)).to.deep.equal(['bmp', 'bmp']);
+      const sizes = media.map(([, data]) => [data.toString('latin1', 0, 2), data.readUInt32LE(2) === data.length, data.readUInt16LE(18), data.readUInt16LE(20)]);
+      expect(sizes).to.deep.equal([['BM', true, 90, 60], ['BM', true, 7, 5]]);
+      // the pixels that were given to xlwt, from the last row on: blue, green and red
+      const pixels = [4, 3, 2, 1, 0].map(y => cat(...[0, 1, 2, 3, 4, 5, 6].map(x => u8(200, y * 50, x * 36)), u8(0, 0, 0)));
+      expect(media[1][1].subarray(26).equals(cat(...pixels))).to.equal(true);
+      const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+      expect(Object.keys(zip.files).filter(name => /media\/./.test(name))).to.have.length(2);
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect(again.worksheets.map(one => one.getImages().map(placeOf))).to.deep.equal([sheet, other].map(one => one.getImages().map(placeOf)));
+    });
+
+    it('with their line, color, shadow, name and what else ExcelJS does not know', async () => {
+      const {workbook, xml, warnings} = await read([
+        picture(1, BITMAP),
+        picture(2, BITMAP, {name: 'Logo', line: [12, 1, 2, 0], fill: [13, 10, 1, 0], frame: 2}),
+        picture(3, BITMAP, {frame: 1}),
+        picture(4, BITMAP, {flags: VISIBLE | PRINTED}),
+      ]);
+      expect(warnings).to.deep.equal([]);
+      expect(workbook.worksheets[0].getImages()).to.have.length(4);
+      expect(mediaOf(workbook)).to.deep.equal([['bmp', cat(Buffer.from('BM'), u32(DIB.length + 14, 0, 26), DIB)]]);
+      const all = xml.match(/<xdr:pic[ >][^]*?<\/xdr:pic>/g);
+      expect(all).to.have.length(4);
+      expect(namesOf(all[1])).to.deep.equal(['Logo']);
+      expect(all[1]).to.include('</a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="25400">');
+      expect(all[1]).to.match(/<a:ln w="25400"><a:solidFill><a:srgbClr val="0000FF"\/>.*<\/a:ln><a:effectLst><a:outerShdw/);
+      expect(all.map(formOf)).to.deep.equal(['rect', 'rect', 'roundRect', 'rect']);
+      expect(anchorsOf(xml)[3]).to.include('fLocksWithSheet="0"');
+    });
+
+    it('of Windows and of a Macintosh', async () => {
+      const mac = cat(u16(20), Buffer.alloc(8), u8(0, 0x11, 2, 0xff), Buffer.alloc(8));
+      const {workbook, warnings} = await read([
+        // 50 millimeters by 25
+        picture(1, imageOf(2, cat(u16(8, 5000, 2500, 0), METAFILE))),
+        picture(2, imageOf(2, cat(u16(8, 0, 2500, 0), METAFILE))),
+        picture(3, imageOf(2, mac, 2)),
+      ]);
+      expect(warnings).to.deep.equal([]);
+      const [first, second, third] = mediaOf(workbook);
+      expect(first[0]).to.equal('wmf');
+      const words = [0xcdd7, 0x9ac6, 0, 0, 0, 5000, 2500, 2540, 0, 0];
+      const sum = words.reduce((all, word) => all ^ word, 0); // eslint-disable-line no-bitwise
+      expect(first[1].equals(cat(u16(...words, sum), METAFILE))).to.equal(true);
+      expect(second[1].readUInt16LE(10)).to.equal(2540);
+      expect(third[0]).to.equal('pict');
+      expect(third[1].equals(cat(Buffer.alloc(512), mac))).to.equal(true);
+    });
+
+    it('in a group, and the background of the sheet', async () => {
+      const {workbook, xml, warnings} = await read([
+        group(1, 4),
+        picture(2, BITMAP),
+        box(RECTANGLE, 3),
+        picture(4, BITMAP, {name: '__BkgndObj', flags: HIDDEN}),
+        box(OVAL, 5),
+      ]);
+      expect(warnings).to.deep.equal([]);
+      expect(namesOf(xml)).to.deep.equal(['Group 1', 'Picture 2', 'Rectangle 3', 'Oval 5']);
+      expect(workbook.worksheets[0].getBackgroundImageId()).to.be.a('number');
+    });
+
+    it('in a chart', async () => {
+      const own = object(CHART, 9, cat(looks(), Buffer.alloc(18)), {place: [0, 0, 0, 0, 9, 0, 20, 0]});
+      const {inChart, warnings, textOf} = await read([own, ...chartWith([picture(1, BITMAP, {place: [0, 400, 0, 800, 0, 1200, 0, 2000]})])]);
+      expect(warnings).to.deep.equal([]);
+      expect(inChart).to.include('<cdr:pic');
+      expect(await textOf('xl/drawings/_rels/chartShapes1.xml.rels')).to.match(/media\/image1\.bmp/);
+    });
+
+    it('are in the warnings if nobody knows them, or if they are from a document', async () => {
+      const {xml, warnings} = await read([
+        picture(1),
+        picture(2, imageOf(14, DIB)),
+        picture(3, imageOf(9, DIB.subarray(0, 8))),
+        picture(4, imageOf(2, cat(u16(8, 1, 1, 0), DIB))),
+        picture(5, record(0x7f, u16(9))),
+        picture(6, BITMAP, {source: cat(u16(5), u32(0), u8(2, 0, 0, 0, 0, 0))}),
+        // an image without a picture
+        BITMAP,
+        box(RECTANGLE, 7),
+      ]);
+      expect(Object.fromEntries(warnings)).to.deep.equal({images: 5, embeddedObjects: 1});
+      expect(namesOf(xml).slice(-1)).to.deep.equal(['Rectangle 7']);
+    });
+
+    it('of Excel 97 keep their color and shadow too', async () => {
+      const blip = {kind: 0xf01f, instance: 0x7a8, data: cat(Buffer.alloc(17), DIB)};
+      const one = props => ({type: 75, anchor: [0, 1, 0, 1, 0, 2, 0, 2, 0], object: X.object(8, 1), props: [[260, 1], ...props]});
+      const workbook = await load(
+        X.file([X.drawing([one([]), one([[385, 0x0000ff], [447, 0x100010], [575, 0x20002]])])], {globals: [X.font('Arial'), X.xf(), X.pictures([blip])]})
+      );
+      expect(warningsOf(workbook)).to.deep.equal([]);
+      const {xml} = await partsOf(workbook);
+      const [plain, other] = xml.match(/<xdr:pic[ >][^]*?<\/xdr:pic>/g);
+      expect(plain).not.to.match(/solidFill|effectLst/);
+      expect(other).to.match(/<\/a:prstGeom><a:solidFill><a:srgbClr val="FF0000"\/><\/a:solidFill><a:effectLst>/);
+    });
+  });
+
   it('are in the warnings if they are not read', async () => {
     const cut = box(RECTANGLE, 4);
     const {xml, warnings} = await read([
-      box(8, 1),
       object(7, 2, Buffer.alloc(30)),
       box(RECTANGLE, 3),
       // it says that it has fewer bytes than it needs
@@ -411,7 +540,7 @@ const namesOf = xml => (xml.match(/<(?:xdr|cdr):cNvPr [^>]*/g) || []).map(found 
       object(25, 9, Buffer.alloc(40)),
     ]);
     expect(namesOf(xml)).to.deep.equal(['Rectangle 3', 'Drop Down 8']);
-    expect(Object.fromEntries(warnings)).to.deep.equal({images: 1, formControls: 1, shapes: 3});
+    expect(Object.fromEntries(warnings)).to.deep.equal({formControls: 1, shapes: 3});
   });
 
   it('do not make a hostile file slow or big', async function() {

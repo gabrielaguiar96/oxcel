@@ -3,9 +3,8 @@
 //! have). lib/xls/rules.js gets the numbers of the file and the texts of the formulas.
 use crate::kinds::*;
 use crate::xls::Budget;
-use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_formula::{self as formula, Context};
-use crate::xls_records::{Reader, Record};
+use crate::xls_records::{Bytes, Reader, Record};
 use crate::xls_text::quote;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -13,38 +12,6 @@ use std::fmt::Write;
 /// About what a rule and a range need in JavaScript
 const RULE_SIZE: usize = 2000;
 const RANGE_SIZE: usize = 100;
-
-/// Bytes that end where the record ends
-struct Bytes<'a>(&'a [u8]);
-
-impl<'a> Bytes<'a> {
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let (taken, rest) = self.0.split_at_checked(count)?;
-        self.0 = rest;
-        Some(taken)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Option<u16> {
-        u16_at(self.take(2)?, 0)
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        u32_at(self.take(4)?, 0)
-    }
-
-    fn f64(&mut self) -> Option<f64> {
-        Some(f64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    fn sized(&mut self) -> Option<&'a [u8]> {
-        let size = self.u16()?;
-        self.take(usize::from(size))
-    }
-}
 
 /// The cells of a rule.
 ///
