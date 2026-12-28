@@ -1,5 +1,6 @@
 //! The .xls reader for JavaScript. lib/xls is the other side of this file.
 use crate::kinds::MaxFilled;
+use crate::own::{Bytes, Numbers};
 use crate::read::Limits;
 use crate::xls_drawing::Medium;
 use crate::{guard, xls, ReadLimits, ReadSheet, Texts};
@@ -7,10 +8,10 @@ use napi::bindgen_prelude::*;
 use napi::{Env, Task};
 use napi_derive::napi;
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct XlsMedium {
     pub extension: String,
-    pub data: Buffer,
+    pub data: Bytes,
 }
 
 impl From<Medium> for XlsMedium {
@@ -22,39 +23,39 @@ impl From<Medium> for XlsMedium {
     }
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct XlsSheet {
     pub kind: u8,
     pub meta: String,
     pub more: String,
     pub background: Option<XlsMedium>,
-    pub printer: Buffer,
+    pub printer: Bytes,
     pub media: Vec<XlsMedium>,
     pub cells: ReadSheet,
-    pub rows: Uint32Array,
-    pub merges: Uint32Array,
-    pub links: Uint32Array,
+    pub rows: Numbers<u32>,
+    pub merges: Numbers<u32>,
+    pub links: Numbers<u32>,
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct XlsCache {
     pub meta: String,
-    pub fields: Buffer,
-    pub records: Buffer,
+    pub fields: Bytes,
+    pub records: Bytes,
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct XlsWorkbook {
     pub meta: String,
     pub strings: Texts,
-    pub runs: Uint32Array,
+    pub runs: Numbers<u32>,
     pub sheets: Vec<XlsSheet>,
     pub media: Vec<XlsMedium>,
     pub caches: Vec<XlsCache>,
-    pub theme: Buffer,
-    pub macros: Buffer,
-    pub signature: Buffer,
-    pub attached: Vec<Buffer>,
+    pub theme: Bytes,
+    pub macros: Bytes,
+    pub signature: Bytes,
+    pub attached: Vec<Bytes>,
 }
 
 pub struct XlsTask {
@@ -105,7 +106,7 @@ impl Task for XlsTask {
             theme: output.theme.into(),
             macros: output.macros.into(),
             signature: output.signature.into(),
-            attached: output.attached.into_iter().map(Buffer::from).collect(),
+            attached: output.attached.into_iter().map(Bytes::from).collect(),
             media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }

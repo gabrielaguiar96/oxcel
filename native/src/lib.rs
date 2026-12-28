@@ -3,6 +3,7 @@
 mod confine;
 mod deflate;
 mod kinds;
+mod own;
 mod pack;
 mod read;
 mod stream;
@@ -37,7 +38,9 @@ use kinds::Fail;
 use napi::bindgen_prelude::*;
 use napi::{Env, Task};
 use napi_derive::napi;
+use own::{Bytes, Numbers, Shared};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -92,21 +95,27 @@ fn guard<T: Send>(work: impl FnOnce() -> kinds::Result<T> + Send) -> Result<T> {
     })
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct Texts {
     pub text: String,
     /// what comes after `text`, if all of it is too long for a string of JavaScript
     pub more: Option<Vec<String>>,
-    pub ends: Uint32Array,
+    pub ends: Numbers<u32>,
+}
+
+impl Texts {
+    fn with(texts: read::Texts, shared: &Rc<Shared>) -> Self {
+        Texts {
+            text: texts.text,
+            more: (!texts.more.is_empty()).then_some(texts.more),
+            ends: shared.place(texts.ends),
+        }
+    }
 }
 
 impl From<read::Texts> for Texts {
     fn from(texts: read::Texts) -> Self {
-        Texts {
-            text: texts.text,
-            more: (!texts.more.is_empty()).then_some(texts.more),
-            ends: texts.ends.into(),
-        }
+        Texts::with(texts, &Rc::default())
     }
 }
 
@@ -122,22 +131,22 @@ pub struct IndexText {
     pub text: String,
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct Shares {
-    pub data: Uint32Array,
+    pub data: Numbers<u32>,
     pub names: Vec<String>,
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct ReadSheet {
     pub count: u32,
-    pub rows: Uint32Array,
-    pub ends: Uint32Array,
+    pub rows: Numbers<u32>,
+    pub ends: Numbers<u32>,
     pub attributes: Vec<RowText>,
-    pub cols: Uint32Array,
-    pub types: Uint8Array,
-    pub values: Float64Array,
-    pub styles: Uint32Array,
+    pub cols: Numbers<u32>,
+    pub types: Numbers<u8>,
+    pub values: Numbers<f64>,
+    pub styles: Numbers<u32>,
     // nothing if there are none, as in most sheets: a file may have many small ones
     pub strings: Option<Texts>,
     pub formulas: Option<Texts>,
@@ -147,23 +156,24 @@ pub struct ReadSheet {
 
 impl From<read::Sheet> for ReadSheet {
     fn from(s: read::Sheet) -> Self {
+        let shared = Rc::<Shared>::default();
         ReadSheet {
             count: s.cols.len() as u32,
-            rows: s.rows.into(),
-            ends: s.ends.into(),
+            rows: shared.place(s.rows),
+            ends: shared.place(s.ends),
             attributes: s
                 .attributes
                 .into_iter()
                 .map(|(row, text)| RowText { row, text })
                 .collect(),
-            cols: s.cols.into(),
-            types: s.types.into(),
-            values: s.values.into(),
-            styles: s.styles.into(),
-            strings: (!s.strings.ends.is_empty()).then(|| s.strings.into()),
-            formulas: (!s.formulas.ends.is_empty()).then(|| s.formulas.into()),
+            cols: shared.place(s.cols),
+            types: shared.place(s.types),
+            values: shared.place(s.values),
+            styles: shared.place(s.styles),
+            strings: (!s.strings.ends.is_empty()).then(|| Texts::with(s.strings, &shared)),
+            formulas: (!s.formulas.ends.is_empty()).then(|| Texts::with(s.formulas, &shared)),
             shares: (!s.shares.data.is_empty()).then(|| Shares {
-                data: s.shares.data.into(),
+                data: shared.place(s.shares.data),
                 names: s.shares.names,
             }),
             xml: s.xml,
@@ -171,10 +181,10 @@ impl From<read::Sheet> for ReadSheet {
     }
 }
 
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct ReadEntry {
     pub name: String,
-    pub data: Option<Buffer>,
+    pub data: Option<Bytes>,
     pub head: Option<String>,
     pub tail: Option<String>,
     pub sheet: Option<ReadSheet>,
@@ -461,7 +471,7 @@ impl WritePart {
 
 impl Task for WriteTask {
     type Output = Vec<u8>;
-    type JsValue = Buffer;
+    type JsValue = Bytes;
 
     fn compute(&mut self) -> Result<Self::Output> {
         guard(|| {
@@ -492,9 +502,9 @@ pub struct Packing {
 }
 
 /// A part of a file in a zip
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct Piece {
-    pub data: Buffer,
+    pub data: Bytes,
     pub crc: u32,
     pub size: f64,
 }
@@ -561,17 +571,17 @@ pub fn piece_sync(part: WritePart, packing: Packing) -> Result<Piece> {
 }
 
 /// What comes out of some bytes of a file: text, then rows or strings, and then text again
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct Block {
     /// how many of the bytes these are. The caller gives the others again
     pub used: u32,
     /// nothing comes after this
     pub is_end: bool,
-    pub before: Option<Buffer>,
+    pub before: Option<Bytes>,
     pub sheet: Option<ReadSheet>,
     pub strings: Option<Texts>,
     pub xml: Option<Vec<IndexText>>,
-    pub after: Option<Buffer>,
+    pub after: Option<Bytes>,
 }
 
 pub struct BlockTask {
