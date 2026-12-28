@@ -28,6 +28,7 @@ pub struct XlsSheet {
     pub meta: String,
     pub more: String,
     pub background: Option<XlsMedium>,
+    pub printer: Buffer,
     pub media: Vec<XlsMedium>,
     pub cells: ReadSheet,
     pub rows: Uint32Array,
@@ -45,6 +46,7 @@ pub struct XlsWorkbook {
     pub theme: Buffer,
     pub macros: Buffer,
     pub signature: Buffer,
+    pub attached: Vec<Buffer>,
 }
 
 pub struct XlsTask {
@@ -74,6 +76,7 @@ impl Task for XlsTask {
                     meta: sheet.meta,
                     more: sheet.more,
                     background: sheet.background.map(XlsMedium::from),
+                    printer: sheet.printer.into(),
                     media: sheet.media.into_iter().map(XlsMedium::from).collect(),
                     cells: sheet.cells.into(),
                     rows: sheet.rows.into(),
@@ -84,6 +87,7 @@ impl Task for XlsTask {
             theme: output.theme.into(),
             macros: output.macros.into(),
             signature: output.signature.into(),
+            attached: output.attached.into_iter().map(Buffer::from).collect(),
             media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }

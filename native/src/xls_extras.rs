@@ -68,7 +68,7 @@ pub struct Extras {
     pub features: String,
     /// `[row,column]`
     pub watches: String,
-    /// `[flags,parent,range,[flags,range,icon set,icon,"list"]...]`, with a range as its first and last row
+    /// `[flags,parent,range,[flags,range,icon set or look,icon,"list"]...]`, with a range as its first and last row
     /// and its first and last column. The parent is the number of a table, if the flags say so
     pub sorts: String,
     /// how many records come with the conditions of the last one

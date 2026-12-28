@@ -22,7 +22,7 @@ use crate::xls_props;
 use crate::xls_records::{Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_tables::Tables;
-use crate::xls_text::{quote, CodePage};
+use crate::xls_text::{hex, quote, CodePage};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -55,6 +55,8 @@ pub struct Workbook {
     /// what an .xlsm has as `vbaProject.bin`, or nothing
     pub macros: Vec<u8>,
     pub signature: Vec<u8>,
+    /// XML that a program put in the file: each one, and what is said about it
+    pub attached: Vec<Vec<u8>>,
 }
 
 pub struct Sheet {
@@ -64,6 +66,8 @@ pub struct Sheet {
     /// what can be long: the shapes and the comments
     pub more: String,
     pub background: Option<Medium>,
+    /// what Windows says about its printer
+    pub printer: Vec<u8>,
     /// the pictures of the shapes that Excel 2007 wrote once more
     pub media: Vec<Medium>,
     pub cells: read::Sheet,
@@ -185,6 +189,7 @@ struct Globals<'a> {
     names: Vec<Name<'a>>,
     strings: Texts,
     runs: Vec<u32>,
+    phonetics: String,
     not_read: NotRead,
     styles: u32,
     drawings: Vec<u8>,
@@ -309,7 +314,11 @@ fn workbook(
     let mut globals = globals(stream, container.is_none(), false, budget)?;
     let mut macros = None;
     let mut signature = None;
+    let mut attached = Vec::new();
     if let Some(container) = container {
+        if ["User Names", "Revision Log"].iter().any(|name| container.find(name).is_some()) {
+            globals.not_read.add("sharedWorkbook", 1);
+        }
         macros = xls_macros::project(container, budget)?;
         if macros.is_some() {
             // those of Excel 95 may be there too, once more
@@ -318,6 +327,7 @@ fn workbook(
         } else if MACROS.iter().any(|name| is_folder(container, name)) {
             globals.not_read.add("macros", 1);
         }
+        attached = xls_props::attached(container, budget)?;
     }
     let mut sheets = Vec::new();
     // each sheet has a part of the stream for itself. If they say something else, the same bytes
@@ -384,6 +394,7 @@ fn workbook(
         theme: globals.theme,
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
+        attached,
     })
 }
 
@@ -440,6 +451,7 @@ fn globals<'a>(
         names: Vec::new(),
         strings: Texts::default(),
         runs: Vec::new(),
+        phonetics: String::new(),
         not_read: NotRead::default(),
         styles: 0,
         drawings: Vec::new(),
@@ -448,6 +460,8 @@ fn globals<'a>(
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
     let mut looks = Looks::default();
+    let mut own_looks = String::new();
+    let mut names = Vec::new();
     if is_bare {
         // there is only a sheet
         g.context.sheets.push("Sheet1".to_string());
@@ -513,8 +527,28 @@ fn globals<'a>(
                 g.styles += 1;
                 looks.format(&r);
             }
+            0x0293 => {
+                budget.spend(100)?;
+                names.push(style_name(&g.context, &r));
+            }
+            // what Excel 2007 says about the last one
+            0x0892 => {
+                if let (Some(Some(last)), Some(flags), Some(id), Some(level)) = (names.last_mut(), r.u8(12), r.u8(14), r.u8(15)) {
+                    last.flags = Some(flags);
+                    if flags & 1 != 0 {
+                        last.built_in = Some((id, level));
+                    }
+                }
+            }
             0x087c => looks.check(&r),
             0x087d => looks.add(&r, budget)?,
+            0x088d => {
+                let bytes = r.data.get(12..).unwrap_or(&[]);
+                budget.spend(16 + bytes.len() * 3)?;
+                own_looks.push_str(if own_looks.is_empty() { "\"" } else { ",\"" });
+                hex(bytes, &mut own_looks);
+                own_looks.push('"');
+            }
             0x0896 | 0x087f => {
                 let bytes = r.data.get(if r.kind == 0x0896 { 16 } else { 12 }..).unwrap_or(&[]);
                 if r.kind == 0x0896 {
@@ -547,6 +581,16 @@ fn globals<'a>(
                     _ => "revisionsPassword",
                 };
                 list(&mut g.meta, name, words(&r, 1));
+            }
+            0x0060 => g.not_read.add("template", 1),
+            0x080b => g.not_read.add("webOptions", 1),
+            // what another program shows if the workbook is in one of its documents
+            0x00de => {
+                if let (Some(top), Some(bottom), Some(left), Some(right)) = (r.u16(2), r.u16(4), r.u8(6), r.u8(7)) {
+                    if top <= bottom && left <= right {
+                        list(&mut g.meta, "visible", [top, bottom, left.into(), right.into()]);
+                    }
+                }
             }
             0x01ba => {
                 g.meta.push_str(",\"codeName\":");
@@ -614,15 +658,71 @@ fn globals<'a>(
         // the text of the numbers is up to three times as long
         budget.spend(r.data.len() * 3)?;
     }
-    let names = &g.names;
+    let own = &g.names;
     // the name of a macro of VBA is in its code
-    g.context.rename(|i| names.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
+    g.context.rename(|i| own.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
     g.context.find_names_of_sheets();
     g.context.rename_sheets();
     let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
     g.not_read.add("externalLinks", external);
-    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}]", looks.json());
+    let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}]", looks.json());
+    style_names(&names, &mut g.meta);
+    let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
     Ok(g)
+}
+
+/// The name of a style that the user sees in a list
+struct StyleName {
+    /// the cell format that has its looks
+    format: u16,
+    /// which one of the program, and the level if it is about an outline
+    built_in: Option<(u8, u8)>,
+    name: String,
+    /// 1 for one of the program, 2 if it is hidden, 4 if the user changed it. Only Excel 2007 says it
+    flags: Option<u8>,
+}
+
+/// Nothing if it is damaged: the looks of the cells do not need it
+fn style_name(context: &Context, r: &Record) -> Option<StyleName> {
+    let format = r.u16(0)?;
+    let mut name = String::new();
+    let mut built_in = None;
+    if format & 0x8000 != 0 {
+        built_in = Some((r.u8(2)?, r.u8(3)?));
+    } else {
+        name = context.string(&mut r.reader(2), !context.is_biff8).ok()?;
+    }
+    Some(StyleName {
+        format: format & 0xfff,
+        built_in,
+        name,
+        flags: None,
+    })
+}
+
+/// `[format,[id,level],"name",flags]`
+fn style_names(names: &[Option<StyleName>], out: &mut String) {
+    out.push_str(",\"styleNames\":[");
+    for (i, style) in names.iter().flatten().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "[{},", style.format);
+        match style.built_in {
+            Some((id, level)) => {
+                let _ = write!(out, "[{id},{level}],");
+            }
+            None => out.push_str("null,"),
+        }
+        quote(&style.name, out);
+        match style.flags {
+            Some(flags) => {
+                let _ = write!(out, ",{flags}]");
+            }
+            None => out.push_str(",null]"),
+        }
+    }
+    out.push(']');
 }
 
 /// name, height, flags, color, weight, position, underline, family, character set
@@ -640,11 +740,11 @@ fn font(context: &Context, r: &Record, out: &mut String) -> Result<()> {
 
 /// A cell format, with all the numbers apart: font, number format, flags, horizontal, wrap,
 /// vertical, rotation, indent, shrink, reading order, line styles (left, right, top, bottom,
-/// diagonal), their colors, which diagonals, pattern, its two colors, and the last line of a text
-/// that fills its lines
+/// diagonal), their colors, which diagonals, pattern, its two colors, the last line of a text
+/// that fills its lines, and which parts are not those of the style with a name
 fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
     let (font, format, flags) = (r.u16(0)?, r.u16(2)?, r.u16(4)?);
-    let numbers: [u32; 22] = if is_biff8 {
+    let numbers: [u32; 23] = if is_biff8 {
         let (align, more) = (u32::from(r.u16(6)?), u32::from(r.u8(8)?));
         let (a, b, c) = (r.u32(10)?, r.u32(14)?, u32::from(r.u16(18)?));
         [
@@ -670,6 +770,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             c & 127,
             c >> 7 & 127,
             align >> 7 & 1,
+            u32::from(r.u8(9)?) >> 2,
         ]
     } else {
         let align = u32::from(r.u16(6)?);
@@ -697,6 +798,7 @@ fn style(is_biff8: bool, r: &Record, out: &mut String) -> Option<()> {
             a & 127,
             a >> 7 & 127,
             align >> 7 & 1,
+            align >> 10 & 63,
         ]
     };
     let _ = write!(out, "[{font},{format},{flags}");
@@ -735,10 +837,52 @@ fn strings(g: &mut Globals, r: &Record, budget: &mut Budget) -> Result<()> {
                 g.runs.push(u32::from(need(reader.u16(), what)?));
             }
         }
-        // how to say it, for Japanese
-        need(reader.skip(extra as usize), what)?;
+        if extra > 0 {
+            let bytes = need(reader.bytes(extra as usize), what)?;
+            budget.spend(bytes.len() * 3)?;
+            if !phonetics(index as u32, &bytes, &mut g.phonetics) {
+                g.not_read.add("phonetics", 1);
+            }
+        }
     }
     Ok(())
+}
+
+/// How to say a text, for Japanese: `[text,font,flags,"all of it",[first,from,count]...]`. Each part
+/// of it starts at `first`, and is over the characters `from` and those after it. False if it is
+/// damaged
+fn phonetics(index: u32, bytes: &[u8], out: &mut String) -> bool {
+    let data = Record::of(bytes);
+    // no room for a letter. Some files have a few bytes less than they should
+    if bytes.len() < 16 {
+        return true;
+    }
+    let (Some(font), Some(flags), Some(runs), Some(count)) = (data.u16(4), data.u16(6), data.u16(8), data.u16(12)) else {
+        return false;
+    };
+    // Excel writes that there is nothing to say, and then what comes after it may be anything
+    if data.u16(10) == Some(0) || count == 0 {
+        return true;
+    }
+    let size = usize::from(count) * 2;
+    let Some(text) = bytes.get(14..14 + size) else {
+        return false;
+    };
+    let units: Vec<u16> = text.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let mut parts = String::new();
+    for i in 0..usize::from(runs) {
+        let at = 14 + size + i * 6;
+        let (Some(first), Some(from), Some(over)) = (data.u16(at), data.u16(at + 2), data.u16(at + 4)) else {
+            return false;
+        };
+        let _ = write!(parts, ",[{first},{from},{over}]");
+    }
+    separate(out);
+    let _ = write!(out, "[{index},{font},{flags},");
+    quote(&String::from_utf16_lossy(&units), out);
+    out.push_str(&parts);
+    out.push(']');
+    true
 }
 
 fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
@@ -1002,6 +1146,7 @@ fn sheet<'a>(
     let mut waits: Option<usize> = None;
     let mut drawing = Drawing::default();
     let mut background = None;
+    let mut printer = Vec::new();
     let mut notes = Notes::default();
     let mut rules = Rules::default();
     let mut filters = Filters::default();
@@ -1330,6 +1475,7 @@ fn sheet<'a>(
             }
             0x0895 => extras.sort(&r, budget)?,
             0x009b => meta.push_str(",\"isFiltered\":1"),
+            0x0090 => meta.push_str(",\"hasSort\":1"),
             0x0868 => {
                 if !extras.feature(&g.context, &r, budget)? {
                     not_read.add(if r.u16(12) == Some(4) { "smartTags" } else { "features" }, 1);
@@ -1368,6 +1514,22 @@ fn sheet<'a>(
             }
             0x087b => rules.more(&r, budget)?,
             0x00b0 => not_read.add("pivotTables", 1),
+            0x004d => {
+                let bytes = r.whole(0);
+                budget.spend(bytes.len())?;
+                if is_printer(&bytes) {
+                    printer = bytes[2..].to_vec();
+                } else {
+                    not_read.add("printerSettings", 1);
+                }
+            }
+            // how the sheet shows how to say its texts, and the cells that do it
+            0x00ef => {
+                let count = usize::from(r.u16(4).unwrap_or(0));
+                let numbers = (0..count * 4).map_while(|i| r.u16(6 + i * 2));
+                list(&mut meta, "phonetic", words(&r, 2).chain(numbers));
+            }
+            0x0801 => not_read.add("webOptions", 1),
             0x0872 | 0x0878 => tables.start(&g.context, &r, budget)?,
             0x0875 => tables.go_on(&r, budget)?,
             0x0877 => tables.more(&g.context, &r, budget)?,
@@ -1476,12 +1638,21 @@ fn sheet<'a>(
         meta,
         more,
         background,
+        printer,
         media,
         cells: out,
         rows: row_info,
         merges,
         links: places,
     })
+}
+
+/// Two bytes, and then a DEVMODEW: how big it is without the part of the driver, and with it. An
+/// .xlsx has the same. A Mac and Excel 5.0 have something else
+fn is_printer(bytes: &[u8]) -> bool {
+    let data = Record::of(bytes);
+    let sizes = data.u16(2 + 68).zip(data.u16(2 + 70));
+    data.u16(0) == Some(0) && sizes.is_some_and(|(own, driver)| usize::from(own) + usize::from(driver) + 2 == bytes.len())
 }
 
 fn number(cells: &mut Cells, strings: &mut Texts, at: (u16, u16), style: u16, value: f64, budget: &mut Budget) -> Result<()> {
