@@ -24,16 +24,37 @@ const DATA = Buffer.from(Array.from({length: 20000}, (_, i) => `<c r="A${i}"><v>
 
 describe('the modules of Node in a browser', () => {
   it('have the hash of a password', () => {
-    for (let size = 0; size < 400; size++) {
-      const bytes = Buffer.from(Array.from({length: size}, (_, i) => (i * 31 + size * 7) % 256));
-      const good = crypto.createHash('sha512').update(bytes).digest('hex');
-      const hash = small.createHash('sha512').update(bytes.slice(0, size >> 1)).update(bytes.slice(size >> 1)); // eslint-disable-line no-bitwise
-      expect(hash.digest().toString('hex'), size).to.equal(good);
-    }
+    ['sha1', 'sha256', 'sha384', 'sha512'].forEach(name => {
+      for (let size = 0; size < 300; size++) {
+        const bytes = Buffer.from(Array.from({length: size}, (_, i) => (i * 31 + size * 7) % 256));
+        const good = crypto.createHash(name).update(bytes).digest('hex');
+        const half = Math.floor(size / 2);
+        const hash = small.createHash(name).update(bytes.slice(0, half)).update(bytes.slice(half));
+        expect(hash.digest().toString('hex'), `${name} ${size}`).to.equal(good);
+      }
+    });
     const long = crypto.randomBytes(300000);
     expect(small.createHash('sha512').update(long).digest().equals(crypto.createHash('sha512').update(long).digest())).to.equal(true);
-    expect(small.getHashes()).to.deep.equal(['sha512']);
     expect(() => small.createHash('md5')).to.throw('not supported');
+  });
+
+  it('have the AES of a file with a password', () => {
+    [16, 24, 32].forEach(size =>
+      ['cbc', 'ecb'].forEach(mode => {
+        const key = crypto.randomBytes(size);
+        const iv = mode === 'cbc' ? crypto.randomBytes(16) : null;
+        const name = `aes-${size * 8}-${mode}`;
+        const data = crypto.randomBytes(16 * 50);
+        ['createCipheriv', 'createDecipheriv'].forEach(way => {
+          const [good, our] = [crypto, small].map(from => {
+            const cipher = from[way](name, key, iv);
+            cipher.setAutoPadding(false);
+            return Buffer.concat([cipher.update(data.slice(0, 48)), cipher.update(data.slice(48)), cipher.final()]);
+          });
+          expect(our.equals(good), `${name} ${way}`).to.equal(true);
+        });
+      })
+    );
   });
 
   it('pack and unpack a part of a zip', async () => {

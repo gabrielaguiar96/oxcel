@@ -2680,6 +2680,7 @@ oxcel keeps what it has no API for, such as the charts of the file, pivot tables
 | ignoreNodes      |     N       |  Array      | A list of node names to ignore while loading the XLSX document. Improves performance in some situations. <br/> Available: `sheetPr`, `dimension`, `sheetViews `, `sheetFormatPr`, `cols `, `sheetData`, `autoFilter `, `mergeCells `, `rowBreaks`, `hyperlinks `, `pageMargins`, `dataValidations`, `pageSetup`, `headerFooter `, `printOptions `, `picture`, `drawing`, `sheetProtection`, `tableParts `, `conditionalFormatting`, `extLst`,|
 | checkParts       |     N       |  Boolean    | Looks for errors in all of the theme and of the parts of more than 1 MB that oxcel only keeps, such as the data of a pivot table. A damaged one is left out of the new file, and `workbook.warnings` says so. Default is `false`: only the start and the end of these count, because it takes time. |
 | allowIncomplete  |     N       |  Boolean    | `true` gives what is left of a damaged file in place of an error, for an `.xlsx` and an `.xls`. `workbook.warnings` then has an item `{feature: 'incomplete', worksheet, part, count, lastCell, cells, message}` for each sheet that lacks some of it ([more](../README.md#what-is-left-of-a-damaged-file)). The default is `false`. |
+| password         |     N       |  String     | The password of an encrypted `.xlsx` ([more](../README.md#files-with-a-password)). `writeFile`, `writeBuffer` and `write` have this option too. |
 
 ```javascript
 // read from a file
