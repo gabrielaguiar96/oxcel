@@ -255,9 +255,10 @@ const itemOf = text => cat(u16(text.length), u8(0), Buffer.from(text, 'latin1'))
     });
 
     it('a text field of a dialog', async () => {
-      const {list, warnings} = await save([controlOf(13, 1, [part(0x10, u16(1, 1, 1, 0))])]);
+      const {list, warnings} = await save([controlOf(13, 1, [part(0x10, u16(1, 1, 1, 0))], {text: X.boxText('x', undefined, 0x8212)})]);
       expect(warnings).to.deep.equal([]);
-      expect(list[0].does).to.deep.equal({objectType: 'EditBox', editVal: 'integer', multiLine: '1', verticalBar: '1'});
+      expect(list[0].does).to.deep.equal({objectType: 'EditBox', editVal: 'integer', lockText: '1', multiLine: '1', verticalBar: '1', passwordEdit: '1'});
+      expect(['VTEdit', 'EditValid', 'SecretEdit'].map(list[0].saysOf)).to.deep.equal(['1', undefined, '']);
     });
 
     it('how they move with the cells, and if they are hidden', async () => {

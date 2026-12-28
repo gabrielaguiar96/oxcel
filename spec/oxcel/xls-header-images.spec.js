@@ -178,6 +178,21 @@ const SHORT = {size: [75, 30], title: '', looks: {}};
     }
   });
 
+  it('are in a sheet with macros of Excel 4.0 and in a dialog', async () => {
+    const inside = number => [text(0x14, '&L&G'), header(imageOf('LH', number))];
+    const macros = {name: 'Macro1', kind: 1, bof: 0x40, records: [X.number(0, 0, 1), ...inside(1)]};
+    const dialog = {name: 'Dialog1', records: [record(0x81, u16(0x4d1)), ...inside(2)]};
+    const workbook = await load(fileOf([[], macros, dialog]));
+    expect(warningsOf(workbook)).to.deep.equal([]);
+    const saved = await workbook.xlsx.writeBuffer({macros: true});
+    const again = await (await load(saved)).xlsx.writeBuffer({macros: true});
+    for (const parts of [await partsOf(saved), await partsOf(again)]) {
+      expect(imagesOf(parts, 'xl/macrosheets/sheet1.xml')).to.deep.equal([{id: 'LH', ...SHORT, bytes: png(1)}]);
+      const name = Object.keys(parts).find(one => /^xl\/dialogsheets\/[^/]*\.xml$/.test(one));
+      expect(imagesOf(parts, name)).to.deep.equal([{id: 'LH', ...SHORT, bytes: png(2)}]);
+    }
+  });
+
   it('go to a copy of their sheet', async () => {
     const {workbook, parts, partsAgain} = await save(fileOf([[text(0x14, '&L&G'), header(imageOf('LH', 1))]]), undefined, book => {
       book.addWorksheet('Copy').model = {...book.worksheets[0].model, name: 'Copy'};

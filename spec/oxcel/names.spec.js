@@ -203,6 +203,32 @@ describe('defined names', () => {
     expect(left).not.to.contain('$A$2');
   });
 
+  it('writes the same names if somebody looks at them before or not', async () => {
+    const names = [
+      '<definedName name="twice">S!$A$1</definedName>',
+      '<definedName name="n" localSheetId="0">S!$B$2:$A$1</definedName>',
+      '<definedName name="twice">S!$A$1:$A$3,S!$B$1</definedName>',
+      '<definedName name="one" hidden="1">S!$A$1:$A$1</definedName>',
+      '<definedName name="quoted">\'It\'\'s\'!$A$1</definedName>',
+      '<definedName name="far">S!$ZZZ$1</definedName>',
+      '<definedName name="whole">S!$A:$A</definedName>',
+      '<definedName name="tax">0.21</definedName>',
+    ].join('');
+    const file = await withNames(names);
+    const [untouched, looked] = [await load(file), await load(file)];
+    looked.definedNames.forEach(() => {});
+    expect(looked.getWorksheet('S').getCell('A1').names).to.deep.equal(['twice', 'n', 'one']);
+    const written = await namesOf(untouched);
+    expect(written).to.equal(await namesOf(looked));
+    expect(written).to.contain('<definedName name="n" localSheetId="0">S!$A$1:$B$2</definedName>');
+    expect(written).to.contain('<definedName name="one" hidden="1">S!$A$1</definedName>');
+    expect(untouched.model.definedNames).to.deep.equal(looked.model.definedNames);
+    // and a change after it is written
+    untouched.getWorksheet('S').getCell('C3').name = 'new';
+    untouched.getWorksheet('S').spliceRows(1, 0, []);
+    expect(await namesOf(untouched)).to.contain('<definedName name="new">S!$C$4</definedName>').and.to.contain('S!$A$2:$A$4,S!$B$2');
+  });
+
   it('copies them with the model', async () => {
     const names = '<definedName name="n" localSheetId="1" hidden="1">T!$B$1</definedName><definedName name="tax">0.21</definedName>';
     const workbook = await load(await withNames(names, (_, book) => book.addWorksheet('T')));
@@ -230,5 +256,21 @@ describe('defined names', () => {
     const after = await namesOf(workbook);
     expect(after).not.to.contain('OFFSET');
     expect(after.match(/Print_Area/g)).to.have.length(1);
+  });
+
+  it('moves a name with few cells far apart as it moves any other', () => {
+    const names = new DefinedNames();
+    ['S!$A$3', 'S!$B$700', 'S!$A$701:$B$702', 'S!$C$1048576'].forEach(place => names.add(place, 'far'));
+    const {ranges} = names.getRanges('far');
+    expect(ranges).to.deep.equal(['S!$A$3', 'S!$B$700:$B$702', 'S!$A$701:$A$702', 'S!$C$1048576']);
+    names.spliceRows('S', 500, 1, 0);
+    expect(names.getRanges('far').ranges).to.deep.equal([
+      'S!$A$3', 'S!$B$699:$B$701', 'S!$A$700:$A$701', 'S!$C$1048575',
+    ]);
+    // the new row is a part of what is above and below it, and nothing goes over the end
+    names.spliceRows('S', 700, 0, 2);
+    expect(names.getRanges('far').ranges).to.deep.equal(['S!$A$3', 'S!$B$699:$B$703', 'S!$A$702:$A$703']);
+    names.spliceRows('S', 3, 1, 0);
+    expect(names.getRanges('far').ranges).to.deep.equal(['S!$B$698:$B$702', 'S!$A$701:$A$702']);
   });
 });
