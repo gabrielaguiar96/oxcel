@@ -4,6 +4,7 @@ const {load, patch, partOf, fileOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 const RangeIndex = verquire('utils/range-index');
+const Merges = verquire('xlsx/xform/sheet/merges');
 
 const withMerges = async (merges, rows = [[1]]) =>
   patch(await fileOf(rows), {
@@ -21,6 +22,30 @@ const heapOf = async work => {
   const result = await work();
   return [(process.memoryUsage().heapUsed - before) / 1e6, result];
 };
+
+describe('the merges of a sheet that is written', () => {
+  it('are the same by the place of a cell as by its address', () => {
+    const cells = [
+      ['A1', 'B1', 1, 2],
+      ['A1', 'A2', 2, 1],
+      ['A1', 'B2', 2, 2],
+      ['AZ101', 'BA101', 101, 53],
+      ['AZ101', 'BA1048576', 1048576, 53],
+      ['XFC7', 'XFD7', 7, 16384],
+      // the master is not the first cell
+      ['D9', 'C8', 8, 3],
+    ];
+    const [byAddress, byPlace] = [new Merges(), new Merges()];
+    byPlace.addRange('J1:K9');
+    byAddress.addRange('J1:K9');
+    cells.forEach(([master, address, row, col]) => {
+      byAddress.add({master, address});
+      byPlace.addCell(master, row, col);
+    });
+    expect(byPlace.mergeCells).to.deep.equal(byAddress.mergeCells);
+    expect(byPlace.mergeCells).to.deep.equal(['J1:K9', 'A1:B2', 'AZ101:BA1048576', 'XFC7:XFD7', 'C8:D9']);
+  });
+});
 
 describe('the index of ranges', () => {
   it('finds the same as a look at all the ranges', () => {
@@ -199,7 +224,7 @@ describe('columns of a file', () => {
     });
     const wb = await load(buffer);
     expect(wb.worksheets[0].columns.length).to.equal(16384);
-    expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12" customWidth="1"/>');
+    expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12"/>');
   });
 
   it('says which cell has the value and which ones do not', () => {

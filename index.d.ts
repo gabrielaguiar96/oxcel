@@ -1958,7 +1958,7 @@ export interface XlsxReadOptions {
 
 export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
 	/**
-	 * The option passed to JsZip#generateAsync(options)
+	 * The options of the zip, the same as those of JSZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
 
@@ -2353,11 +2353,16 @@ export interface WorkbookWarning {
 	 */
 	lastCell?: string;
 	/**
-	 * Only for `incomplete`: the cells that are not whole, such as `B7`. The value is `null` if it is not there.
-	 * A number is there without its number format, so it may be a date. No more than the first 1,000 of a sheet,
-	 * and 100,000 of a file
+	 * Only for `incomplete` and for `formulas` of an .xls. For `incomplete`, the cells that are not whole, such as
+	 * `B7`. The value is `null` if it is not there. A number is there without its number format, so it may be a date.
+	 * No more than the first 1,000 of a sheet, and 100,000 of a file. For `formulas`, the first cells with a formula
+	 * about a sheet that is not in the file, which have their last value there. No more than 100 of a sheet
 	 */
 	cells?: string[];
+	/**
+	 * Only for `formulas` of an .xls: the formulas of `cells`, in the same order
+	 */
+	formulas?: string[];
 	/**
 	 * The same in a sentence
 	 */

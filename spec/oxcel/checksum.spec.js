@@ -153,7 +153,7 @@ describe('the checksum of a part of a file', function() {
       }
     });
 
-    it('is looked at in a stream, and in a file that only JSZip can read', async function() {
+    it('is looked at in a stream, and in a file that only ZipReader can read', async function() {
       if (!engines.engine) this.skip();
       const file = await withPictures(withCrc(second));
       const workbook = await load(Buffer.concat([Buffer.from('#!/bin/sh\n'), file]));
@@ -214,7 +214,25 @@ describe('the checksum of a part of a file', function() {
     expect(new Set(found.map(([name]) => name)).size).to.equal(found.length);
   });
 
-  it('is known too if only JSZip can read the zip', async function() {
+  it('is that of the file if a part is not UTF-8', async function() {
+    // the original code reads only UTF-8
+    if (!engines.engine) this.skip();
+    const utf16 = content => Buffer.from(`\ufeff${content.toString().replace('UTF-8', 'UTF-16')}`, 'utf16le');
+    for (const isBad of [false, true]) {
+      const file = await rebuild(bytes, ({name}, content) => {
+        if (name !== SHEET) return undefined;
+        const text = utf16(content);
+        return {text, crc: zip.crc32(text) - (isBad ? 1 : 0)};
+      });
+      const workbook = await load(file);
+      expect(workbook.worksheets.map(sheet => sheet.getCell('A1').value)).to.deep.equal([5, 1234]);
+      expect(workbook.warnings.map(({worksheet, message}) => [worksheet, message.split(' ')[0]])).to.deep.equal(
+        isBad ? [['Good', SHEET]] : []
+      );
+    }
+  });
+
+  it('is known too if only ZipReader can read the zip', async function() {
     if (!zlib.crc32) this.skip();
     const file = await rebuild(bytes, withText(SHEET, '<v>5</v>', '<v>6</v>'));
     // something before the first part

@@ -1,6 +1,14 @@
 //! The zip container
 use crate::kinds::{refuse, Result};
 use memchr::memmem;
+use std::cell::RefCell;
+
+// To make these takes longer than to use them for a small file, so each thread keeps its own
+thread_local! {
+    static INFLATE: RefCell<libdeflater::Decompressor> = RefCell::new(libdeflater::Decompressor::new());
+    /// with its level
+    static DEFLATE: RefCell<Option<(u32, libdeflater::Compressor)>> = const { RefCell::new(None) };
+}
 
 pub struct Entry<'a> {
     pub name: String,
@@ -155,7 +163,7 @@ impl Entry<'_> {
             return Err(crate::kinds::Fail::TooBig(self.size));
         }
         content.resize(self.size, 0);
-        match libdeflater::Decompressor::new().deflate_decompress(self.data, &mut content) {
+        match INFLATE.with_borrow_mut(|inflate| inflate.deflate_decompress(self.data, &mut content)) {
             Ok(size) if size == self.size => Ok(content),
             _ => refuse("cannot inflate"),
         }
@@ -183,12 +191,18 @@ pub fn pack(bytes: Vec<u8>, level: u32, first: bool, last: bool) -> Piece {
         };
     }
     if last && first {
-        let level = libdeflater::CompressionLvl::new(level as i32).expect("a level from 1 to 9");
-        let mut deflate = libdeflater::Compressor::new(level);
-        let mut data = vec![0; deflate.deflate_compress_bound(size)];
-        let packed = deflate.deflate_compress(&bytes, &mut data).expect("deflate");
-        data.truncate(packed);
-        data.shrink_to_fit();
+        let data = DEFLATE.with_borrow_mut(|kept| {
+            if kept.as_ref().is_none_or(|(of, _)| *of != level) {
+                let level_of = libdeflater::CompressionLvl::new(level as i32).expect("a level from 1 to 9");
+                *kept = Some((level, libdeflater::Compressor::new(level_of)));
+            }
+            let (_, deflate) = kept.as_mut().expect("a compressor");
+            let mut data = vec![0; deflate.deflate_compress_bound(size)];
+            let packed = deflate.deflate_compress(&bytes, &mut data).expect("deflate");
+            data.truncate(packed);
+            data.shrink_to_fit();
+            data
+        });
         return Piece { data, crc, size };
     }
     let mut deflate = flate2::Compress::new(flate2::Compression::new(level), false);

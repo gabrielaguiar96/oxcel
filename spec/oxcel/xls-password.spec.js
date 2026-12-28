@@ -25,7 +25,12 @@ const allOf = async (bytes, options) => {
   Object.assign(workbook, {created: new Date(0), modified: new Date(0)});
   const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
   const parts = {};
-  await Promise.all(Object.keys(zip.files).map(async name => (parts[name] = await zip.file(name).async('base64'))));
+  const read = async name => {
+    const data = await zip.file(name).async('nodebuffer');
+    // a shape gets another number each time
+    parts[name] = Buffer.from(data.toString('latin1').replace(/(creationId [^>]*id=")[^"]*/g, '$1'), 'latin1').toString('base64');
+  };
+  await Promise.all(Object.keys(zip.files).map(read));
   return {warnings: workbook.warnings, model: JSON.stringify(workbook.model), parts};
 };
 const rowsOf = async bytes => {

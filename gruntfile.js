@@ -1,5 +1,7 @@
 'use strict';
 
+const builtins = require('browserify/lib/builtins'); // eslint-disable-line import/no-extraneous-dependencies
+
 module.exports = function(grunt) {
   grunt.loadNpmTasks('grunt-babel');
   grunt.loadNpmTasks('grunt-browserify');
@@ -43,6 +45,10 @@ module.exports = function(grunt) {
           // enable source map for browserify
           debug: true,
           standalone: 'ExcelJS',
+          builtins: Object.assign({}, builtins, {
+            stream: require.resolve('./scripts/browser-stream'),
+            _process: require.resolve('./scripts/browser-process'),
+          }),
         },
       },
       bare: {

@@ -16,6 +16,9 @@ const MAX_DEPTH: usize = 32;
 const RECORD_SIZE: usize = 300;
 const VALUE_SIZE: usize = 100;
 
+/// the name of the pivot table that a chart shows
+const PIVOT: u16 = 0x0858;
+
 /// `[kind, "bytes", extra, [children]]`, where `extra` is a formula, a text or properties, or null
 #[derive(Default)]
 pub struct Chart {
@@ -74,7 +77,7 @@ impl Chart {
             }
             0x1065 => self.kind = record.u16(0).unwrap_or(0),
             0x0203 | 0x027e | 0x0204 | 0x00d6 | 0x0205 if self.kind > 0 => self.value(context, record, budget)?,
-            0x1000..=0x10ff | 0x0856 | 0x0857 | 0x086a | 0x086b | 0x089d..=0x08a7 => self.record(context, record, budget)?,
+            0x1000..=0x10ff | 0x0856..=0x0859 | 0x086a | 0x086b | 0x089d..=0x08a7 => self.record(context, record, budget)?,
             // how big its texts are if the chart grows
             0x00a0 if self.depth > 0 => {}
             _ => return Ok(false),
@@ -99,7 +102,7 @@ impl Chart {
         // the pictures and gradients come as properties
         let whole;
         let bytes = match record.kind {
-            0x1066 => b"",
+            0x1066 | PIVOT => b"",
             0x1051 => record.data.get(..6).unwrap_or(b""),
             _ if record.more().is_empty() => record.data,
             _ => {
@@ -112,8 +115,9 @@ impl Chart {
         self.tree.push_str("\",");
         if is_formula {
             self.formula(context, record);
-        } else if record.kind == 0x100d {
-            match context.string(&mut record.reader(2), true) {
+        } else if record.kind == 0x100d || record.kind == PIVOT {
+            let at = if record.kind == PIVOT { 6 } else { 2 };
+            match context.string(&mut record.reader(at), true) {
                 Ok(text) => quote(&text, &mut self.tree),
                 Err(_) => {
                     self.unknown += 1;

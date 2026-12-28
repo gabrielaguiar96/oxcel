@@ -24,7 +24,7 @@ impl From<Medium> for XlsMedium {
 
 #[napi(object)]
 pub struct XlsSheet {
-    pub is_chart: bool,
+    pub kind: u8,
     pub meta: String,
     pub more: String,
     pub background: Option<XlsMedium>,
@@ -37,12 +37,20 @@ pub struct XlsSheet {
 }
 
 #[napi(object)]
+pub struct XlsCache {
+    pub meta: String,
+    pub fields: Buffer,
+    pub records: Buffer,
+}
+
+#[napi(object)]
 pub struct XlsWorkbook {
     pub meta: String,
     pub strings: Texts,
     pub runs: Uint32Array,
     pub sheets: Vec<XlsSheet>,
     pub media: Vec<XlsMedium>,
+    pub caches: Vec<XlsCache>,
     pub theme: Buffer,
     pub macros: Buffer,
     pub signature: Buffer,
@@ -73,7 +81,7 @@ impl Task for XlsTask {
                 .sheets
                 .into_iter()
                 .map(|sheet| XlsSheet {
-                    is_chart: sheet.is_chart,
+                    kind: sheet.kind,
                     meta: sheet.meta,
                     more: sheet.more,
                     background: sheet.background.map(XlsMedium::from),
@@ -83,6 +91,15 @@ impl Task for XlsTask {
                     rows: sheet.rows.into(),
                     merges: sheet.merges.into(),
                     links: sheet.links.into(),
+                })
+                .collect(),
+            caches: output
+                .caches
+                .into_iter()
+                .map(|cache| XlsCache {
+                    meta: cache.meta,
+                    fields: cache.fields.into_bytes().into(),
+                    records: cache.records.into_bytes().into(),
                 })
                 .collect(),
             theme: output.theme.into(),

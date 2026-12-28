@@ -6,6 +6,7 @@
 use crate::kinds::*;
 use crate::xls::{link_target, need, Budget};
 use crate::xls_controls::{control, is_control};
+use crate::xls_embedded::{embedded, Embedded, Stores};
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_formula::{decode, Context};
 use crate::xls_old_objects::{is_old, OldObjects};
@@ -38,6 +39,8 @@ struct Atom<'a> {
     data: &'a [u8],
     /// where it ends, in all the bytes
     end: usize,
+    /// it says that it has more
+    is_cut: bool,
 }
 
 /// The records in a box. The last one may be cut
@@ -76,6 +79,7 @@ impl<'a> Iterator for Atoms<'a> {
             kind,
             data: self.bytes.get(from..end)?,
             end: self.base + end,
+            is_cut: end - from < size,
         })
     }
 }
@@ -102,13 +106,15 @@ pub struct Medium {
     pub data: Vec<u8>,
 }
 
-/// All the pictures of the workbook. A shape has the number of one, from 1
-pub fn media(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Medium>> {
+/// All the pictures of the workbook. A shape has the number of one, from 1.
+/// If it `is_strict`, one with less than it says is damaged
+pub fn media(bytes: &[u8], is_strict: bool, budget: &mut Budget) -> Result<Vec<Medium>> {
     let mut media = Vec::new();
     for group in Atoms::of(bytes).filter(|atom| atom.kind == 0xf000) {
         for store in Atoms::inside(&group).filter(|atom| atom.kind == 0xf001) {
             for entry in Atoms::inside(&store) {
                 budget.spend(200)?;
+                let is_cut = is_strict && entry.is_cut;
                 let picture = if entry.kind == 0xf007 {
                     let name = usize::from(entry.data.get(33).copied().unwrap_or(0));
                     Atoms::of(entry.data.get(36 + name..).unwrap_or(b"")).next()
@@ -116,6 +122,7 @@ pub fn media(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Medium>> {
                     Some(entry)
                 };
                 let medium = match picture {
+                    Some(picture) if is_cut || is_strict && picture.is_cut => None,
                     Some(picture) => medium(&picture, budget)?,
                     None => None,
                 };
@@ -191,7 +198,7 @@ fn unpack(packed: &[u8], out: &mut Vec<u8>, budget: &mut Budget) -> Result<bool>
 }
 
 /// The start of a .bmp, that the picture in a workbook does not have
-fn bitmap(data: &[u8]) -> Option<Vec<u8>> {
+pub fn bitmap(data: &[u8]) -> Option<Vec<u8>> {
     let head = u32_at(data, 0)? as usize;
     let colors = match head {
         12 => {
@@ -255,11 +262,15 @@ struct Object {
     action: Option<String>,
     /// what else a button, a list or another control has, as JSON
     control: Option<String>,
+    /// a document of another program, or an ActiveX control
+    embedded: Option<Embedded>,
 }
 
 struct Text {
     flags: u16,
     rotation: u16,
+    /// what a button of a dialog does, and the letter of a control
+    button: [u16; 2],
     text: String,
     /// a position and a font
     runs: Vec<u16>,
@@ -297,9 +308,9 @@ impl Drawing {
         Ok(())
     }
 
-    pub fn object(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
+    pub fn object(&mut self, context: &Context, record: &Record, stores: &Stores, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         if !context.is_biff8 || is_old(record) {
-            self.old.add(context, record, budget)?;
+            self.old.add(context, record, stores, media, budget)?;
             self.last = Some(self.old.number());
             return Ok(());
         }
@@ -311,12 +322,17 @@ impl Drawing {
             has: Vec::new(),
             action: None,
             control: None,
+            embedded: None,
         };
         let mut used = 0;
         if is_control(object.kind) {
             let (json, more) = control(context, record, budget)?;
             object.control = Some(json);
             used = more;
+        }
+        const PICTURE: u16 = 8;
+        if object.kind == PICTURE {
+            object.embedded = embedded(context, record, budget)?;
         }
         let mut at = 0;
         while let (Some(kind), Some(size)) = (record.u16(at), record.u16(at + 2)) {
@@ -367,6 +383,7 @@ impl Drawing {
         let mut text = Text {
             flags: need(record.u16(0), what)?,
             rotation: need(record.u16(2), what)?,
+            button: [need(record.u16(4), what)?, need(record.u16(6), what)?],
             text: String::new(),
             runs: Vec::new(),
             link: match record.u16(16) {
@@ -395,14 +412,21 @@ impl Drawing {
         self.go_on(&record.more()[used..], budget)
     }
 
+    /// If there is something, and it is not a whole drawing of a sheet. For the pictures of a header, that
+    /// have no other record
+    pub fn is_damaged(&self) -> bool {
+        let is_sheet = |atom: &Atom| atom.kind == 0xf002 && Atoms::inside(atom).any(|atom| atom.kind == 0xf003);
+        !self.bytes.is_empty() && !Atoms::of(&self.bytes).any(|atom| !atom.is_cut && is_sheet(&atom))
+    }
+
     /// The shapes as JSON. The pictures in what Excel 2007 says about them go to `media`
-    pub fn json(&mut self, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
+    pub fn json(&mut self, stores: &Stores, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<String> {
         let mut out = String::from("[");
         for sheet in Atoms::of(&self.bytes).filter(|atom| atom.kind == 0xf002) {
             for group in Atoms::inside(&sheet).filter(|atom| atom.kind == 0xf003) {
                 // the first one is the sheet itself
                 for atom in Atoms::inside(&group).skip(1) {
-                    self.shape(&atom, 0, &mut out, media, budget)?;
+                    self.shape(&atom, 0, &mut out, stores, media, budget)?;
                 }
             }
         }
@@ -441,6 +465,7 @@ impl Drawing {
         atom: &Atom,
         depth: usize,
         out: &mut String,
+        stores: &Stores,
         media: &mut Vec<Medium>,
         budget: &mut Budget,
     ) -> Result<()> {
@@ -453,19 +478,19 @@ impl Drawing {
         }
         out.push('{');
         if atom.kind == 0xf004 {
-            self.parts(atom, out, media, budget)?;
+            self.parts(atom, out, stores, media, budget)?;
             out.push('}');
             return Ok(());
         }
         let mut children = Atoms::inside(atom);
         if let Some(own) = children.next().filter(|own| own.kind == 0xf004) {
-            self.parts(&own, out, media, budget)?;
+            self.parts(&own, out, stores, media, budget)?;
             out.push(',');
         }
         out.push_str("\"children\":[");
         if depth < MAX_DEPTH {
             for child in children {
-                self.shape(&child, depth + 1, out, media, budget)?;
+                self.shape(&child, depth + 1, out, stores, media, budget)?;
             }
             out.push_str("]}");
         } else {
@@ -474,7 +499,14 @@ impl Drawing {
         Ok(())
     }
 
-    fn parts(&self, atom: &Atom, out: &mut String, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
+    fn parts(
+        &self,
+        atom: &Atom,
+        out: &mut String,
+        stores: &Stores,
+        media: &mut Vec<Medium>,
+        budget: &mut Budget,
+    ) -> Result<()> {
         let from = out.len();
         let mut kind = None;
         out.push_str("\"props\":[");
@@ -494,7 +526,7 @@ impl Drawing {
                 }
                 0xf00f => add(out, "child", numbers().take(4)),
                 0xf010 => add(out, "anchor", words().take(9)),
-                0xf011 => kind = self.object_at(part.end, out),
+                0xf011 => kind = self.object_at(part.end, out, stores, media, budget)?,
                 0xf00d => self.text_at(part.end, out),
                 _ => {}
             }
@@ -515,8 +547,17 @@ impl Drawing {
         Ok(())
     }
 
-    fn object_at(&self, end: usize, out: &mut String) -> Option<u16> {
-        let at = self.objects.binary_search_by_key(&end, |object| object.0).ok()?;
+    fn object_at(
+        &self,
+        end: usize,
+        out: &mut String,
+        stores: &Stores,
+        media: &mut Vec<Medium>,
+        budget: &mut Budget,
+    ) -> Result<Option<u16>> {
+        let Ok(at) = self.objects.binary_search_by_key(&end, |object| object.0) else {
+            return Ok(None);
+        };
         let object = &self.objects[at].1;
         let _ = write!(out, ",\"object\":{at},\"kind\":{},\"id\":{},\"flags\":{}", object.kind, object.id, object.flags);
         add(out, "has", object.has.iter());
@@ -528,7 +569,10 @@ impl Drawing {
             out.push_str(",\"control\":");
             out.push_str(control);
         }
-        Some(object.kind)
+        if let Some(embedded) = &object.embedded {
+            embedded.json(stores, out, media, budget)?;
+        }
+        Ok(Some(object.kind))
     }
 
     fn text_at(&self, end: usize, out: &mut String) {
@@ -537,6 +581,9 @@ impl Drawing {
             out.push_str(",\"text\":");
             quote(&text.text, out);
             let _ = write!(out, ",\"textFlags\":{},\"textRotation\":{}", text.flags, text.rotation);
+            if text.button != [0, 0] {
+                add(out, "button", text.button.iter());
+            }
             add(out, "runs", text.runs.iter());
             if let Some(link) = &text.link {
                 out.push_str(",\"link\":");
