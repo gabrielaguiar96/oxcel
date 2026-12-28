@@ -14,25 +14,25 @@
       "version": "1.5.0",
       "case": "generate",
       "exceljs": {
-        "first": 2045,
-        "warm": 1711,
+        "first": 1992,
+        "warm": 1683,
         "base": 97,
-        "peak": 503,
-        "bytes": 1975089,
+        "peak": 504,
+        "bytes": 1975090,
         "range": [
-          1682,
-          1745
+          1655,
+          1695
         ]
       },
       "oxcel": {
-        "first": 218,
-        "warm": 72,
+        "first": 207,
+        "warm": 99,
         "base": 80,
         "peak": 134,
-        "bytes": 2083484,
+        "bytes": 2083483,
         "range": [
-          72,
-          73
+          89,
+          100
         ]
       }
     },
@@ -41,25 +41,25 @@
       "version": "1.5.0",
       "case": "export",
       "exceljs": {
-        "first": 2168,
-        "warm": 1687,
+        "first": 2136,
+        "warm": 1634,
         "base": 84,
-        "peak": 528,
-        "bytes": 1961441,
+        "peak": 543,
+        "bytes": 1961442,
         "range": [
-          1593,
-          1724
+          1589,
+          1763
         ]
       },
       "oxcel": {
-        "first": 308,
-        "warm": 157,
+        "first": 292,
+        "warm": 152,
         "base": 66,
         "peak": 143,
-        "bytes": 2046278,
+        "bytes": 2046277,
         "range": [
-          155,
-          160
+          127,
+          155
         ]
       }
     },
@@ -68,25 +68,25 @@
       "version": "1.5.0",
       "case": "read",
       "exceljs": {
-        "first": 1852,
-        "warm": 1381,
+        "first": 1792,
+        "warm": 1344,
         "base": 58,
-        "peak": 335,
+        "peak": 336,
         "bytes": 0,
         "range": [
-          1355,
-          1420
+          1288,
+          1380
         ]
       },
       "oxcel": {
-        "first": 241,
-        "warm": 98,
+        "first": 217,
+        "warm": 90,
         "base": 39,
-        "peak": 124,
+        "peak": 117,
         "bytes": 0,
         "range": [
-          93,
-          103
+          86,
+          92
         ]
       }
     }

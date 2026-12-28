@@ -1,7 +1,8 @@
 # Is a pull request slower than main? Both do the same work on the same machine, by turns.
 # Before each release it must run by hand against the last one, because many small losses do not show in
 # any of the pull requests: gh workflow run speed.yml -f base=v0.2.0
-# By hand it has more rounds and a lower limit (bench/speed.js).
+# By hand it has more rounds, more laps and a lower limit (bench/speed.js), and 5 machines for each runtime:
+# one only for `read`, that has files of 13 sizes.
 name: Speed
 on:
   pull_request:
@@ -11,6 +12,9 @@ on:
       base:
         description: What to compare with, as the tag of the last release
         required: true
+      cases:
+        description: Only these cases, as merges,links. For a loss that a pull request found
+        required: false
 
 permissions:
   contents: read
@@ -31,9 +35,10 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [node, bun]
-    name: speed (${{ matrix.runtime }})
+        part: ${{ fromJSON(inputs.base && !inputs.cases && '[1, 2, 3, 4, "read"]' || '[1]') }}
+    name: speed (${{ matrix.runtime }}${{ inputs.base && (inputs.cases && format(', {0}', inputs.cases) || matrix.part == 'read' && ', read' || format(', {0} of 4', matrix.part)) }})
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.base && 90 || 30 }}
+    timeout-minutes: ${{ inputs.base && 350 || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,9 +54,11 @@ jobs:
         env:
           BASE: ${{ inputs.base || 'HEAD^1' }}
           RELEASE: ${{ inputs.base && '--release' }}
+          SPEED_PART: ${{ inputs.base && !inputs.cases && (matrix.part == 'read' && 'read' || format('{0}/4', matrix.part)) || '1/1' }}
+          SPEED_CASES: ${{ inputs.cases }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: speed-${{ matrix.runtime }}
+          name: speed-${{ matrix.runtime }}${{ inputs.base && format('-{0}', matrix.part) }}
           path: speed.json
           retention-days: 30

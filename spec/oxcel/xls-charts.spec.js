@@ -4,6 +4,7 @@
 // not write is here as records.
 const fs = require('fs');
 const path = require('path');
+const {deflateRawSync} = require('zlib');
 const JSZip = require('jszip');
 const X = require('./xls-file');
 const C = require('./chart-records');
@@ -25,7 +26,7 @@ const textsOf = async bytes => {
   const texts = {};
   await Promise.all(
     Object.keys(zip.files)
-      .filter(name => /\.(xml|rels)$/.test(name))
+      .filter(name => /\.(xml|rels|png)$/.test(name))
       .map(async name => {
         texts[name] = await zip.files[name].async('string');
       })
@@ -315,6 +316,19 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(warningsOf(workbook)).to.deep.equal([]);
     });
 
+    it('a gradient, with a warning if an .xlsx does not have its kind', async () => {
+      const columns = kind => {
+        const gradient = record(0x1066, X.art(0xf00b, 3, 3, u16(0x180), u32(kind), u16(0x181), u32(0xff), u16(0x183), u32(0xff00)), X.art(0xf122, 0, 3));
+        const looks = [record(0x1007, u32(0), u16(0, 0, 1, 0)), record(0x100a, u32(0, 0), u16(1, 0, 8, 9)), gradient];
+        return readChart({groups: [BAR], list: [C.series(0, {looks})]});
+      };
+      for (const [kind, isSame] of [[5, true], [6, false], [7, true], [8, false]]) {
+        const {root, workbook} = await columns(kind);
+        expect(all(root, 'a:gradFill')).to.have.length(kind < 8 ? 1 : 0);
+        expect(warningsOf(workbook)).to.deep.equal(isSame ? [] : [['chartLooks', 'Sheet1', 1]]);
+      }
+    });
+
     it('axes without their labels, as Excel shows them', async () => {
       const place = record(0x101e, u8(0, 0, 3, 1), Buffer.alloc(26));
       // the kind of the line, and the bit that keeps the labels
@@ -506,6 +520,23 @@ const summaryOf = ({sheet, place, xml}) => {
   describe('that are not all known', () => {
     const LABEL = {one: 0, two: 1, flags: 4};
 
+    it('have their places as parts of all the chart, though the file does not count its border', async () => {
+      const legend = C.box(0x1015, cat(C.nothing(16), u8(3, 1), u16(0)), record(0x104f, u16(5, 1), u32(2000, 1000, 100, 60)));
+      const options = {groups: [C.group(0x1017, u16(0, 150, 0), legend)], flags: 0x12};
+      const placesOf = root =>
+        ['plotArea', 'legend'].map(name => {
+          const [layout] = all(all(root, name)[0], 'manualLayout');
+          return ['x', 'y', 'w', 'h'].map(side => Number(attribute(layout, side)[0]).toFixed(4));
+        });
+      // 4 points of 400 and of 300, at each side
+      const {root} = await readChart(options);
+      expect(placesOf(root)).to.deep.equal([['0.1080', '0.1107', '0.7840', '0.7787'], ['0.5000', '0.2567', '0.2500', '0.2000']]);
+      // a sheet that is a chart has no border
+      const book = X.stream({globals, sheets: [{name: 'Cells', records: cells}, {name: 'Chart', kind: 2, bof: 0x20, records: C.chart(options)}]});
+      const [sheet] = chartsOf(await save(await load(X.container({Workbook: book}))));
+      expect(placesOf(parse(sheet.xml))).to.deep.equal([['0.1000', '0.1000', '0.8000', '0.8000'], ['0.5000', '0.2500', '0.2500', '0.2000']]);
+    });
+
     it('have the place of a label that the user moved', async () => {
       const layoutOf = root => ['x', 'y'].map(name => Number(attribute(all(root, 'dLbl')[0], name)[0]).toFixed(2));
       const columns = await readChart({groups: [BAR], more: [C.text(4, null, {...LABEL, place: [100, -200]})]});
@@ -514,15 +545,34 @@ const summaryOf = ({sheet, place, xml}) => {
       // three equal slices: the second one is at the bottom, and goes to the left
       const caches = [record(0x1065, u16(1)), ...[1, 1, 1].map((value_, i) => X.number(i, 0, value_))];
       const pie = await readChart({groups: [C.group(0x1019, u16(0, 0, 0))], axes: [], more: [C.text(4, null, {...LABEL, place: [90, 0]})], after: caches, size: [300, 300]});
-      expect(layoutOf(pie.root)).to.deep.equal(['-0.44', '-0.44']);
-      expect(warningsOf(pie.workbook)).to.deep.equal([]);
+      expect(layoutOf(pie.root)).to.deep.equal(['-0.43', '-0.43']);
+      // it depends on where Excel puts the others
+      expect(warningsOf(pie.workbook)).to.deep.equal([['chartLooks', 'Sheet1', 1]]);
+      const others = [
+        // the categories go up, and the values to the right: a chart of Excel 2010 has both places
+        {groups: [C.group(0x1017, u16(0, 150, 1))], place: [100, 0], layout: ['0.00', '-0.08']},
+        // but how far one goes to the side is not sure
+        {groups: [C.group(0x1017, u16(0, 150, 1))], layout: ['0.16', '-0.08'], warning: 'chartParts'},
+        // axes that go the other way
+        {groups: [BAR], axes: [C.box(0x101d, Buffer.alloc(18), record(0x1020, u16(1, 1, 1, 5))), C.values({flags: 0x15f})], layout: ['-0.08', '0.16']},
+        // a label is in the middle of a ring
+        {groups: [C.group(0x1019, u16(0, 50, 0))], axes: [], place: [90, 0], after: caches, size: [300, 300], layout: ['-0.29', '-0.29'], warning: 'chartLooks'},
+        {groups: [C.group(0x103e, u16(1, 0))], size: [600, 300], layout: ['0.02', '-0.08']},
+      ];
+      for (const {layout, warning, place = [100, -200], ...chart} of others) {
+        // eslint-disable-next-line no-await-in-loop
+        const {root, workbook} = await readChart({...chart, more: [C.text(4, null, {...LABEL, place})]});
+        expect(layoutOf(root)).to.deep.equal(layout);
+        expect(warningsOf(workbook)).to.deep.equal(warning ? [[warning, 'Sheet1', 1]] : []);
+      }
     });
 
     it('are read, with a warning for what is not', async () => {
-      const lying = C.group(0x1017, u16(0, 150, 1));
+      // the angle of a slice in the second pie is not known
+      const second = C.group(0x1061, cat(u8(2, 0), u16(3, 0, 0, 0, 75, 100), f64(0), u16(0)));
       const label = C.text(4, null, {...LABEL, place: [100, 0]});
       const theme = C.added(2, [7, 0x33, Buffer.from('theme')]);
-      const {workbook} = await readChart({groups: [lying], more: [label], after: [theme]});
+      const {workbook} = await readChart({groups: [second], axes: [], more: [label], after: [theme]});
       expect(warningsOf(workbook)).to.deep.equal([['chartParts', 'Sheet1', 2]]);
       expect(workbook.warnings[0].message).to.contain('theme');
       const looks = await readChart({groups: [BAR], more: [C.added(5, [7, 0x1e, Buffer.from('look')], [2, 0x5b, 1], [0, 0x59], [4, 0x35, 9], [1, 0x59])]});
@@ -532,6 +582,92 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(warningsOf(strange.workbook)).to.deep.equal([['chartParts', 'Sheet1', 1]]);
       const drawn = await readChart({groups: [BAR], after: [X.object(2, 1)]});
       expect(warningsOf(drawn.workbook)).to.deep.equal([['shapes', 'Sheet1', 1]]);
+    });
+
+    describe('a theme of its own', () => {
+      const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+      const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      const colors = `<a:clrScheme xmlns:a="${DRAWING}" name="x"/>`;
+      const themeOf = inside => `<a:themeOverride xmlns:a="${DRAWING}" xmlns:r="${OFFICE}">${inside}</a:themeOverride>`;
+      const MAP = 'bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent2" accent2="accent1" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"';
+      const mapOf = inside => Buffer.from(`<a:clrMapOvr xmlns:a="${DRAWING}">${inside}</a:clrMapOvr>`);
+      const pack = (xml, change = () => {}) => {
+        const zip = new JSZip();
+        zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>');
+        zip.file('theme/theme/themeOverride1.xml', xml);
+        change(zip);
+        return zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+      };
+      const readWith = (...added) => readChart({groups: [BAR], after: [C.added(2, ...added)]});
+      // [the theme of the only chart, its rels]
+      const themeIn = ({texts}) => {
+        const [found] = relsOf(texts, 'xl/charts/chart1.xml').filter(({type}) => type === 'themeOverride');
+        return found && [texts[found.name], relsOf(texts, found.name)];
+      };
+
+      it('is a part, with its pictures', async () => {
+        const picture = '<a:fmtScheme><a:blipFill><a:blip r:embed="rId1"/></a:blipFill></a:fmtScheme>';
+        const withPicture = zip => {
+          zip.file('theme/theme/_rels/themeOverride1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${OFFICE}/image" Target="../media/image1.png"/></Relationships>`);
+          zip.file('theme/media/image1.png', 'a wall');
+        };
+        const xml = themeOf(colors + picture);
+        const chart = await readWith([4, 0x03, 5], [7, 0x33, await pack(xml, withPicture)], [7, 0x34, mapOf(`<a:overrideClrMapping ${MAP}/>`)]);
+        expect(warningsOf(chart.workbook)).to.deep.equal([]);
+        const [theme, [image]] = themeIn(chart);
+        expect(theme).to.equal(xml);
+        expect(chart.texts[image.name]).to.equal('a wall');
+        expect(chart.charts[0].xml).to.include(`<c:clrMapOvr ${MAP}/>`);
+        // and it is still there after one more time
+        const again = await save(await load(await chart.workbook.xlsx.writeBuffer()));
+        expect(themeIn({texts: again})[0]).to.equal(xml);
+        const plain = await readWith([7, 0x33, await pack(xml)]);
+        expect(warningsOf(plain.workbook)).to.deep.equal([['chartParts', 'Sheet1', 1]]);
+        expect(themeIn(plain)[0]).to.include('<a:solidFill>').and.not.to.include('blip');
+      });
+
+      it('may also be there without a package', async () => {
+        const xml = themeOf(colors);
+        const map = mapOf('<a:masterClrMapping/>');
+        for (const data of [Buffer.from(xml), deflateRawSync(xml)]) {
+          // eslint-disable-next-line no-await-in-loop
+          const chart = await readWith([7, 0x33, data], [7, 0x34, deflateRawSync(map)]);
+          expect(warningsOf(chart.workbook)).to.deep.equal([]);
+          expect(themeIn(chart)[0]).to.equal(xml);
+          expect(chart.charts[0].xml).not.to.include('clrMapOvr');
+        }
+      });
+
+      it('is a warning if it is damaged, and never something else', async () => {
+        const bad = [
+          [7, 0x33, await pack(themeOf(''))],
+          [7, 0x33, await pack(themeOf(colors).replace('</a:', '</b:'))],
+          [7, 0x33, (await pack(themeOf(colors))).subarray(0, 90)],
+          [7, 0x33, deflateRawSync(Buffer.alloc(5 * 1024 * 1024))],
+          [7, 0x33, Buffer.from('')],
+          [4, 0x33, 7],
+          [7, 0x34, mapOf(`<a:overrideClrMapping ${MAP.replace('dk1', 'phClr')}/>`)],
+          [7, 0x34, mapOf('')],
+          [7, 0x34, Buffer.from('')],
+        ];
+        for (const added of bad) {
+          const chart = await readWith(added); // eslint-disable-line no-await-in-loop
+          expect(warningsOf(chart.workbook)).to.deep.equal([['chartParts', 'Sheet1', 1]]);
+          expect(themeIn(chart)).to.equal(undefined);
+          expect(chart.charts[0].xml).not.to.include('clrMapOvr');
+        }
+      });
+    });
+
+    it('have a limit for all their themes together', async () => {
+      const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+      // 3 MB of spaces, 30 times
+      const xml = `<a:themeOverride xmlns:a="${DRAWING}"><a:clrScheme name="x"/>${' '.repeat(3 * 1024 * 1024)}</a:themeOverride>`;
+      const after = [C.added(2, [7, 0x33, deflateRawSync(xml)])];
+      const shapes = Array.from({length: 30}, (_, i) => C.shape(C.chart({groups: [BAR], after}), {id: i + 1}));
+      const {workbook, texts} = await read([X.drawing(shapes)]);
+      expect(Object.keys(texts).filter(name => /themeOverride/.test(name))).to.have.length(21);
+      expect(warningsOf(workbook)).to.deep.equal([['chartParts', 'Sheet1', 9]]);
     });
 
     it('and one with nothing to show is a warning', async () => {

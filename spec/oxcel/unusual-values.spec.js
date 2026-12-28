@@ -440,7 +440,7 @@ describe('a formula with an empty text as its result', function() {
     const first = await write(wb);
     expect(emptyOf(first)).to.deep.equal(EMPTY);
     expect(emptyOf(await write(wb))).to.deep.equal(EMPTY);
-    expect(sheetOf(first, 'A')).to.include('<c r="B11" t="str"><f>').and.include('<v> </v>');
+    expect(sheetOf(first, 'A')).to.include('<c r="B11" t="str"><f>').and.include('<v xml:space="preserve"> </v>');
     const again = await load(await wb.xlsx.writeBuffer());
     expect(emptyOf(await write(again))).to.deep.equal(EMPTY);
   });
