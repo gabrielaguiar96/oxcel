@@ -41,7 +41,7 @@ fn distance_code(distance: u32) -> (u32, u32) {
 }
 
 pub struct Deflate {
-    /// a literal, or distance << 16 | length
+    /// a literal, or 1 << 31 | code of the distance << 24 | (distance - 1) << 9 | length
     tokens: Vec<u32>,
     literals: [u32; LITERALS],
     distances: [u32; DISTANCES],
@@ -137,9 +137,11 @@ fn codes(lengths: &[u8], out: &mut [u32]) {
 }
 
 impl Deflate {
-    pub fn new(expected: usize) -> Self {
+    /// `tokens` may be the memory that `finish` gave back
+    pub fn new(expected: usize, mut tokens: Vec<u32>) -> Self {
+        tokens.reserve(BLOCK + 512);
         Deflate {
-            tokens: Vec::with_capacity(BLOCK + 512),
+            tokens,
             literals: [0; LITERALS],
             distances: [0; DISTANCES],
             out: Vec::with_capacity(expected),
@@ -158,8 +160,11 @@ impl Deflate {
     #[inline(always)]
     pub fn matched(&mut self, length: usize, distance: usize) {
         self.literals[257 + LENGTH_CODE[(length - 3) & 255] as usize] += 1;
-        self.distances[distance_code(distance as u32).0 as usize % DISTANCES] += 1;
-        self.tokens.push((distance as u32) << 9 | length as u32 | 1 << 31);
+        let distance = distance as u32;
+        let (code, _) = distance_code(distance);
+        self.distances[code as usize % DISTANCES] += 1;
+        self.tokens
+            .push(1 << 31 | code << 24 | (distance - 1) << 9 | length as u32);
     }
 
     /// Call it now and then: it ends the block when it is long enough
@@ -256,37 +261,48 @@ impl Deflate {
             let more = (i + 3) as u32 - LENGTH_BASE[code] as u32;
             (literal_codes[257 + code] | more << bits) << 8 | (bits + LENGTH_BITS[code] as u32)
         });
+        // the same for each code of a distance, and how many extra bits come after it
+        let distance: [(u32, u32); 32] = std::array::from_fn(|code| {
+            let bits = *distance_lengths.get(code).unwrap_or(&0) as u32;
+            let code_bits = *distance_codes.get(code).unwrap_or(&0);
+            (code_bits << 8 | bits, (code as u32 / 2).saturating_sub(1))
+        });
         let tokens = std::mem::take(&mut self.tokens);
-        self.out.reserve(tokens.len() * 6 + 64);
         let (mut bits, mut count) = (self.bits, self.count);
+        let mut at = self.out.len();
+        // 48 bits for a token at most, and room for the last 8 bytes
+        self.out.resize(at + tokens.len() * 6 + 16, 0);
+        let out = &mut self.out[..];
+        // puts the whole bytes of `bits` in the output, and leaves less than 8 bits
+        let mut flush = |bits: &mut u64, count: &mut u32| {
+            out[at..at + 8].copy_from_slice(&bits.to_le_bytes());
+            at += (*count >> 3) as usize;
+            *bits >>= *count & !7;
+            *count &= 7;
+        };
+        flush(&mut bits, &mut count);
         for token in &tokens {
             if token >> 31 == 0 {
                 let entry = literal[*token as usize & 255];
                 bits |= ((entry >> 8) as u64) << count;
                 count += entry & 255;
-            } else {
-                let entry = length[((token & 511) as usize - 3) & 255];
-                bits |= ((entry >> 8) as u64) << count;
-                count += entry & 255;
-                let distance = token << 1 >> 10;
-                let (code, more) = distance_code(distance);
-                let n = distance_lengths[code as usize % DISTANCES] as u32;
-                let value =
-                    distance_codes[code as usize % DISTANCES] | ((distance - 1) & ((1 << more) - 1)) << n;
-                if count >= 32 {
-                    self.out.extend_from_slice(&(bits as u32).to_le_bytes());
-                    bits >>= 32;
-                    count -= 32;
+                // a match takes 48 bits
+                if count >= 16 {
+                    flush(&mut bits, &mut count);
                 }
-                bits |= (value as u64) << count;
-                count += n + more;
+                continue;
             }
-            if count >= 32 {
-                self.out.extend_from_slice(&(bits as u32).to_le_bytes());
-                bits >>= 32;
-                count -= 32;
-            }
+            let entry = length[((token & 511) as usize).wrapping_sub(3) & 255];
+            bits |= ((entry >> 8) as u64) << count;
+            count += entry & 255;
+            let (entry, more) = distance[(token >> 24) as usize & 31];
+            bits |= ((entry >> 8) as u64) << count;
+            count += entry & 255;
+            bits |= ((token >> 9 & ((1 << more) - 1)) as u64) << count;
+            count += more;
+            flush(&mut bits, &mut count);
         }
+        self.out.truncate(at);
         self.bits = bits;
         self.count = count;
         self.put(literal_codes[256], literal_lengths[256] as u32);
@@ -297,8 +313,8 @@ impl Deflate {
     }
 
     /// Ends the last block. If more pieces come after this one, an empty stored block takes the
-    /// output to a whole byte
-    pub fn finish(mut self, last: bool) -> Vec<u8> {
+    /// output to a whole byte. Gives the output, and the memory of the tokens for the next one
+    pub fn finish(mut self, last: bool) -> (Vec<u8>, Vec<u32>) {
         self.block(last);
         if !last {
             self.put(0, 3);
@@ -311,7 +327,7 @@ impl Deflate {
         if !last {
             self.out.extend_from_slice(&[0, 0, 255, 255]);
         }
-        self.out
+        (self.out, self.tokens)
     }
 }
 
@@ -352,16 +368,16 @@ mod tests {
                 }
             }
             // all in one block, so that these are the counts
-            let mut deflate = Deflate::new(0);
+            let mut deflate = Deflate::new(0, vec![]);
             text.iter().for_each(|byte| deflate.literal(*byte));
-            assert_eq!(unpack(&deflate.finish(true), text.len()), text);
+            assert_eq!(unpack(&deflate.finish(true).0, text.len()), text);
         }
     }
 
     /// The same for the distances, with all the lengths of a match
     #[test]
     fn packs_all_lengths_and_distances() {
-        let mut deflate = Deflate::new(0);
+        let mut deflate = Deflate::new(0, vec![]);
         let mut text = vec![];
         let mut next = 7u32;
         for _ in 0..32768 {
@@ -388,7 +404,7 @@ mod tests {
             repeat = (repeat * 5 / 4 + 1).min(2000);
         }
         deflate.block(false);
-        assert_eq!(unpack(&deflate.finish(true), text.len()), text);
-        assert_eq!(unpack(&Deflate::new(0).finish(true), 0), []);
+        assert_eq!(unpack(&deflate.finish(true).0, text.len()), text);
+        assert_eq!(unpack(&Deflate::new(0, vec![]).finish(true).0, 0), []);
     }
 }

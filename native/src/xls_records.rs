@@ -237,3 +237,47 @@ pub enum Known {
     Yes,
     No,
 }
+
+/// Bytes that end where the record ends
+pub struct Bytes<'a>(pub &'a [u8]);
+
+impl<'a> Bytes<'a> {
+    pub fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    pub fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    pub fn u16(&mut self) -> Option<u16> {
+        u16_at(self.take(2)?, 0)
+    }
+
+    pub fn u32(&mut self) -> Option<u32> {
+        u32_at(self.take(4)?, 0)
+    }
+
+    pub fn f64(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    pub fn sized(&mut self) -> Option<&'a [u8]> {
+        let size = self.u16()?;
+        self.take(usize::from(size))
+    }
+
+    /// a text of Excel 97 and later, with its length before it
+    pub fn text(&mut self) -> Option<String> {
+        let count = usize::from(self.u16()?);
+        let mut text = String::new();
+        if self.u8()? & 1 != 0 {
+            utf16(self.take(count * 2)?, &mut text);
+        } else {
+            latin1(self.take(count)?, &mut text);
+        }
+        Some(text)
+    }
+}

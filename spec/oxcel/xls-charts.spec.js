@@ -328,6 +328,27 @@ const summaryOf = ({sheet, place, xml}) => {
       }
     });
 
+    it('axes without their labels, as Excel shows them', async () => {
+      const place = record(0x101e, u8(0, 0, 3, 1), Buffer.alloc(26));
+      // the kind of the line, and the bit that keeps the labels
+      const line = (kind, bit) => [place, record(0x1021, u16(0)), record(0x1007, u32(0), u16(kind, 0, bit * 4, 0))];
+      const second = (...axis) =>
+        C.box(0x1041, cat(u16(1), C.nothing(16)), C.position(400, 400, 3200, 3200), C.categories(...axis), C.values(), C.group(0x1018, u16(0)));
+      const labels = async (first, values, extra) => {
+        const {root} = await readChart({
+          list: [C.series(0), C.series(1, {group: 1})],
+          groups: [BAR],
+          axes: [C.categories(...first), C.values({}, ...values)],
+          more: [second(...extra)],
+        });
+        expect(all(root, 'delete').map(({attributes: {val}}) => val)).to.deep.equal(['0', '0', '0', '0']);
+        return attribute(root, 'tickLblPos');
+      };
+      expect(await labels(line(0, 1), line(5, 1), line(0, 1))).to.deep.equal(['nextTo', 'nextTo', 'nextTo', 'nextTo']);
+      expect(await labels(line(0, 0), line(0, 0), line(0, 0))).to.deep.equal(['nextTo', 'nextTo', 'none', 'nextTo']);
+      expect(await labels(line(5, 0), line(5, 0), line(5, 0))).to.deep.equal(['none', 'none', 'none', 'nextTo']);
+    });
+
     it('prices with a line from the highest to the lowest', async () => {
       const none = record(0x1007, u32(0), u16(5, 0xffff, 0, 0x4d));
       const range = [record(0x101c, u16(1)), record(0x1007, u32(0xff), u16(0, 0, 0, 10))];

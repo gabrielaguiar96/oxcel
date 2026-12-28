@@ -175,7 +175,7 @@ fn unpack(packed: &[u8], out: &mut Vec<u8>, budget: &mut Budget) -> Result<bool>
 }
 
 /// The start of a .bmp, that the picture in a workbook does not have
-fn bitmap(data: &[u8]) -> Option<Vec<u8>> {
+pub fn bitmap(data: &[u8]) -> Option<Vec<u8>> {
     let head = u32_at(data, 0)? as usize;
     let colors = match head {
         12 => {
