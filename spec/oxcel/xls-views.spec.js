@@ -19,8 +19,8 @@ const load = async (bytes, options) => {
   await workbook.xlsx.load(bytes, options);
   return workbook;
 };
-const partsOf = async workbook => {
-  const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+const partsOfFile = async bytes => {
+  const zip = await JSZip.loadAsync(bytes);
   const parts = {};
   await Promise.all(
     Object.keys(zip.files).map(async name => {
@@ -29,6 +29,7 @@ const partsOf = async workbook => {
   );
   return parts;
 };
+const partsOf = async workbook => partsOfFile(await workbook.xlsx.writeBuffer());
 const save = async (bytes, change = () => {}) => {
   const workbook = await load(bytes);
   change(workbook);
@@ -290,6 +291,39 @@ const OWN = [record(0x1ae, u16(1, 0x401)), record(0x17, u16(1, 0, 0, 0))];
       expect(attributesOf(find(parts['xl/workbook.xml'], 'customWorkbookView')).activeSheetId).to.equal('2');
       expect(parts['xl/workbook.xml']).to.match(/<sheet sheetId="2" name="Chart"/);
     }
+  });
+
+  it('a sheet with macros of Excel 4.0 and a dialog have them too, if the new file can have those sheets', async () => {
+    const views = [bookView(MINE, 'Mine', {sheet: 2}), bookView(OTHER, 'Other', {sheet: 3})];
+    const inside = scale => [start(MINE, {scale}), record(0x14, X.text16('&CView')), END];
+    const more = [
+      {name: 'Macro1', kind: 1, bof: 0x40, records: [CELL, ...inside(90)]},
+      {name: 'Dialog1', records: [record(0x81, u16(0x4d1)), ...inside(80)]},
+    ];
+    const workbook = await load(fileOf([start(MINE), END], {views, more}));
+    expect(warningsOf(workbook).filter(([feature]) => feature === 'customViews')).to.deep.equal([]);
+    const partsAs = async options => partsOfFile(await workbook.xlsx.writeBuffer(options));
+    const firstOf = parts => {
+      const text = parts['xl/workbook.xml'];
+      const names = Object.fromEntries(Array.from(text.matchAll(/<sheet [^>]*>/g), ([tag]) => [attributesOf(tag).sheetId, attributesOf(tag).name]));
+      return Array.from(text.matchAll(/<customWorkbookView [^>]*>/g), ([tag]) => names[attributesOf(tag).activeSheetId]);
+    };
+    const parts = await partsAs({macros: true});
+    expect(firstOf(parts)).to.deep.equal(['Macro1', 'Dialog1']);
+    for (const [name, scale] of [['macrosheets/sheet1', '90'], ['dialogsheets/sheet2', '80']]) {
+      const [view] = viewsOf(parts, `xl/${name}.xml`);
+      expect(view.about).to.include({guid: ID, scale});
+      expect(view.inside).to.include('&amp;CView');
+    }
+    const plain = await partsAs();
+    expect(firstOf(plain)).to.deep.equal(['Sheet1', 'Sheet1']);
+    expect(viewsOf(plain)).to.have.length(1);
+  });
+
+  it('a header that is damaged is a warning, and the rest of the view is there', async () => {
+    const {workbook, parts} = await save(fileOf([start(MINE), record(0x14, u16(9), u8(0), Buffer.from('ab')), record(0x26, f64(3)), END]));
+    expect(warningsOf(workbook)).to.deep.equal([['headers', 1]]);
+    expect(viewsOf(parts)[0].inside).to.contain('left="3"');
   });
 
   it('the first sheet of a view is the same one after others come and go', async () => {

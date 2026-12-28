@@ -1,6 +1,11 @@
 # Publishes to npm the packages of one run of Packages, the same files that were tried there.
 # npm knows this file by its name (scripts/trust.sh), so there is no token and no password.
-#   gh workflow run publish.yml -f run=<id of the run>
+# Before it, for each version:
+#   1. No version is slower than the one before. This run must be green on the commit to publish. The
+#      limit is only the noise of the machine, for each case and with Node and Bun:
+#        gh workflow run speed.yml -f base=v<the last version>
+#   2. The packages: gh workflow run packages.yml
+#   3. gh workflow run publish.yml -f run=<id of the run of Packages>
 # It refuses a run where a Mac did not try the packages. -f without_mac=true allows it.
 name: Publish
 on:

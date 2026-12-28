@@ -59,17 +59,21 @@ pub fn of_workbook(context: &Context, r: &Record, out: &mut String, budget: &mut
 
 /// The paper of a sheet and where it is cut, or of one of its views. The margins are left, right, top
 /// and bottom. False if the record is about something else
-pub fn page(context: &Context, r: &Record, view: Option<&Guid>, meta: &mut String, margins: &mut [Option<f64>; 4], budget: &mut Budget) -> Result<bool> {
+pub fn page(context: &Context, r: &Record, view: Option<&Guid>, meta: &mut String, margins: &mut [Option<f64>; 4], not_read: &mut NotRead, budget: &mut Budget) -> Result<bool> {
     match r.kind {
         0x0026..=0x0029 => margins[usize::from(r.kind - 0x26)] = r.f64(0).filter(|size| size.is_finite()),
         0x00a1 => {
             let more = [r.f64(16), r.f64(24)].map(|size| size.filter(|size| size.is_finite()).unwrap_or(0.0));
-            list(meta, "paper", words(r, 8).map(f64::from).chain(more));
+            let copies = f64::from(r.u16(32).unwrap_or(1));
+            list(meta, "paper", words(r, 8).map(f64::from).chain(more).chain([copies]));
         }
         0x0014 | 0x0015 => {
             if !r.data.is_empty() {
-                meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
-                quote(&context.string(&mut r.reader(0), !context.is_biff8)?, meta);
+                let text = context.string(&mut r.reader(0), !context.is_biff8);
+                if let Some(text) = not_read.or(text, "headers")? {
+                    meta.push_str(if r.kind == 0x14 { ",\"header\":" } else { ",\"footer\":" });
+                    quote(&text, meta);
+                }
             }
         }
         // for the first page and for the even ones
@@ -82,8 +86,8 @@ pub fn page(context: &Context, r: &Record, view: Option<&Guid>, meta: &mut Strin
                 if i > 0 {
                     meta.push(',');
                 }
-                let text = if size > 0 { context.string(&mut reader, false)? } else { String::new() };
-                quote(&text, meta);
+                let text = if size > 0 { context.string(&mut reader, false) } else { Ok(String::new()) };
+                quote(&not_read.or(text, "headers")?.unwrap_or_default(), meta);
             }
             meta.push(']');
         }
@@ -197,6 +201,11 @@ fn is_inside(kind: u16) -> bool {
 }
 
 impl Views {
+    /// a view waits for its end
+    pub fn is_open(&self) -> bool {
+        self.now.is_some()
+    }
+
     /// False if the record is not about a view
     pub fn add(&mut self, context: &Context, r: &Record, media: &mut Vec<Medium>, not_read: &mut NotRead, budget: &mut Budget) -> Result<bool> {
         if self.now.is_none() && r.kind != START {
@@ -225,7 +234,7 @@ impl Views {
         let Some(Some(view)) = &mut self.now else {
             return Ok(true);
         };
-        if page(context, r, Some(&view.guid), &mut view.meta, &mut view.margins, budget)? {
+        if page(context, r, Some(&view.guid), &mut view.meta, &mut view.margins, not_read, budget)? {
             if view.meta.len() > 1 << 20 {
                 return damaged("a view has the same properties again and again");
             }

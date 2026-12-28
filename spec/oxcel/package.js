@@ -117,8 +117,8 @@ const ROWS =
   '<sheetFormatPr defaultRowHeight="15"/><sheetData><row r="1"><c r="A1" t="str"><v>Month</v></c><c r="B1" t="str"><v>Total</v></c></row><row r="2"><c r="A2" t="str"><v>Jan</v></c><c r="B2"><v>10</v></c></row><row r="3"><c r="A3" t="str"><v>Feb</v></c><c r="B3"><v>30</v></c></row><row r="4"><c r="A4" t="str"><v>Mar</v></c><c r="B4"><v>20</v></c></row></sheetData>';
 
 // Makes a file. `sheets` is [{name, drawing, rels, codeName, chartsheet}], and `drawing` is the name of the
-// part. `parts` is {name: content} or {name: [content, content type]}
-const build = async ({sheets, parts = {}, type = types.xlsx, codeName, workbookRels = {}, workbook = '', names = ''}) => {
+// part. `parts` is {name: content} or {name: [content, content type]}, and `others` more elements for the list of sheets
+const build = async ({sheets, others = '', parts = {}, type = types.xlsx, codeName, workbookRels = {}, workbook = '', names = ''}) => {
   const all = {};
   const overrides = {'xl/workbook.xml': type};
   const bookRels = {};
@@ -140,7 +140,7 @@ const build = async ({sheets, parts = {}, type = types.xlsx, codeName, workbookR
   });
   all['xl/workbook.xml'] = `${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><workbookPr${
     codeName ? ` codeName="${codeName}"` : ''
-  }/><sheets>${items.join('')}</sheets>${workbook}${names && `<definedNames>${names}</definedNames>`}</workbook>`;
+  }/><sheets>${items.join('')}${others}</sheets>${workbook}${names && `<definedNames>${names}</definedNames>`}</workbook>`;
   all['xl/_rels/workbook.xml.rels'] = rels({...bookRels, rId99: [`${REL}/theme`, 'theme/theme1.xml'], ...workbookRels});
   all['xl/theme/theme1.xml'] = theme1;
   overrides['xl/theme/theme1.xml'] = `${TYPE}theme+xml`;

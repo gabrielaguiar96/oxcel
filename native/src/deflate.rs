@@ -137,9 +137,11 @@ fn codes(lengths: &[u8], out: &mut [u32]) {
 }
 
 impl Deflate {
-    pub fn new(expected: usize) -> Self {
+    /// `tokens` may be the memory that `finish` gave back
+    pub fn new(expected: usize, mut tokens: Vec<u32>) -> Self {
+        tokens.reserve(BLOCK + 512);
         Deflate {
-            tokens: Vec::with_capacity(BLOCK + 512),
+            tokens,
             literals: [0; LITERALS],
             distances: [0; DISTANCES],
             out: Vec::with_capacity(expected),
@@ -311,8 +313,8 @@ impl Deflate {
     }
 
     /// Ends the last block. If more pieces come after this one, an empty stored block takes the
-    /// output to a whole byte
-    pub fn finish(mut self, last: bool) -> Vec<u8> {
+    /// output to a whole byte. Gives the output, and the memory of the tokens for the next one
+    pub fn finish(mut self, last: bool) -> (Vec<u8>, Vec<u32>) {
         self.block(last);
         if !last {
             self.put(0, 3);
@@ -325,7 +327,7 @@ impl Deflate {
         if !last {
             self.out.extend_from_slice(&[0, 0, 255, 255]);
         }
-        self.out
+        (self.out, self.tokens)
     }
 }
 
@@ -366,16 +368,16 @@ mod tests {
                 }
             }
             // all in one block, so that these are the counts
-            let mut deflate = Deflate::new(0);
+            let mut deflate = Deflate::new(0, vec![]);
             text.iter().for_each(|byte| deflate.literal(*byte));
-            assert_eq!(unpack(&deflate.finish(true), text.len()), text);
+            assert_eq!(unpack(&deflate.finish(true).0, text.len()), text);
         }
     }
 
     /// The same for the distances, with all the lengths of a match
     #[test]
     fn packs_all_lengths_and_distances() {
-        let mut deflate = Deflate::new(0);
+        let mut deflate = Deflate::new(0, vec![]);
         let mut text = vec![];
         let mut next = 7u32;
         for _ in 0..32768 {
@@ -402,7 +404,7 @@ mod tests {
             repeat = (repeat * 5 / 4 + 1).min(2000);
         }
         deflate.block(false);
-        assert_eq!(unpack(&deflate.finish(true), text.len()), text);
-        assert_eq!(unpack(&Deflate::new(0).finish(true), 0), []);
+        assert_eq!(unpack(&deflate.finish(true).0, text.len()), text);
+        assert_eq!(unpack(&Deflate::new(0, vec![]).finish(true).0, 0), []);
     }
 }
