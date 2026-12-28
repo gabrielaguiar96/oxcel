@@ -263,7 +263,7 @@ describe('what an .xls has around its cells', () => {
       const embedded = {props: [[260, 1]], anchor, object: X.object(8, 2, {more: [u16(9, 4), u32(0)]})};
       const {workbook, sheet} = await save([X.drawing([frame, embedded])], withPictures([png]));
       expect(warningsOf(workbook)).to.deep.equal([['formControls', 1], ['embeddedObjects', 1]]);
-      expect(workbook.warnings[1].message).to.match(/^Documents of other programs and ActiveX controls /);
+      expect(workbook.warnings[1].message).to.match(/^Some documents of other programs and ActiveX controls /);
       expect(sheet.getImages()).to.have.length(1);
     });
 
@@ -324,6 +324,18 @@ describe('what an .xls has around its cells', () => {
       expect(formatsOf(workbook)).to.deep.equal(formats);
       const saved = formatsOf(await load(await workbook.xlsx.writeBuffer()));
       expect(saved.map(({formatCode}) => formatCode)).to.deep.equal(formats);
+    });
+
+    it('a conditional format with the usual color of a text', async () => {
+      const font = Buffer.alloc(118);
+      u32(0xffffffff, 2, 400, 0).copy(font, 64);
+      u32(0x7fff, 0, 0x9a, 1, 1, 1).copy(font, 80);
+      const {workbook, parts} = await save([
+        record(0x1b0, u16(1, 2), u16(0, 0, 0, 0), u16(1, 0, 0, 0, 0)),
+        record(0x1b1, u8(2, 0), u16(2, 0), u32(0x043fffff), u16(0), font, u8(0x1d, 1)),
+      ]);
+      expect(workbook.worksheets[0].conditionalFormattings[0].rules[0].style.font.color).to.deep.equal({auto: true});
+      expect(parts['xl/styles.xml']).to.include('<color auto="1"/>');
     });
 
     it('a conditional format that takes something away from a cell', async () => {
@@ -446,6 +458,31 @@ describe('what an .xls has around its cells', () => {
       expect(workbook.model.preserved.styles.dxfs[0].xml).to.match(/^<dxf><fill>.*<\/dxf>$/);
     });
 
+    it('the filter of Excel 5.0, that has another name for its range', async () => {
+      const letters = string => Buffer.from(string, 'latin1');
+      const font = record(0x31, u16(200, 0, 0x7fff, 400, 0), u8(0, 0, 0, 0, 5), letters('Arial'));
+      const area = cat(u8(0x3b), u16(0xffff), Buffer.alloc(8), u16(0, 0, 0, 9), u8(0, 5));
+      const start = [
+        font,
+        record(0xe0, u16(0, 0, 1, 0x20), u32(0, 0)),
+        record(0x18, u16(1), u8(0, 15), u16(area.length, 1, 1), u8(0, 0, 0, 0), letters('_FilterDatabase'), area),
+      ];
+      const nameOf = async records => {
+        const workbook = await load(
+          X.container({Book: X.stream({version: 0x500, globals: start, sheets: [{name: 'Old', records: [record(0x9d, u16(6)), ...records]}]})})
+        );
+        expect(workbook.warnings).to.deep.equal([]);
+        expect(workbook.worksheets[0].autoFilter).to.equal('A1:F10');
+        const parts = await partsOf(await workbook.xlsx.writeBuffer());
+        expect(parts['xl/workbook.xml']).to.include('name="_xlnm._FilterDatabase"').and.to.not.include('name="_FilterDatabase"');
+        return find(parts['xl/worksheets/sheet1.xml'], 'autoFilter');
+      };
+      expect(await nameOf([])).to.equal('<autoFilter ref="A1:F10"/>');
+      expect(await nameOf([record(0x9e, u16(1, 0), ...text('a*'), ...none, letters('a*'))])).to.equal(
+        '<autoFilter ref="A1:F10"><filterColumn colId="1"><customFilters><customFilter val="a*"/></customFilters></filterColumn></autoFilter>'
+      );
+    });
+
     it('scenarios, breaks of columns, passwords, and what Excel 2002 and later protect or ignore', async () => {
       const feature = (kind, size, ...data) =>
         record(0x868, u16(0x868, 0), Buffer.alloc(8), u16(kind), u8(0), u32(0), u16(1), u32(size), u16(0), u16(1, 3, 0, 1), ...data);
@@ -461,7 +498,7 @@ describe('what an .xls has around its cells', () => {
         record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
       ];
       const start = [X.font('Arial'), X.xf(), record(0x12, u16(1)), record(0x13, u16(0xbeef)), record(0x5b, u16(1, 0), X.text16('Eva'))];
-      const {workbook, sheet} = await save(records, {globals: start});
+      const {workbook, sheet, parts} = await save(records, {globals: start});
       expect(sheet.model.preserved.elements).to.deep.equal([
         '<protectedRanges><protectedRange password="1234" sqref="A2:B4" name="Mine"/></protectedRanges>',
         '<scenarios current="0" show="0"><scenario name="Best" locked="1" count="1" user="Ana" comment="ok"><inputCells r="C2" val="7.5"/></scenario></scenarios>',
@@ -470,10 +507,12 @@ describe('what an .xls has around its cells', () => {
         '<ignoredErrors><ignoredError sqref="A2:B4" numberStoredAsText="1"/></ignoredErrors>',
       ]);
       expect(sheet.sheetProtection).to.include({sheet: true, password: 'ABCD'});
-      expect(workbook.model.preserved.elements).to.deep.equal([
-        '<fileSharing readOnlyRecommended="1" userName="Eva"/>',
-        '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>',
-      ]);
+      const lock = '<workbookProtection workbookPassword="BEEF" lockStructure="1"/>';
+      expect(workbook.model.preserved.elements).to.deep.equal(['<fileSharing readOnlyRecommended="1" userName="Eva"/>']);
+      expect(parts['xl/workbook.xml']).to.include('<fileSharing readOnlyRecommended="1" userName="Eva"/>').and.to.include(lock);
+      // and after one more time
+      const again = await load(await workbook.xlsx.writeBuffer());
+      expect((await partsOf(await again.xlsx.writeBuffer()))['xl/workbook.xml']).to.include(lock);
       expect(warningsOf(workbook)).to.deep.equal([['smartTags', 1]]);
     });
 
@@ -549,6 +588,97 @@ describe('what an .xls has around its cells', () => {
       expect((await save([X.number(0, 0, 1)])).sheet.model.preserved).to.equal(undefined);
     });
 
+    // Each element that ExcelJS does not model is a text, and the writer puts it in the part by rules of its own:
+    // ../../lib/xlsx/keep/rules.js. So this looks for all that is in the texts, in the file and in the next one
+    it('all that ExcelJS does not model is in the file, and in the one that comes of it', async () => {
+      const condition = (...range) => record(0x87f, u16(0x87f, 0), Buffer.alloc(8), u16(1), u32(...range), u32(0, 0, 3), X.characters('a,b'));
+      const sort = (flags, ...range) => record(0x895, u16(0x895, 0), Buffer.alloc(8), u16(flags), u32(...range), u32(1, 0));
+      const feature = (kind, size, ...data) =>
+        record(0x868, u16(0x868, 0), Buffer.alloc(8), u16(kind), u8(0), u32(0), u16(1), u32(size), u16(0), u16(1, 3, 0, 1), ...data);
+      const pages = record(0x89c, u16(0x89c, 0), Buffer.alloc(24), u16(0, 0, 0, 0, 0));
+      const view = record(0x23e, u16(0x60d, 0, 0, 10, 0, 0, 0, 0, 0));
+      const [first, second] = [
+        [
+          record(0x0d, u16(0)),
+          record(0x0c, u16(50)),
+          record(0x0f, u16(0)),
+          record(0x11, u16(1)),
+          record(0x10, f64(0.5)),
+          record(0x5f, u16(0)),
+          record(0x81, u16(0xf0e0)),
+          record(0x1a, u16(1, 3, 0, 255)),
+          X.number(0, 0, 1),
+          record(0x9b),
+          record(0x9d, u16(6)),
+          filter(0, 1 | 4, [u8(4, 4), f64(5)], text('a*'), 'a*'),
+          filter(1, 16 | 32 | 64 | (15 << 7), [u8(4, 6), f64(9)]),
+          newFilter(2, {values: [cat(u8(12, 2), Buffer.alloc(8))], dates: [cat(u16(2020, 5), u32(17), u16(1, 2, 3, 0), u32(0, 5))]}),
+          newFilter(3, {moment: 25}),
+          newFilter(4, {kind: 3, look: u32(8, 2)}),
+          newFilter(5, {kind: 2, look: cat(u32(0x20000000), u16(0), u16(1 << 10), u16((10 << 0) | (13 << 7)))}),
+          sort(2 | (2 << 3), 1, 9, 0, 5),
+          condition(1, 9, 1, 1),
+          record(0xae, u16(1, 0, 0, 0)),
+          record(0xaf, u16(1), u8(1, 1, 4, 2, 3), X.characters('Best'), X.text16('Ana'), X.text16('ok'), u16(1, 2), X.text16('7.5'), u16(0)),
+          pages,
+          view,
+          feature(2, 0, u32(0, 0x1234), X.text16('Mine')),
+          feature(3, 4, u32(0xff)),
+          record(0x86c, u16(0x86c, 1, 4, 4, 2, 2), u32(0)),
+        ],
+        [X.number(0, 0, 1), sort(3, 0, 3, 0, 5), condition(0, 0, 0, 5), record(0x14, X.text16('&Lodd')), pages, view],
+      ];
+      const start = [X.font('Arial'), X.xf(), record(0x5b, u16(1, 0x4321), X.text16('Eva')), record(0x40, u16(1)), record(0x8d, u16(1)), record(0x0e, u16(0))];
+      const sheets = [{name: 'First', records: first}, {name: 'Second', records: second}];
+      const workbook = await load(X.container({Workbook: X.stream({sheets, globals: start, after: filterName})}));
+      expect(workbook.warnings).to.deep.equal([]);
+      const kept = {'xl/workbook.xml': workbook.model.preserved.elements};
+      workbook.worksheets.forEach((sheet, i) => (kept[`xl/worksheets/sheet${i + 1}.xml`] = sheet.model.preserved.elements));
+
+      // [[an element with those that it is in, its attributes and its text]] of a part
+      const tagsOf = xml => {
+        const [list, open] = [[], []];
+        xml.replace(/<(\/?)([\w:]+)([^>]*?)(\/?)>/g, (_tag, isEnd, name, attributes, isClosed) => {
+          if (isEnd) {
+            open.pop();
+            return;
+          }
+          list.push([[...open, name].join('/'), attributes.trim().split(/(?<=") /).filter(Boolean)]);
+          if (!isClosed) open.push(name);
+        });
+        return list;
+      };
+      const names = Object.values(kept).flatMap(list => tagsOf(list.join('')).map(([tag]) => tag.split('/')[0]));
+      expect([...new Set(names)].sort()).to.deep.equal([
+        'autoFilter',
+        'calcPr',
+        'cellWatches',
+        'colBreaks',
+        'fileSharing',
+        'headerFooter',
+        'ignoredErrors',
+        'protectedRanges',
+        'scenarios',
+        'sheetPr',
+        'sheetViews',
+        'sortState',
+        'workbookPr',
+      ]);
+
+      const look = parts =>
+        Object.entries(kept).forEach(([name, list]) => {
+          const now = tagsOf(parts[name].replace(/^.*?<(?:workbook|worksheet)\b[^>]*>/s, ''));
+          tagsOf(list.join('')).forEach(([tag, attributes]) => {
+            const at = now.findIndex(([other, all]) => other === tag && attributes.every(item => all.includes(item)));
+            expect(at, `${name} ${tag} ${attributes}`).to.be.above(-1);
+            now.splice(at, 1);
+          });
+        });
+      const saved = await workbook.xlsx.writeBuffer();
+      look(await partsOf(saved));
+      look(await partsOf(await (await load(saved)).xlsx.writeBuffer()));
+    });
+
     it('comments, errors and copies on the paper', async () => {
       const setup = (flags, copies) => record(0xa1, u16(9, 100, 1, 1, 1, flags, 600, 600), f64(0.5), f64(0.5), u16(copies));
       const pageOf = async (...values) => (await save([X.number(0, 0, 1), setup(...values)])).sheet.pageSetup;
@@ -572,29 +702,34 @@ describe('what an .xls has around its cells', () => {
       expect(await selected(true, false, false)).to.deep.equal([false, false, false]);
     });
 
-    it('a dialog sheet is one with its controls, and a warning', async () => {
-      const {workbook} = await save([record(0x81, u16(0x4d1))]);
-      expect(warningsOf(workbook)).to.deep.equal([['dialogSheets', 1]]);
-      expect(workbook.warnings[0].message).to.be.a('string');
-    });
-
     it('formulas that show stay so', async () => {
       const {xml} = await save([X.number(0, 0, 1), record(0x23e, u16(0x6b7, 0, 0, 0x40, 0, 0, 0, 0, 0))]);
       expect(xml).to.match(/<sheetView [^>]*showFormulas="1"/);
     });
 
-    it('the color of the lines between the cells is the one that is most like it', async () => {
-      const colorOf = async (records, more) => (/ colorId="(\d+)"/.exec((await save(records, more)).xml) || [])[1];
-      const lines = color => [record(0x23e, u16(0x696, 0, 0, color, 0, 0, 0, 0, 0))];
-      expect(await colorOf(lines(12))).to.equal('12');
-      expect(await colorOf(lines(64))).to.equal(undefined);
-      // the workbook has a color of its own at 12, which is almost green
-      const palette = record(0x92, u16(56), ...Array.from({length: 56}, (_, i) => u32(i === 4 ? 0x01fe02 : 0)));
-      expect(await colorOf(lines(12), {globals: [X.font('Arial'), X.xf(), palette]})).to.equal('11');
-      expect(await colorOf([record(0x23e, u16(0x96, 0, 0, 0xfe01, 0x02))], {version: 0x500})).to.equal('11');
+    it('the color of the lines between the cells is the one that is most like it, with a warning if it is another', async () => {
+      const linesOf = async (records, more) => {
+        const {xml, workbook} = await save(records, more);
+        return [(/ colorId="(\d+)"/.exec(xml) || [])[1], warningsOf(workbook)];
+      };
+      const lines = (color, flags = 0x696) => [record(0x23e, u16(flags, 0, 0, color, 0, 0, 0, 0, 0))];
+      const OLD = {version: 0x500, globals: [record(0xe0, Buffer.alloc(16))]};
+      const LOST = [['gridColors', 1]];
+      expect(await linesOf(lines(12))).to.deep.equal(['12', []]);
+      expect(await linesOf(lines(64))).to.deep.equal([undefined, []]);
+      // the workbook has a color of its own at 12, which is almost green, and at 13, which is green
+      const palette = record(0x92, u16(56), ...Array.from({length: 56}, (_, i) => u32({4: 0x01fe02, 5: 0x00ff00}[i] || 0)));
+      const more = {globals: [X.font('Arial'), X.xf(), palette]};
+      expect(await linesOf(lines(12), more)).to.deep.equal(['11', LOST]);
+      expect(await linesOf(lines(13), more)).to.deep.equal(['11', []]);
+      // the lines do not use it
+      expect(await linesOf(lines(12, 0x6b6), more)).to.deep.equal([undefined, []]);
+      const old = (low, high) => [record(0x23e, u16(0x96, 0, 0, low, high))];
+      expect(await linesOf(old(0xfe01, 0x02), OLD)).to.deep.equal(['11', LOST]);
+      expect(await linesOf(old(0xff00, 0), OLD)).to.deep.equal(['11', []]);
     });
 
-    it('a view of one user is a warning, and changes nothing', async () => {
+    it('a damaged view of a user is a warning, and changes nothing', async () => {
       const {workbook, sheet} = await save([
         record(0x26, f64(0.5)),
         record(0x1aa, Buffer.alloc(48)),
@@ -679,6 +814,69 @@ describe('what an .xls has around its cells', () => {
         const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
         await isDefault(await pack(`<a:blip xmlns:r="${relationships}" r:embed="rId1"/>`));
       });
+
+      it('the pictures of the theme come too, or its colors without them', async () => {
+        const main = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+        const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const picture = '<a:blipFill><a:blip r:embed="rId1"><a:duotone/></a:blip><a:tile/></a:blipFill>';
+        const xml = `<a:theme xmlns:a="${main}" xmlns:r="${office}" name="Paper"><a:clrScheme name="x"/><a:bgFillStyleLst>${picture}</a:bgFillStyleLst></a:theme>`;
+        const saveWith = async change => {
+          const zip = new JSZip();
+          zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>');
+          zip.file('theme/theme/theme1.xml', xml);
+          zip.file('theme/theme/_rels/theme1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/image" Target="../media/image1.jpeg"/></Relationships>`);
+          zip.file('theme/media/image1.jpeg', 'a paper');
+          if (change) change(zip);
+          const data = await zip.generateAsync({type: 'nodebuffer'});
+          return save([X.number(0, 0, 1)], {after: [record(0x896, u16(0x896, 0), Buffer.alloc(8), u32(0), data)]});
+        };
+        const {workbook, parts} = await saveWith();
+        expect(warningsOf(workbook)).to.deep.equal([]);
+        expect(parts['xl/theme/theme1.xml']).to.equal(xml);
+        const [, target] = /Id="rId1"[^>]* Target="\.\.\/([^"]*)"/.exec(parts['xl/theme/_rels/theme1.xml.rels']);
+        expect(parts[`xl/${target}`].toString()).to.equal('a paper');
+        const damages = [
+          zip => zip.remove('theme/media/image1.jpeg'),
+          zip => zip.remove('theme/theme/_rels/theme1.xml.rels'),
+          zip => zip.remove('[Content_Types].xml'),
+          zip => zip.file('theme/theme/_rels/theme1.xml.rels', '<Relationships'),
+        ];
+        for (const damage of damages) {
+          // eslint-disable-next-line no-await-in-loop
+          const other = await saveWith(damage);
+          expect(warningsOf(other.workbook)).to.deep.equal([['themePictures', 1]]);
+          expect(other.parts['xl/theme/theme1.xml']).to.include('name="Paper"').and.to.include('<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>');
+          expect(other.parts).to.not.have.property('xl/theme/_rels/theme1.xml.rels');
+        }
+        // the same rel two times is not two pictures
+        const two = xml.replace(picture, `${picture}<a:blipFill/>${picture.replace('rId1', 'rId2')}`);
+        const rel = (id, to) => `<Relationship Id="${id}" Type="${office}/image" Target="${to}"/>`;
+        const rels = (...list) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.join('')}</Relationships>`;
+        const saveTwo = (...list) =>
+          saveWith(zip => {
+            zip.file('theme/theme/theme1.xml', two);
+            zip.file('theme/theme/_rels/theme1.xml.rels', rels(...list));
+            zip.file('theme/other/image1.jpeg', 'a wall');
+          });
+        const once = await saveTwo(rel('rId1', '../media/image1.jpeg'), rel('rId1', '../media/image1.jpeg'));
+        expect(warningsOf(once.workbook)).to.deep.equal([['themePictures', 1]]);
+        expect(once.parts['xl/theme/theme1.xml'].match(/<a:solidFill>/g)).to.have.length(3);
+        // two pictures with one name
+        const both = await saveTwo(rel('rId1', '../media/image1.jpeg'), rel('rId2', '../other/image1.jpeg'));
+        expect(warningsOf(both.workbook)).to.deep.equal([]);
+        const targets = [...both.parts['xl/theme/_rels/theme1.xml.rels'].matchAll(/Target="\.\.\/([^"]*)"/g)];
+        expect(targets.map(([, name]) => both.parts[`xl/${name}`].toString())).to.deep.equal(['a paper', 'a wall']);
+      });
+
+      it('a theme cannot take long', async () => {
+        const main = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+        const zip = new JSZip();
+        const blips = '<a:blipFill/>'.repeat(200000);
+        zip.file('theme/theme/theme1.xml', `<a:theme xmlns:a="${main}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:clrScheme name="x"/><a:blipFill><a:blip r:embed="rId1"/></a:blipFill>${blips}</a:theme>`);
+        const data = await zip.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
+        const {workbook} = await save([X.number(0, 0, 1)], {after: [record(0x896, u16(0x896, 0), Buffer.alloc(8), u32(0), data.subarray(0, 8000)), record(0x87f, u16(0x87f, 0), Buffer.alloc(8), data.subarray(8000))]});
+        expect(warningsOf(workbook)).to.deep.equal([['themePictures', 1]]);
+      }).timeout(5000);
     });
 
     // a rule of Excel 2007

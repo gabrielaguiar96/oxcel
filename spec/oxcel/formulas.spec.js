@@ -112,3 +112,35 @@ describe('what-if data tables', () => {
     expect(worksheet.getCell('B2').value.ref).to.equal('B2:B5');
   });
 });
+
+describe('the usual form of a formula', () => {
+  // the engine has a shorter way for the usual form of these cells
+  it('reads a formula in the same way with other white space in its tag', async () => {
+    const cells = [
+      '<f>B1+1</f><v>2</v>',
+      '<f>B1&amp;"&lt;"</f><v>-2.5</v>',
+      '<f>\n B1\r\n+1</f><v>0</v>',
+      '<f>"é😀"</f><v>1e5</v>',
+      '<f>1/3</f><v>0.33333333333333331</v>',
+      '<f></f><v>2</v>',
+      '<f>B1</f><v></v>',
+      '<f>B1</f><v> 2 </v>',
+      '<f>B1</f><v>2</v><extLst/>',
+      '<f>B1</f>',
+      '<f>SUM(A:A)</f><v>123456789012345678</v>',
+    ];
+    const buffer = await fileOf([[1]]);
+    const read = async start => {
+      const rows = cells.map((cell, i) => `<row r="${i + 1}">${start(`XFD${i + 1}`)}>${cell}</c></row>`).join('');
+      const xml = text => text.replace(/<sheetData>.*<\/sheetData>/s, `<sheetData>${rows}</sheetData>`);
+      const sheet = (await load(await patch(buffer, {[SHEET]: xml}))).worksheets[0];
+      return cells.map((_, i) => sheet.getCell(i + 1, 16384).value);
+    };
+    const usual = await read(address => `<c r="${address}"`);
+    expect(usual[0]).to.deep.equal({formula: 'B1+1', result: 2});
+    expect(usual[1]).to.deep.equal({formula: 'B1&"<"', result: -2.5});
+    expect(usual[3]).to.deep.equal({formula: '"é😀"', result: 1e5});
+    expect(await read(address => `<c  r="${address}"`)).to.deep.equal(usual);
+    expect(await read(address => `<c r="${address}" s="0"`)).to.deep.equal(usual);
+  });
+});
