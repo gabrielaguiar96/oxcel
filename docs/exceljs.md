@@ -2614,13 +2614,14 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as pivot tables: `{feature, worksheet, count, message}`. It does not have everything yet: the README says what is lost without a warning. Its charts, shapes, text boxes, WordArt and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as the history of a shared workbook: `{feature, worksheet, count, message}`. It does not have everything yet: the README says what is lost without a warning. An `.xls` whose workbook is protected is encrypted with a password that Excel tries by itself, and it opens here too; another password gives an error. The charts, pivot tables, shapes, text boxes, WordArt and form controls of the file are in the one that you save, and its macros (VBA, the sheets with those of Excel 4.0, and dialog sheets) are if you save it as an `.xlsm`. A formula of a cell about a sheet that the saved file does not have is its last value there, with a warning that has the feature `formulas`, the first `cells` and their `formulas`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
-oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read. With `ignoreNodes`, what is in those nodes is not kept.
+oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read, or whose checksum is wrong. With `ignoreNodes`, what is in those nodes is not kept.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
 | ignoreNodes      |     N       |  Array      | A list of node names to ignore while loading the XLSX document. Improves performance in some situations. <br/> Available: `sheetPr`, `dimension`, `sheetViews `, `sheetFormatPr`, `cols `, `sheetData`, `autoFilter `, `mergeCells `, `rowBreaks`, `hyperlinks `, `pageMargins`, `dataValidations`, `pageSetup`, `headerFooter `, `printOptions `, `picture`, `drawing`, `sheetProtection`, `tableParts `, `conditionalFormatting`, `extLst`,|
+| allowIncomplete  |     N       |  Boolean    | `true` gives what is left of a damaged file in place of an error, for an `.xlsx` and an `.xls`. `workbook.warnings` then has an item `{feature: 'incomplete', worksheet, part, count, lastCell, cells, message}` for each sheet that lacks some of it ([more](../README.md#what-is-left-of-a-damaged-file)). The default is `false`. |
 
 ```javascript
 // read from a file
@@ -2735,16 +2736,14 @@ const worksheet = await workbook.csv.readFile(filename, options);
 // ... use workbook or worksheet
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read the CSV file.
-The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
- Please refer to the fast-csv README.md for details.
+`parserOptions` are the options of [fast-csv](https://c2fo.github.io/fast-csv/docs/parsing/options) 4.3, and all of them work. oxcel reads the file by itself, without that package.
 
 With `parserOptions: {headers: true}` (or a list of names, or a function), the names are the first row of the
  worksheet and the keys of its columns.
 
 A field with nothing but spaces stays a text.
 
-Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
+The formats of the dates are those of [Day.js](https://day.js.org/docs/en/parse/string-format). oxcel reads them by itself, without that package.
  If a dateFormats array is not supplied, the following dateFormats are used:
 
 * 'YYYY-MM-DD\[T\]HH:mm:ss'
@@ -2776,7 +2775,7 @@ try {
 
 For a CSV, `readRows` finds a delimiter that is a semicolon or a tab, and the encoding of a file that starts with a mark for it. Each block says which ones: `csv: {delimiter, encoding}`.
 
-Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
+Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged. With `allowIncomplete: true`, `readRows` and `listSheets` take what is left of a damaged Excel file ([more](../README.md#what-is-left-of-a-damaged-file)).
 
 Without `values: 'plain'`, `values` is what `row.values` gives: a formula is `{formula, result}`, a link is `{text, hyperlink}` and a text with many fonts is `{richText}`. All the options, the codes of the errors and what a bundler needs are in the [README](../README.md#files-from-people-you-do-not-know).
 
@@ -2846,11 +2845,9 @@ await workbook.csv.writeFile(filename, options);
 const buffer = await workbook.csv.writeBuffer();
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to write the CSV file.
- The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
- Please refer to the fast-csv README.md for details.
+`formatterOptions` are the options of [fast-csv](https://c2fo.github.io/fast-csv/docs/formatting/options/) 4.3, and all of them work. oxcel writes the file by itself, without that package.
 
-Dates are formatted using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
+The formats of the dates are those of [Day.js](https://day.js.org/docs/en/display/format), with its plugins `customParseFormat` and `utc`. oxcel has them in itself.
  If no dateFormat is supplied, dayjs.ISO_8601 is used.
  When writing a CSV you can supply the boolean dateUTC as true to have ExcelJS parse the date without automatically
  converting the timezone using `dayjs.utc()`.

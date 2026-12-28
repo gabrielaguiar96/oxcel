@@ -2,7 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {PassThrough, Readable} = require('stream');
-const dayjs = require('dayjs');
+const dayjs = require('dayjs').extend(require('dayjs/plugin/customParseFormat'));
 const {random} = require('./random-sheet');
 
 const ExcelJS = verquire('exceljs');

@@ -275,12 +275,12 @@ describe('a sheet that is emptied and filled again', () => {
     });
   });
 
-  // the parts of a file, as text
+  // the parts of a file, as text. A picture has another creationId in each file
   const partsOf = async workbook => {
     const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
     const names = Object.keys(zip.files).filter(name => !zip.files[name].dir);
     const texts = await Promise.all(names.map(name => zip.file(name).async('string')));
-    return Object.fromEntries(names.map((name, i) => [name, texts[i]]));
+    return Object.fromEntries(names.map((name, i) => [name, texts[i].replace(/(<a16:creationId [^>]*id=")[^"]*/g, '$1')]));
   };
   const headers = {
     'no cells': () => {},
