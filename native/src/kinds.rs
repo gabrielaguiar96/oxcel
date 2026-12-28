@@ -14,10 +14,22 @@ pub enum Fail {
     Refused(String),
     /// an error for the user
     Error(String),
+    /// the same, for a part of an .xls that is not whole. Who asked for it may go on without it
+    Damaged(Box<Damage>),
     /// what comes out of the zip has this many bytes more than the zip
     TooBig(usize),
     /// more than the caller wants. The text is the name of the limit
     Over(&'static str),
+}
+
+/// What is wrong with an .xls, and where
+#[derive(Default)]
+pub struct Damage {
+    pub what: String,
+    /// row and column, from zero, if it is known and is not that of the last record
+    pub cell: Option<(u16, u16)>,
+    /// the name of the stream, or of a sheet in it
+    pub part: Option<String>,
 }
 
 /// How much of a file may have a value, for lib/isolated. 0 is no limit

@@ -55,8 +55,9 @@ const CHECK_BOX = '401dd28b42ecce119e0d00aa006002f3';
 const WORKBOOK = '2008020000000000c000000000000046';
 const png = (last = 5) => cat(Buffer.from('89504e470d0a1a0a', 'hex'), u8(1, 2, 3, 4, last));
 const pictures = X.pictures([5, 6].map(last => ({kind: 0xf01e, instance: 0x6e0, data: cat(Buffer.alloc(16), u8(255), png(last))})));
-const fileOf = (shapes, streams = {}, programs = {}, links = []) => {
-  const sheets = [{name: 'Sheet1', records: [X.number(0, 0, 1), X.drawing(shapes)]}];
+const fileOf = (shapes, streams = {}, programs = {}, links = [], more = {}) => {
+  const sheets = [{name: 'Sheet1', records: [X.number(0, 0, 1), X.drawing(shapes)], ...more}];
+  if (more.kind) sheets.push({name: 'Data', records: [X.number(0, 0, 1)]});
   const bytes = X.container({Workbook: X.stream({sheets, globals: [X.font('Arial'), X.xf(), pictures, ...links]}), ...streams});
   Object.entries(programs).forEach(([name, program]) => {
     Buffer.from(program, 'hex').copy(bytes, bytes.lastIndexOf(cat(Buffer.from(name, 'utf16le'), u16(0))) + 80);
@@ -116,6 +117,21 @@ const expectSame = (bytes, expected) => {
     // the workbook in the workbook
     const inside = await load(X.container({Workbook: cfb(parts[NAME]).files.Workbook}));
     expect(inside.getWorksheet('Inside').getCell('A1').value).to.equal(42);
+  });
+
+  it('a document in a sheet with macros is only a picture, with a warning', async () => {
+    const shape = {props, anchor, object: object(3, 1, placeOf('Word.Document.8', u32(0xa1b2)), {flags: 0x6011})};
+    const bytes = fileOf([shape], {MBD0000A1B2: DOCUMENT}, {MBD0000A1B2: WORKBOOK}, [], {kind: 1, bof: 0x40});
+    const workbook = await load(bytes);
+    expect(warningsOf(workbook)).to.deep.equal([['embeddedObjects', 1]]);
+    const parts = await partsOf(await workbook.xlsx.writeBuffer({macros: true}));
+    const names = Object.keys(parts);
+    expect(names.filter(name => /embeddings|vmlDrawing/.test(name))).to.deep.equal([]);
+    const drawing = names.find(name => /drawings\/drawing\d+\.xml$/.test(name));
+    expect(parts[drawing]).to.include('<xdr:pic');
+    const sheet = names.find(name => /macrosheets\/[^/]*\.xml$/i.test(name));
+    expect(parts[sheet]).to.include('<drawing ');
+    expect(parts[sheet]).not.to.include('oleObject');
   });
 
   it('a document has its bytes, its program, its picture and its place', async () => {

@@ -832,6 +832,90 @@ describe('Reading in another process', () => {
       expect((await warningsOf(other, {sheets: [3]})).length).to.equal(1);
     });
 
+    describe('with allowIncomplete', () => {
+      const LEFT = {allowIncomplete: true};
+      const incomplete = list => list.filter(({feature}) => feature === 'incomplete');
+      // its texts and what comes after them are not there, or some of its last sheet is not either
+      const cut = async (rows, before) => {
+        const workbook = new ExcelJS.Workbook();
+        ['one', 'two', 'three'].forEach(name => {
+          const sheet = workbook.addWorksheet(name);
+          for (let i = 1; i <= rows; i++) sheet.addRow([i, `text ${i}`]);
+        });
+        const {list, unpack, build} = require('../../lib/engine/zip');
+        const FIRST = ['[Content_Types].xml', '_rels/.rels', 'xl/_rels/workbook.xml.rels', 'xl/workbook.xml'];
+        const isFirst = ({name}) => FIRST.includes(name);
+        const entries = list(Buffer.from(await workbook.xlsx.writeBuffer()));
+        const inOrder = [...entries.filter(isFirst), ...entries.filter(entry => !isFirst(entry))];
+        const bytes = build(await Promise.all(inOrder.map(async entry => ({...entry, method: 0, data: [await unpack(entry)]}))));
+        return bytes.subarray(0, bytes.indexOf(before));
+      };
+
+      it('has the rows and the warnings of an ordinary read', async () => {
+        const file = await cut(2500, '<si>');
+        expect(await codeOf(file)).to.equal('OXCEL_INVALID_FILE');
+        expect(await codeOf(file, {allowIncomplete: false})).to.equal('OXCEL_INVALID_FILE');
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(file, LEFT);
+        const warnings = await warningsOf(file, LEFT);
+        expect(warnings).to.deep.equal(workbook.warnings);
+        const [first, ...others] = incomplete(warnings);
+        expect(others.map(({worksheet, part}) => worksheet || part)).to.deep.equal(['two', 'three', STRINGS]);
+        expect(first).to.include({worksheet: 'one', part: SHEET, count: 2500, lastCell: 'B2500'});
+        expect(first.cells).to.have.lengthOf(1000);
+        expect((await all(file, {...LEFT, values: 'plain'})).sheets.two[2500]).to.deep.equal([null, 2500]);
+        const folderOf = folder();
+        const name = path.join(folderOf, 'cut.xlsx');
+        fs.writeFileSync(name, file);
+        expect(await warningsOf(name, LEFT)).to.deep.equal(workbook.warnings);
+      });
+
+      it('has a list of the sheets, and warnings only about those that are read', async () => {
+        const file = await cut(20, '<sst');
+        const {sheets} = await listSheets(file, LEFT);
+        expect(sheets.map(({name}) => name)).to.deep.equal(['one', 'two', 'three']);
+        const error = await listSheets(file).catch(other => other);
+        expect(error.code).to.equal('OXCEL_INVALID_FILE');
+        const options = {...LEFT, sheets: ['two']};
+        expect(Object.keys((await all(file, options)).sheets)).to.deep.equal(['two']);
+        const sheetsOf = incomplete(await warningsOf(file, options)).filter(({worksheet}) => worksheet);
+        expect(sheetsOf.map(({worksheet, count}) => [worksheet, count])).to.deep.equal([['two', 20]]);
+        expect(await codeOf(file, {...LEFT, maxSheets: 2})).to.equal('OXCEL_LIMIT');
+        expect(await codeOf(file, {...LEFT, maxRows: 19})).to.equal('OXCEL_LIMIT');
+        expect((await all(file, {...options, maxRows: 20, maxSheets: 1})).sheets.two[20]).to.deep.equal([, 20]);
+      });
+
+      it('takes a file with many sheets that lack a lot', async () => {
+        const workbook = new ExcelJS.Workbook();
+        for (let i = 0; i < 150; i++) {
+          const sheet = workbook.addWorksheet(`sheet ${i}`);
+          for (let row = 0; row < 1100; row++) sheet.addRow([1, 'a']);
+        }
+        const file = await patch(await workbook.xlsx.writeBuffer(), {[STRINGS]: '<sst>'});
+        const list = incomplete(await warningsOf(file, {...LEFT, memoryMB: 512})).filter(({worksheet}) => worksheet);
+        expect(list).to.have.lengthOf(150);
+        list.forEach(({count, cells = []}, i) => expect([count, cells.length]).to.deep.equal([1100, i < 100 ? 1000 : 0]));
+      });
+
+      it('does the same with an old .xls', async () => {
+        if (!isRust) return;
+        const globals = [X.font('Arial'), X.xf()];
+        const sheets = ['a', 'b'].map(name => ({name, records: [X.number(0, 0, 1), X.shared(1, 0, 5)]}));
+        const file = X.container({Workbook: X.stream({globals, sheets})});
+        expect(await codeOf(file)).to.equal('OXCEL_INVALID_FILE');
+        const [warning, ...others] = incomplete(await warningsOf(file, {...LEFT, sheets: [2]}));
+        expect(others).to.deep.equal([]);
+        expect(warning).to.deep.include({worksheet: 'b', count: 1, cells: ['A2'], part: 'Workbook/b'});
+        expect((await listSheets(file, LEFT)).sheets).to.have.lengthOf(2);
+      });
+
+      it('needs true or false', async () => {
+        const file = await fileOf([[1]]);
+        expect((await errorOf(file, {allowIncomplete: 1})).name).to.equal('TypeError');
+        expect((await all(file, LEFT)).sheets).to.deep.equal({one: {1: [, 1]}});
+      });
+    });
+
     it('has the same limits', async () => {
       const file = await change({[THEME]: '<a:theme'});
       expect(await codeOf(file, {maxCols: 1})).to.equal('OXCEL_LIMIT');
@@ -1080,6 +1164,11 @@ describe('Reading in another process', () => {
         'a warning without a text': [[6, '[{"feature":"parts","count":1}]'], one],
         'a warning with more': [[6, '[{"feature":"parts","count":1,"message":"a","more":{}}]'], one],
         'a warning that is null': [[6, '[null]'], one],
+        'a warning with a cell that is none': [[6, '[{"feature":"a","count":1,"message":"a","cells":["A0"]}]'], one],
+        'a warning with cells that are no list': [[6, '[{"feature":"a","count":1,"message":"a","cells":"A1"}]'], one],
+        'a warning with too many cells': [[6, `[{"feature":"a","count":1,"message":"a","cells":[${Array(1001).fill('"A1"')}]}]`], one],
+        'a warning whose last cell is no text': [[6, '[{"feature":"a","count":1,"message":"a","lastCell":1}]'], one],
+        'a warning whose part is no text': [[6, '[{"feature":"a","count":1,"message":"a","part":[]}]'], one],
         'warnings after a sheet': [one, [6, '[]']],
         'warnings twice': [[6, '[]'], [6, '[]']],
         'an error with a part that is no text': [[ERROR, '{"message":"a","part":{}}']],
@@ -1359,9 +1448,9 @@ describe('Reading in another process', () => {
 
     it('may take its time with the rows', async () => {
       let count = 0;
-      for await (const {rows} of readRows(file, {timeoutMs: 1500})) {
+      for await (const {rows} of readRows(file, {timeoutMs: 4000})) {
         count += rows.length;
-        if (count <= 4000) await later(500);
+        if (count <= 4000) await later(1300);
       }
       expect(count).to.equal(30000);
     });

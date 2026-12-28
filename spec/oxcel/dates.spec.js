@@ -184,4 +184,17 @@ describe('Dates and number formats', () => {
     });
     expect(await texts(await (await load(bad)).xlsx.writeBuffer())).to.have.property('docProps/core.xml');
   });
+
+  it('writes an hour without a date as Excel has it', () => {
+    for (const date1904 of [false, true]) {
+      for (let second = 0; second < 86400; second += 7) {
+        for (const day of [0, 1, 60, 9999]) {
+          const value = day + second / 86400;
+          const same = utils.dateToExcel(utils.excelToDate(value, date1904), date1904);
+          if (same.toPrecision(15) !== value.toPrecision(15)) expect(same).to.equal(value);
+        }
+      }
+    }
+    expect(utils.dateToExcel(utils.excelToDate(1344 / 1440))).to.equal(1344 / 1440);
+  });
 });

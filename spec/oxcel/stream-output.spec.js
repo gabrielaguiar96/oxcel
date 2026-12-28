@@ -292,14 +292,17 @@ describe('WorkbookWriter, the bytes on their way', function() {
       const wb = new ExcelJS.stream.xlsx.WorkbookWriter({stream});
       const ws = wb.addWorksheet('a');
       expect(ws.addRow([1]).commit()).to.equal(true);
-      const count = await addUntilFull(ws, 200000);
+      let count = 0;
+      let waiting;
+      let isDone;
+      // where packing is slow, the rows can be many before the way out is full: then there is room again
+      do {
+        count += await addUntilFull(ws, 100000);
+        waiting = wb.waitForDrain().then(() => true);
+        isDone = await Promise.race([waiting, wait(200)]);
+      } while (isDone && count < 100000);
+      expect(isDone).to.equal(undefined);
       expect(count).to.be.below(100000);
-      let isDone = false;
-      const waiting = wb.waitForDrain().then(() => {
-        isDone = true;
-      });
-      await wait(200);
-      expect(isDone).to.equal(false);
       open();
       await waiting;
       expect(ws.addRow([2]).commit()).to.equal(true);

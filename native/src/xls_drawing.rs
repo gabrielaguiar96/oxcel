@@ -81,6 +81,22 @@ impl<'a> Iterator for Atoms<'a> {
     }
 }
 
+/// If there is something, and it does not start with a box, or that says that there should be more
+pub fn is_cut(bytes: &[u8]) -> bool {
+    let mut at = 0;
+    while at < bytes.len() {
+        let (Some(kind), Some(size)) = (u16_at(bytes, at + 2), u32_at(bytes, at + 4)) else {
+            // some bytes after the last one mean nothing
+            return at == 0;
+        };
+        at = at.saturating_add(8 + size as usize);
+        if kind < 0xf000 || at > bytes.len() {
+            return true;
+        }
+    }
+    false
+}
+
 pub struct Medium {
     /// nothing if it is a kind that oxcel does not know, or if it is damaged
     pub extension: &'static str,
@@ -247,6 +263,8 @@ struct Object {
 struct Text {
     flags: u16,
     rotation: u16,
+    /// what a button of a dialog does, and the letter of a control
+    button: [u16; 2],
     text: String,
     /// a position and a font
     runs: Vec<u16>,
@@ -264,6 +282,8 @@ pub struct Drawing {
     pub old: OldObjects,
     /// the number of the last object
     last: Option<i32>,
+    /// how many objects do not have all that they should
+    pub cut: usize,
 }
 
 impl Drawing {
@@ -319,10 +339,25 @@ impl Drawing {
                 object.action = formula(context, record, at + 4, budget)?;
             }
             at += 4 + usize::from(size);
+            // a list goes on in other records, and says something else
+            if at > record.data.len() && kind != 0x13 {
+                self.cut += 1;
+            }
         }
         self.last = Some(self.objects.len() as i32);
         self.objects.push((self.bytes.len(), object));
         self.go_on(&record.more()[used..], budget)
+    }
+
+    pub fn is_cut(&self) -> bool {
+        // the box of a sheet comes first
+        is_cut(&self.bytes) || u16_at(&self.bytes, 2).is_some_and(|kind| kind != 0xf002)
+    }
+
+    /// One that is damaged. A chart after it is not that of the one before
+    pub fn lose_object(&mut self, more: &[&[u8]], budget: &mut Budget) -> Result<()> {
+        self.last = None;
+        self.go_on(more, budget)
     }
 
     /// The number of the last one, that a chart after it has too. No other has it
@@ -342,6 +377,7 @@ impl Drawing {
         let mut text = Text {
             flags: need(record.u16(0), what)?,
             rotation: need(record.u16(2), what)?,
+            button: [need(record.u16(4), what)?, need(record.u16(6), what)?],
             text: String::new(),
             runs: Vec::new(),
             link: match record.u16(16) {
@@ -532,6 +568,9 @@ impl Drawing {
             out.push_str(",\"text\":");
             quote(&text.text, out);
             let _ = write!(out, ",\"textFlags\":{},\"textRotation\":{}", text.flags, text.rotation);
+            if text.button != [0, 0] {
+                add(out, "button", text.button.iter());
+            }
             add(out, "runs", text.runs.iter());
             if let Some(link) = &text.link {
                 out.push_str(",\"link\":");

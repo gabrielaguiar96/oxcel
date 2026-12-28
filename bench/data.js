@@ -1,6 +1,7 @@
 // All the data is made up here: 20,000 rows of 20 columns with texts, dates and money
 const names = ['Ana Example', 'Bruno Fictício', 'Clinic & Co', 'Débora Test', 'Érico <Sample>'];
-const ROWS = 20000;
+// SIZE=0.7 is a file with 14,000
+const ROWS = Math.round(20000 * (process.env.SIZE || 1));
 const isDate = c => c === 1 || c === 2;
 const isMoney = c => c >= 4 && c <= 7;
 const day = i => new Date(Date.UTC(2025, 0, 1 + (i % 700))).toISOString().slice(0, 10);
