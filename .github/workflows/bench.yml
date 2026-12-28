@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  # of grunt-contrib-jasmine. Nothing here needs a browser
+  # of grunt-contrib-jasmine. browser.js has its own browsers
   PUPPETEER_SKIP_DOWNLOAD: 'true'
   PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
   BENCH_PREFIX: taskset -c 1
@@ -19,7 +19,7 @@ jobs:
       matrix:
         machine: [1, 2, 3]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,10 +35,16 @@ jobs:
       - run: lscpu | head -20 && free -m
       - run: node bench/run.js 5 3 node exceljs,oxcel,hucre,documonster > node.json
       - run: node bench/run.js 5 3 bun exceljs,oxcel > bun.json
+      - run: npm run build
+      - run: cd bench && npx playwright-core install --with-deps chromium firefox webkit
+      - run: node bench/browser.js 5 4 > browser.json
+        env:
+          NODE_ENV: production
       - uses: actions/upload-artifact@v4
         with:
           name: results-${{ matrix.machine }}
           path: |
             node.json
             bun.json
+            browser.json
           retention-days: 90

@@ -73,6 +73,13 @@ The same work on the same machine with Node 24, after a first call. Each library
 | oxcel | 0.11 s | 152 MB | 0.14 s | 157 MB | 0.14 s | 145 MB |
 <!-- /others -->
 
+### And in the browser
+
+The same work in a page, on the same machine. ExcelJS and oxcel have a file for it in `dist/`, and esbuild makes one of the others. Each measure opens the browser again, and [bench/browser.js](bench/browser.js) also checks that the files have the same content.
+
+<!-- browsers -->
+<!-- /browsers -->
+
 hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as ODS or PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
 
 ## Is it the same as ExcelJS?
