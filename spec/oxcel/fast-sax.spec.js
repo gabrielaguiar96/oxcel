@@ -155,10 +155,22 @@ describe('the fast parser', () => {
       expect(starts.map((start, k) => text.slice(start, opens[k]))).to.deep.equal(wanted.starts);
       expect(opens.map((open, k) => text.slice(open, closes[k]))).to.deep.equal(wanted.contents);
       expect(next).to.deep.equal(wanted.next);
-      expect([...index.closed]).to.deep.equal([2]);
+      expect(index.names.filter(name => index.closed.has(name))).to.deep.equal(['closed']);
       expect(index.names).to.deep.equal(['a', 'b', 'closed', 'e', 'f']);
       expect(index.after(text.indexOf('<e>'))).to.equal(3);
     });
+  });
+
+  it('reads a text of any number of tags', () => {
+    for (let n = 60; n < 70; n++) {
+      const all = `<a>${'<b c="1"/>'.repeat(n)}</a>`;
+      expect(check(all), `${n}`).to.equal(true);
+      expect(check(`<a>${'<b>x</b>'.repeat(n)}</a>`), `${n}`).to.equal(true);
+      ['</b>', '<b', '<b c=1/>', '<a>'].forEach(wrong => {
+        expect(check(all.replace('</a>', `${wrong}</a>`)), `${n} ${wrong}`).to.equal(false);
+      });
+      expect(check(`${all}<a/>`), `${n}`).to.equal(false);
+    }
   });
 
   it('reads a text to its end when an xform has all that it wants', () => {

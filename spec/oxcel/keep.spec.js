@@ -276,6 +276,43 @@ describe('notes, conversations and controls of a file', function() {
   });
 });
 
+describe('many sheets that are almost the same', function() {
+  this.timeout(20000);
+
+  // more than there is a list for in keep/xml.js, and some are the same
+  const COUNT = 50;
+  const own = i => `<ignoredErrors><ignoredError sqref="A${10 + (i % 40)}" numberStoredAsText="1"/></ignoredErrors>`;
+  const make = async () => {
+    const wb = new ExcelJS.Workbook();
+    for (let i = 0; i < COUNT; i++) wb.addWorksheet(`Sheet ${10 + i}`).getCell('A1').value = i;
+    const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+    for (let i = 0; i < COUNT; i++) {
+      const name = `xl/worksheets/sheet${i + 1}.xml`;
+      const text = await zip.file(name).async('string');
+      zip.file(name, text.replace('</worksheet>', `${own(i)}</worksheet>`));
+    }
+    return zip.generateAsync({type: 'nodebuffer'});
+  };
+  const ownOf = async buffer => {
+    const zip = await JSZip.loadAsync(buffer);
+    const texts = await Promise.all(Array.from({length: COUNT}, (_, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`).async('string')));
+    return texts.map(text => (/<ignoredErrors>.*<\/ignoredErrors>/.exec(text) || [])[0]);
+  };
+
+  it('keep what each one has, also when two files are read at once', async () => {
+    const file = await make();
+    const each = Array.from({length: COUNT}, (_, i) => own(i));
+    expect(await ownOf(file)).to.deep.equal(each);
+    const books = await Promise.all([0, 1, 2].map(async () => {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(file);
+      return wb;
+    }));
+    for (const wb of books) expect(await ownOf(await wb.xlsx.writeBuffer())).to.deep.equal(each);
+    expect(verquire('xlsx/keep/xml').indexes.places).to.equal(undefined);
+  });
+});
+
 describe('sheets, rows and columns that change', function() {
   this.timeout(20000);
 

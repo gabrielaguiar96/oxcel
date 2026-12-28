@@ -3,6 +3,7 @@ const {PassThrough} = require('stream');
 const {load, patch, partOf, fileOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
+const {engine} = verquire('engine');
 
 const RELS = 'xl/worksheets/_rels/sheet1.xml.rels';
 const PAGE = 'https://a.b/?x=1&y';
@@ -73,9 +74,44 @@ describe('links', () => {
     expect(worksheet.getCell('E1').master.address).to.equal('D1');
     expect(worksheet.rowCount).to.equal(5);
     expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1:B4', 'ref="D1:E1', 'ref="A5:XFD1048576']);
-    // the cells have one each if they are not the same any more. The formula is one of them
+    // a new value takes the link of its cell, and the others keep it. The formula and the empty cells are some of them
     worksheet.getCell('A1').value = 'no link';
-    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g).sort()).to.deep.equal(['ref="A4', 'ref="A5:XFD1048576', 'ref="B1', 'ref="B2', 'ref="D1:E1']);
+    expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g).sort()).to.deep.equal(['ref="A2:B4', 'ref="A5:XFD1048576', 'ref="B1', 'ref="D1:E1']);
+    // the cells below a merged one have no value of their own
+    worksheet.getCell('D1').value = 'no link';
+    expect(linksOf(await partOf(workbook, SHEET))).to.not.match(/ref="[DE]1/);
+  });
+
+  it('keeps what is left of a link of many cells', async () => {
+    const targets = ['http://a.b/', 'http://c.d/'];
+    const pairs = xml => (xml.match(/<hyperlink [^>]*>/g) || []).map(tag => `${/ref="([^"]*)/.exec(tag)[1]} ${/r:id/.test(tag) ? 'page' : 'place'}`).sort();
+    for (const value of ['text', {formula: '1+1', result: 2}]) {
+      // A1 has a link of its own, and B1 is empty
+      const workbook = await load(await withLinks('<hyperlink ref="A1:B1" location="S!C1"/><hyperlink ref="A1" r:id="rId1"/>', [[value]], targets));
+      expect(workbook.getWorksheet('S').getCell('A1').hyperlink).to.equal('http://a.b/');
+      const expected = ['A1 page', 'B1 place'];
+      expect(pairs(await partOf(workbook, SHEET))).to.deep.equal(expected);
+      expect(pairs(await partOf(await load(await workbook.xlsx.writeBuffer()), SHEET))).to.deep.equal(expected);
+    }
+    // the rows that lose the same cells are one link again
+    const workbook = await load(await withLinks('<hyperlink ref="A1:D5000" r:id="rId1"/>', Array.from({length: 4000}, () => ['x', 'x']), targets));
+    const worksheet = workbook.getWorksheet('S');
+    for (let i = 2; i <= 3000; i++) worksheet.getCell(i, 2).value = i;
+    worksheet.getCell('D4000').value = 'other';
+    expect(pairs(await partOf(workbook, SHEET))).to.deep.equal(['A1:D1 page', 'A2:A3000 page', 'A3001:D3999 page', 'A4000:C4000 page', 'A4001:D5000 page', 'C2:D3000 page']);
+  });
+
+  it('opens a file with a link outside of the sheet', async () => {
+    const inside = '<hyperlink ref="A1" r:id="rId1"/><hyperlink ref="C1:XFD1" location="S!A1"/>';
+    const outside = ['ref="XFE1" r:id="rId1"', 'ref="XFE1" location="S!A1"', 'ref="B2:ZZZ9" r:id="rId1"', 'ref="ZZZ9:B2" location="S!A1"', 'r:id="rId1"'];
+    const read = async links => load(await withLinks(links.map(link => `<hyperlink ${link}/>`).join('') + inside, [['a']], ['http://a.b/']));
+    const check = async (workbook, message) => {
+      expect(workbook.warnings).to.deep.equal([{feature: 'parts', worksheet: 'S', count: 1, message: `${message} not in the workbook, because the sheet has no such cells`}]);
+      expect(workbook.getWorksheet('S').getCell('A1').hyperlink).to.equal('http://a.b/');
+      expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1', 'ref="C1:XFD1']);
+    };
+    for (const link of outside) await check(await read([link]), '1 link is');
+    await check(await read(outside), '5 links are');
   });
 
   it('keeps the tooltip', async () => {
@@ -95,6 +131,107 @@ describe('links', () => {
     ];
     expect(values(workbook)).to.deep.equal(expected);
     expect(values(await load(await workbook.xlsx.writeBuffer()))).to.deep.equal(expected);
+  });
+
+  describe('of a cell that has more than one', () => {
+    const [ONE, TWO] = ['http://a.b/1', 'http://a.b/2'];
+    const FILE = [['a', 'b'], ['c', {formula: 'A1', result: 'a'}], ['e']];
+    // the first two pages have the ids 1 and 2
+    const link = (ref, id, more = '') => `<hyperlink ref="${ref}" ${typeof id === 'number' ? `r:id="rId${id}"` : `location="${id}"`}${more}/>`;
+    const found = async (...links) => {
+      const workbook = await load(await withLinks(links.join(''), FILE, [ONE, TWO, ONE]));
+      const {warnings} = workbook;
+      warnings.forEach(({feature, worksheet}) => expect([feature, worksheet]).to.deep.equal(['overlappingHyperlinks', 'S']));
+      return {workbook, count: warnings.map(({count}) => count), sheet: workbook.getWorksheet('S')};
+    };
+
+    it('there is one, and a warning', async () => {
+      const {workbook, count, sheet} = await found(link('A1', 1), link('A1', 2), link('B1', 'S!A1'), link('B1', 1), link('A2', 'S!A1'), link('A2', 'S!A2'));
+      expect(count).to.deep.equal([3]);
+      expect(['A1', 'B1'].map(address => sheet.getCell(address).hyperlink)).to.deep.equal([TWO, ONE]);
+      expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1', 'ref="B1', 'ref="A2']);
+      // the new file has one for each
+      expect((await load(await workbook.xlsx.writeBuffer())).warnings).to.deep.equal([]);
+    });
+
+    it('it is so for a formula, a cell that is not there, and a link of many cells', async () => {
+      expect((await found(link('B2', 1), link('B2', 2))).count).to.deep.equal([1]);
+      expect((await found(link('D9', 1), link('D9', 2))).count).to.deep.equal([1]);
+      expect((await found(link('A1:A3', 1), link('A2', 2), link('A3', 2))).count).to.deep.equal([1]);
+      expect((await found(link('A2', 2), link('A1:A3', 1))).count).to.deep.equal([1]);
+      expect((await found(link('A1:A3', 1), link('A2', 'S!B1'), link('A3', 'S!B1'))).count).to.deep.equal([2]);
+    });
+
+    it('there is no warning if both are the same, or if both are in the new file', async () => {
+      expect((await found(link('A1', 1), link('A1', 1), link('B1', 1), link('B1', 3))).count).to.deep.equal([]);
+      expect((await found(link('A1:A3', 1), link('A2', 3))).count).to.deep.equal([]);
+      expect((await found(link('A1', 1), link('A1', 1, ' tooltip="tip"'))).count).to.deep.equal([1]);
+      const {workbook, count} = await found(link('A1:A2', 1), link('A2:A3', 2));
+      expect(count).to.deep.equal([]);
+      expect(linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g)).to.deep.equal(['ref="A1:A2', 'ref="A2:A3']);
+    });
+
+    it('there is no warning if a link of many cells is only near another one', async () => {
+      const near = [link('A1:B1', 1), link('C1', 2), link('A2:A3', 1), link('B2', 2), link('B3', 2)];
+      expect((await found(...near)).count).to.deep.equal([]);
+      expect((await found(...near.reverse())).count).to.deep.equal([]);
+      // the last cell of a taller one, and corners in another order
+      expect((await found(link('A1:B2', 1), link('B2', 2))).count).to.deep.equal([1]);
+      expect((await found(link('B2:A1', 1), link('B2', 2))).count).to.deep.equal([1]);
+      // it starts before the end of the first one, and its first corner after it
+      expect((await found(link('A1', 1), link('B1:A2', 2))).count).to.deep.equal([1]);
+    });
+
+    it('a link with no address, or a wrong one, is no error', async () => {
+      const wrong = ['', ' ref=""', ' ref="A"', ' ref="ABCDE1"', ' ref="A1:"', ' ref=":A1"', ' ref="A1:B2:C3"'].map(ref => `<hyperlink${ref} location="S!A1"/>`);
+      const {warnings} = await load(await withLinks([link('A1:B1', 1), ...wrong, link('A1', 2)].join(''), FILE, [ONE, TWO]));
+      expect(warnings.map(({feature, count}) => [feature, count]).sort()).to.deep.equal([['overlappingHyperlinks', 1], ['parts', 1]]);
+    });
+
+    it('merged cells keep both, until the first one gets another', async () => {
+      const merge = ws => ws.mergeCells('A1:B1');
+      const refsOf = async workbook => linksOf(await partOf(workbook, SHEET)).match(/ref="[^"]*/g).sort();
+      for (const links of [[link('A1', 1), link('A1:B1', 'S!A2')], [link('A1:B1', 1), link('A1', 2, ' tooltip="tip"')]]) {
+        const workbook = await load(await withLinks(links.join(''), [['a']], [ONE, TWO], merge));
+        const worksheet = workbook.getWorksheet('S');
+        expect(await refsOf(workbook)).to.deep.equal(['ref="A1', 'ref="B1']);
+        worksheet.insertRow(1, ['new']);
+        expect(await refsOf(workbook)).to.deep.equal(['ref="A2', 'ref="B2']);
+        worksheet.getCell('A2').value = {text: 'a', hyperlink: 'http://c.d'};
+        expect(await refsOf(workbook)).to.deep.equal(['ref="A2']);
+      }
+    });
+
+    it('the count ends at 100', async () => {
+      const times = (count, make) => Array.from({length: count}, (_k, i) => make(i + 1)).join('');
+      const rows = Array.from({length: 150}, () => ['a']);
+      const read = async links => (await load(await withLinks(links, rows, [ONE, TWO]))).warnings;
+      for (const pair of [i => link(`A${i}`, 1) + link(`A${i}`, 2), i => link(`A${i}:B${i}`, 1) + link(`A${i}`, 2)]) {
+        const [few, ...others] = await read(times(99, pair));
+        const [most, ...more] = await read(times(150, pair));
+        expect([others, more]).to.deep.equal([[], []]);
+        expect([few.count, most.count]).to.deep.equal([99, 100]);
+        expect(few.message).to.not.contain('may be more');
+        expect(most.message).to.contain('may be more');
+      }
+      // one that goes nowhere takes no place after that either
+      const workbook = await load(await withLinks(`${times(150, i => link(`A${i}`, 1) + link(`A${i}`, 2))}${link('D9', 1)}<hyperlink ref="D9"/>`, rows, [ONE, TWO]));
+      expect(linksOf(await partOf(workbook, SHEET))).to.contain('ref="D9"');
+    });
+
+    it('one that goes nowhere takes no place', async () => {
+      const {workbook, count} = await found(link('D9', 1), '<hyperlink ref="D9"/>');
+      expect(count).to.deep.equal([]);
+      expect(linksOf(await partOf(workbook, SHEET))).to.contain('ref="D9"');
+    });
+
+    it('another process says it too', async function() {
+      if (!engine) this.skip();
+      const file = await withLinks(link('A1', 1) + link('A1', 2), FILE, [ONE, TWO]);
+      for await (const {warnings} of ExcelJS.readRows(file)) {
+        expect(warnings.map(({feature, count}) => [feature, count])).to.deep.equal([['overlappingHyperlinks', 1]]);
+      }
+    });
   });
 
   it('reads many links of whole columns in little time', async () => {

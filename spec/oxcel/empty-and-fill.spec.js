@@ -76,9 +76,9 @@ describe('a sheet that is emptied and filled again', () => {
       expect(before.table).to.deep.equal([['A1:B10', ['a', 'b'], false]]);
       expect(again.getWorksheet('S').getCell('A10').value).to.equal(10);
       expect(again.getWorksheet('Other').getCell('A2').formula).to.equal('SUM(S!A2:A10)');
-      // the names of cells go away with them, as in ExcelJS
-      const names = again.definedNames.model.map(({ranges}) => ranges);
-      expect(names).to.deep.equal(from === 3 ? [['S!$A$2']] : []);
+      // a name without its cells says so in the file
+      const names = again.definedNames.model.map(({ranges, formula}) => formula || ranges);
+      expect(names).to.deep.equal(from === 3 ? [['S!$A$2']] : ['#REF!']);
     });
   });
 
@@ -275,12 +275,12 @@ describe('a sheet that is emptied and filled again', () => {
     });
   });
 
-  // the parts of a file, as text
+  // the parts of a file, as text. A picture has another creationId in each file
   const partsOf = async workbook => {
     const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
     const names = Object.keys(zip.files).filter(name => !zip.files[name].dir);
     const texts = await Promise.all(names.map(name => zip.file(name).async('string')));
-    return Object.fromEntries(names.map((name, i) => [name, texts[i]]));
+    return Object.fromEntries(names.map((name, i) => [name, texts[i].replace(/(<a16:creationId [^>]*id=")[^"]*/g, '$1')]));
   };
   const headers = {
     'no cells': () => {},

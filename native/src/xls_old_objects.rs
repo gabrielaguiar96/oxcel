@@ -6,7 +6,8 @@
 use crate::kinds::*;
 use crate::xls::Budget;
 use crate::xls_cfb::u16_at;
-use crate::xls_drawing::{formula, LINE_SIZE, MAX_DEPTH, NUMBER_SIZE, RUN_SIZE, SHAPE_SIZE};
+use crate::xls_drawing::{bitmap, formula, Medium, LINE_SIZE, MAX_DEPTH, NUMBER_SIZE, RUN_SIZE, SHAPE_SIZE};
+use crate::xls_embedded::{self as embedded, Embedded, Stores};
 use crate::xls_formula::Context;
 use crate::xls_records::{Known, Record};
 use crate::xls_text::quote;
@@ -19,6 +20,19 @@ const CHART: u16 = 5;
 const TEXT: u16 = 6;
 const PICTURE: u16 = 8;
 const POLYGON: u16 = 9;
+const BUTTON: u16 = 7;
+const CHECK: u16 = 0x0b;
+const RADIO: u16 = 0x0c;
+const EDIT: u16 = 0x0d;
+const LABEL: u16 = 0x0e;
+const FRAME: u16 = 0x0f;
+const SPIN: u16 = 0x10;
+const SCROLL: u16 = 0x11;
+const LIST: u16 = 0x12;
+const GROUP_BOX: u16 = 0x13;
+const DROP: u16 = 0x14;
+/// as one of Excel 97 has it: it is filled, and it has a line
+const FILLED: u16 = 0x6000;
 
 /// One of Excel 97 starts with a part that has this number and this size
 pub fn is_old(record: &Record) -> bool {
@@ -34,6 +48,10 @@ pub struct OldObjects {
     groups: Vec<u16>,
     /// the last one goes on: the kind of it
     last: Option<u16>,
+    /// where the last one starts
+    start: usize,
+    /// if it is the background of the sheet, and not a picture in it
+    is_background: bool,
     seen: i32,
     /// what is not read, as for `NotRead`
     pub lost: Vec<&'static str>,
@@ -46,7 +64,7 @@ impl OldObjects {
         }
     }
 
-    pub fn add(&mut self, context: &Context, record: &Record, budget: &mut Budget) -> Result<()> {
+    pub fn add(&mut self, context: &Context, record: &Record, stores: &Stores, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<()> {
         budget.spend(SHAPE_SIZE)?;
         self.seen += 1;
         self.end();
@@ -61,10 +79,8 @@ impl OldObjects {
         let lost = match kind {
             // a comment is in its cell once more, and Excel makes the arrow of a filter again
             0x19 => return Ok(()),
-            0x14 if is_arrow(record) => return Ok(()),
-            PICTURE => "images",
-            7 | 0x0b..=0x14 => "formControls",
-            GROUP..=TEXT | POLYGON => "",
+            DROP if is_arrow(record) => return Ok(()),
+            GROUP..=POLYGON | CHECK..=DROP => "",
             _ => "shapes",
         };
         if !lost.is_empty() {
@@ -77,6 +93,7 @@ impl OldObjects {
             return Ok(());
         }
         let from = self.json.len();
+        self.start = from;
         if from > 0 && !self.json.ends_with('[') {
             self.json.push(',');
         }
@@ -84,10 +101,13 @@ impl OldObjects {
         budget.spend(whole.len())?;
         let is_inside = !self.groups.is_empty();
         let is_read = object(context, record, &Record::of(&whole), kind, is_inside, &mut self.json, budget)?;
-        if is_read.is_none() {
+        let Some(source) = is_read else {
             self.json.truncate(from);
-            self.lost.push("shapes");
+            self.lost.push(if is_control(kind) { "formControls" } else { "shapes" });
             return Ok(());
+        };
+        if let Some(source) = source {
+            source.json(stores, &mut self.json, media, budget)?;
         }
         budget.spend(self.json.len() - from)?;
         if kind == CHART {
@@ -98,7 +118,30 @@ impl OldObjects {
             self.groups.push(record.u16(34 + 4).unwrap_or(0));
         }
         self.last = Some(kind);
+        self.is_background = kind == PICTURE && self.json[from..].contains("\"props\":[[896,\"__BkgndObj\"],[959,");
         Ok(())
+    }
+
+    /// The image of the picture before this record. It goes to `media`, but for the background of the
+    /// sheet, that is the result
+    pub fn image(&mut self, record: &Record, media: &mut Vec<Medium>, budget: &mut Budget) -> Result<Option<Medium>> {
+        if self.last != Some(PICTURE) {
+            return Ok(None);
+        }
+        let Some(image) = image(record, budget)? else {
+            // the picture stays without one, and that gives a warning
+            self.end();
+            return Ok(None);
+        };
+        if self.is_background {
+            self.json.truncate(self.start);
+            self.last = None;
+            return Ok(Some(image));
+        }
+        let _ = write!(self.json, ",\"medium\":{}", media.len());
+        media.push(image);
+        self.end();
+        Ok(None)
     }
 
     /// The number of the last one. Those of Excel 97 are not less than zero, and -1 is none
@@ -125,6 +168,49 @@ impl OldObjects {
         self.groups.drain(..).for_each(|_| self.json.push_str("]}"));
         &self.json
     }
+}
+
+/// What is in an IMDATA record, as a file of its own. Nothing if it is of a kind that is not known
+fn image(record: &Record, budget: &mut Budget) -> Result<Option<Medium>> {
+    let (Some(format), Some(system), Some(size)) = (record.u16(0), record.u16(2), record.u32(4)) else {
+        return Ok(None);
+    };
+    let mut bytes = record.whole(8);
+    bytes.truncate(size as usize);
+    budget.spend(bytes.len() * 2)?;
+    Ok(match (format, system) {
+        (2, 2) => pict(&bytes).map(|data| Medium { extension: "pict", data }),
+        (2, _) => metafile(&bytes).map(|data| Medium { extension: "wmf", data }),
+        (9, _) => bitmap(&bytes).map(|data| Medium { extension: "bmp", data }),
+        _ => None,
+    })
+}
+
+/// A picture of a Macintosh: a size, a box, and the first or the second version
+fn pict(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(bytes.get(10..12)?, [0x11, 1] | [0, 0x11]) {
+        return None;
+    }
+    // the first bytes of the file have nothing in them
+    let mut data = vec![0; 512];
+    data.extend_from_slice(bytes);
+    Some(data)
+}
+
+/// The picture comes after its size, and a file needs that at its start
+fn metafile(bytes: &[u8]) -> Option<Vec<u8>> {
+    let data = bytes.get(8..)?;
+    if !matches!(u16_at(data, 0)?, 1 | 2) || u16_at(data, 2)? != 9 {
+        return None;
+    }
+    let sides = [u16_at(bytes, 2)?, u16_at(bytes, 4)?];
+    // in 1/100 of a millimeter. A size that is not one gets 1 inch
+    let [wide, high] = if sides.iter().all(|side| (1..0x8000).contains(side)) { sides } else { [2540; 2] };
+    let mut words = vec![0xcdd7, 0x9ac6, 0, 0, 0, wide, high, 2540, 0, 0];
+    words.push(words.iter().fold(0, |sum, word| sum ^ word));
+    let mut out: Vec<u8> = words.into_iter().flat_map(u16::to_le_bytes).collect();
+    out.extend_from_slice(data);
+    Some(out)
 }
 
 /// The arrow of a filter. A list that the user put there shows what is selected
@@ -166,7 +252,7 @@ fn moves_of(old: u16) -> u16 {
     }
 }
 
-/// Without its last `}`. Nothing if it is cut
+/// Without its last `}`, and with what a picture is from. Nothing if it is cut
 fn object(
     context: &Context,
     record: &Record,
@@ -175,7 +261,7 @@ fn object(
     is_inside: bool,
     out: &mut String,
     budget: &mut Budget,
-) -> Result<Option<()>> {
+) -> Result<Option<Option<Embedded>>> {
     let mut words = [0; 10];
     for (i, word) in words.iter_mut().enumerate() {
         match whole.u16(8 + i * 2) {
@@ -184,13 +270,19 @@ fn object(
         }
     }
     let flags = words[0];
-    let macro_size = usize::from(words[9]);
+    let is_control = is_control(kind);
     // what each kind has before its name
     let fixed = match kind {
         GROUP => 56,
         LINE => 42,
         CHART => 62,
-        TEXT => 70,
+        TEXT | BUTTON | EDIT | LABEL | FRAME => 70,
+        SPIN | SCROLL => 64,
+        CHECK => 76,
+        GROUP_BOX => 82,
+        LIST | RADIO => 88,
+        DROP => 110,
+        PICTURE => 60,
         POLYGON => 66,
         _ => 44,
     };
@@ -213,11 +305,25 @@ fn object(
         at += 1 + size;
         at += at % 2;
     }
+    // those of a control that has more formulas have their size before them
+    let macro_size = if !is_control || is_text(kind) {
+        usize::from(words[9])
+    } else {
+        at += 2;
+        usize::from(word(at - 2))
+    };
     let action = if macro_size > 0 { formula(context, whole, at, budget)? } else { None };
     at += macro_size;
 
-    let _ = write!(out, "{{\"kind\":{kind},\"id\":{},\"flags\":{}", word(6), flags_of(flags));
-    add(out, "has", (macro_size > 0).then_some(4));
+    // the color and the line that Excel picks, as Excel 97 says it
+    let picks = |at: usize, bit: u16| if kind == PICTURE && word(at) & 0x100 != 0 { bit } else { 0 };
+    let new_flags = flags_of(flags) | picks(36, 0x2000) | picks(40, 0x4000) | if is_control { FILLED } else { 0 };
+    let _ = write!(out, "{{\"kind\":{kind},\"id\":{},\"flags\":{new_flags}", word(6));
+    // what Excel 97 has in parts: a macro, and what the picture is from
+    let has_source = kind == PICTURE && word(50) > 0;
+    let place = (at, usize::from(word(50)));
+    let source = if has_source { embedded::old(context, whole, place, word(54), word(44), budget)? } else { None };
+    add(out, "has", [(macro_size > 0).then_some(4), has_source.then_some(9)].iter().flatten());
     out.push_str(",\"props\":[");
     if !name.is_empty() {
         out.push_str("[896,");
@@ -236,13 +342,18 @@ fn object(
     // the place of one in a group is in cells too
     add(out, if is_inside { "cells" } else { "anchor" }, std::iter::once(&moves_of(flags)).chain(&words[1..9]));
 
-    if kind == TEXT {
+    if kind == TEXT || is_text(kind) {
         is_known &= text(context, record, whole, at, out, budget)?;
+    }
+    if is_control {
+        is_known &= control(context, whole, kind, at, out, budget)?;
     }
     out.push_str(",\"old\":{\"isKnown\":");
     let _ = write!(out, "{is_known}");
     match kind {
         GROUP | CHART => {}
+        // all those of a kind look the same
+        _ if is_control => {}
         LINE => {
             add(out, "line", bytes(34));
             let _ = write!(out, ",\"ends\":{},\"start\":{}", word(38), word(40) & 0xff);
@@ -259,7 +370,106 @@ fn object(
         }
     }
     out.push('}');
-    Ok(Some(()))
+    Ok(Some(source))
+}
+
+fn is_control(kind: u16) -> bool {
+    kind == BUTTON || (CHECK..=DROP).contains(&kind)
+}
+
+/// if its text is in the same place as that of a box
+fn is_text(kind: u16) -> bool {
+    matches!(kind, BUTTON | LABEL | FRAME)
+}
+
+/// What a control does, as in xls_controls.rs. `at` is after its macro. False if its text is not known
+fn control(context: &Context, whole: &Record, kind: u16, at: usize, out: &mut String, budget: &mut Budget) -> Result<bool> {
+    let mut is_known = true;
+    let word = |at: usize| whole.u16(at).unwrap_or(0);
+    let mut end = at;
+    let mut json = String::new();
+    // a formula with its size before it
+    let mut reference = |name: &str, at: &mut usize, budget: &mut Budget| -> Result<()> {
+        let size = usize::from(word(*at));
+        if size > 0 {
+            let text = formula(context, whole, *at + 2, budget)?;
+            let _ = write!(json, ",\"{name}\":");
+            match text {
+                Some(text) => quote(&text, &mut json),
+                None => json.push_str("null"),
+            }
+        }
+        *at += 2 + size;
+        Ok(())
+    };
+    if matches!(kind, CHECK | RADIO | SPIN..=LIST | DROP) {
+        reference("link", &mut end, budget)?;
+    }
+    if matches!(kind, LIST | DROP) {
+        reference("range", &mut end, budget)?;
+    }
+    if matches!(kind, CHECK | RADIO | GROUP_BOX | EDIT) {
+        let count = usize::from(word(end));
+        let letters = whole.data.get(end + 2..end + 2 + count).unwrap_or(b"");
+        let mut text = String::new();
+        let known = Record::of(letters).reader(0).narrow(letters.len(), &context.page, &mut text);
+        is_known = letters.len() == count && known == Some(Known::Yes);
+        let lines = letters.iter().filter(|byte| matches!(byte, b'\n' | b'\r')).count();
+        budget.spend(text.len() + lines * LINE_SIZE)?;
+        out.push_str(",\"text\":");
+        quote(&text, out);
+        let _ = write!(out, ",\"textFlags\":{}", word(54));
+        end += 2 + count;
+        end += end % 2;
+    }
+    let numbers = |from: usize, order: &[usize]| order.iter().map(|i| word(from + i * 2)).collect::<Vec<_>>();
+    if matches!(kind, SPIN..=LIST | DROP) {
+        add(&mut json, "scroll", numbers(48, &[0, 1, 2, 3, 4, 5, 6, 7]).into_iter().map(|number| number as i16));
+    }
+    let size = match kind {
+        CHECK | RADIO => {
+            add(&mut json, "check", numbers(end, &[0, 3, 1]));
+            if kind == RADIO {
+                add(&mut json, "radio", numbers(end, &[4, 5]));
+            }
+            if kind == RADIO { 12 } else { 8 }
+        }
+        GROUP_BOX => {
+            add(&mut json, "box", numbers(end, &[2, 0]));
+            6
+        }
+        EDIT => {
+            add(&mut json, "edit", numbers(end, &[0, 1, 2, 3]));
+            8
+        }
+        LIST => {
+            let list = numbers(end, &[0, 1, 2, 3]);
+            let count = if list[2] & 0x30 == 0 { 0 } else { usize::from(list[0]) };
+            add(&mut json, "list", list);
+            let marks = whole.data.get(end + 8..).unwrap_or(b"");
+            budget.spend(count.min(marks.len()) * 16)?;
+            if count > 0 {
+                let selected = marks.iter().take(count).enumerate().filter(|(_, mark)| **mark != 0);
+                add(&mut json, "selected", selected.map(|(i, _)| i + 1));
+            }
+            8 + count
+        }
+        DROP => {
+            // the third one has no meaning for these
+            add(&mut json, "list", [word(end), word(end + 2), word(end + 4), 0]);
+            add(&mut json, "drop", numbers(end + 8, &[0, 1, 2]));
+            14
+        }
+        BUTTON => {
+            add(out, "button", numbers(64, &[0, 1]));
+            0
+        }
+        _ => 0,
+    };
+    budget.spend(json.len())?;
+    let is_cut = end + size > whole.data.len();
+    let _ = write!(out, ",\"control\":{{\"type\":{kind}{json}{}}}", if is_cut { ",\"isCut\":true" } else { "" });
+    Ok(is_known)
 }
 
 /// The text of a box, with the cell that it is from and its fonts. False if a part of it is not known
@@ -272,8 +482,14 @@ fn text(
     budget: &mut Budget,
 ) -> Result<bool> {
     let word = |at: usize| usize::from(whole.u16(at).unwrap_or(0));
-    let (count, runs_size, link_size) = (word(44), word(48), word(60));
+    let kind = whole.u16(4).unwrap_or(0);
     let bytes = whole.data;
+    let (count, mut runs_size) = (word(44), word(48));
+    let link_size = if kind == TEXT { word(60) } else { 0 };
+    if runs_size == 0 && matches!(kind, LABEL | FRAME) {
+        // the font of these is there also if nothing says so
+        runs_size = bytes.len().saturating_sub(at + count + count % 2).min(16);
+    }
     let mut is_known = true;
 
     // after the text come the formula of its cell and its fonts

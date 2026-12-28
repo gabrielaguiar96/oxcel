@@ -33,8 +33,33 @@ const correct = load => {
     }
   });
 
-  // _x0041_ in a text
-  replace(load('xlsx/xform/strings/text-xform').prototype, 'render', render => function(xmlStream, model) {
+  // the spaces around a formula and around the text of a cell, and what looks like _x0041_ there
+  replace(load('utils/xml-stream').prototype, 'leafNode', leafNode => function(name, attributes, text) {
+    if (typeof text !== 'string' || (name !== 'v' && name !== 'f')) return leafNode.call(this, name, attributes, text);
+    const all = utils.isSpaced(text) ? {...attributes, 'xml:space': 'preserve'} : attributes;
+    return leafNode.call(this, name, all, text.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
+  });
+
+  const charOf = (_all, code) => String.fromCharCode(parseInt(code, 16));
+  const decoded = text => (typeof text === 'string' ? text.replace(/_x([0-9A-Fa-f]{4})_/g, charOf) : text);
+  replace(cell, 'parseClose', parseClose => function(name) {
+    const {model, t, parser} = this;
+    if (name === 'c' && !parser && model) {
+      if (model.formula) model.formula = decoded(model.formula);
+      if (t === 'str' || t === 'inlineStr') model.value = decoded(model.value);
+    }
+    return parseClose.call(this, name);
+  });
+
+  // _x0041_ in a text, and _x000d_ with small letters
+  const {prototype: textXform} = load('xlsx/xform/strings/text-xform');
+  Object.defineProperty(textXform, 'model', {
+    configurable: true,
+    get() {
+      return decoded(this._text.join(''));
+    },
+  });
+  replace(textXform, 'render', render => function(xmlStream, model) {
     return render.call(this, xmlStream, `${model}`.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_'));
   });
 
@@ -165,7 +190,23 @@ const correct = load => {
   });
 
   // number formats: what is a text, what is a date, and the ones of some languages
-  Object.assign(load('utils/utils'), {isDateFmt: utils.isDateFmt, parseIsoDate: utils.parseIsoDate});
+  // The first days of 1900 depend on the format. The original asks if it is one of dates just before it
+  // makes a date, and a cell is written with its own
+  let numFmt = utils.DATE_FORMAT;
+  Object.assign(load('utils/utils'), {
+    parseIsoDate: utils.parseIsoDate,
+    isDateFmt(format) {
+      numFmt = format;
+      return utils.isDateFmt(format);
+    },
+    excelToDate: (value, date1904) => utils.toDate(value, date1904, numFmt),
+    dateToExcel: (value, date1904) => utils.toNumber(value, date1904, numFmt),
+  });
+  replace(cell, 'render', render => function(xmlStream, model) {
+    numFmt = (model.style && model.style.numFmt) || utils.DATE_FORMAT;
+    render.call(this, xmlStream, model);
+    numFmt = utils.DATE_FORMAT;
+  });
   const Format = load('xlsx/xform/style/numfmt-xform');
   Format.getDefaultFmtCode = NumFmtXform.getDefaultFmtCode;
   Format.prototype.parseOpen = NumFmtXform.prototype.parseOpen;

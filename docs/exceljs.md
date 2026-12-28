@@ -343,7 +343,8 @@ workbook.removeWorksheet(sheet.id)
 
 What was about the sheet says `#REF!` in the file, as in Excel: that part of a formula, of a rule, or of a defined name.
  Your workbook does not change, so you can remove a sheet and add another one with the same name, and the formulas are
- about the new one. A link to the sheet stays as it is.
+ about the new one. If there are formulas or names from before that, `workbook.warnings` gets an item with the feature
+ `formulas`, the name of the sheet and their number, when the new sheet comes. A link to the sheet stays as it is.
 
 ## Rename a Worksheet[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -364,12 +365,16 @@ In the file, all that says `Old!A1` says `New!A1`: formulas, defined names, cond
   same goes for two sheets that change their names with each other. oxcel cannot know if you want that, so
   `workbook.warnings` has an item with the feature `formulas` and the number of these formulas and links like `#Feb!A1`. With
   `workbook.moveFormulas` they follow their sheets. The charts always do.
-* If the sheet with the old name was removed, there is no warning: the new sheet is in its place. Only if a formula knows
-  both of them, the one that is gone is `#REF!`.
+* If the sheet with the old name was removed, the new sheet is in its place, and there is a warning if a formula is from
+  before that. Only if a formula knows both of them, the one that is gone is `#REF!`.
 * With `workbook.moveFormulas = true`, set before the new name, the formulas of your workbook change at once, and a
   name can go from one sheet to another too. The links change only in the file, by the rule above, with the same warning.
+  If you set it after some new names, the next one goes by the rule above too, and `workbook.warnings` gets an item at once
+  if some formulas can be about another sheet.
 * In a streaming `WorkbookWriter` the defined names follow, the rows that are committed after the new name, and the
-  rules of the sheets that are committed after it. What is written already cannot change, so set the name first.
+  rules of the sheets that are committed after it. What is written already cannot change, so set the name first. If
+  there was a formula, rule or link about any sheet before that, it can say the old name, and `writer.warnings` has an
+  item with the name of the sheet after `commit`. oxcel does not look at which names they say, because that takes time.
 
 ## Access Worksheets[⬆](#contents)<!-- Link generated with jump2header -->
 ```javascript
@@ -1037,6 +1042,16 @@ row.splice(4, 1, 'new value 1', 'new value 2');
  goes away, and it goes away with its last cell. Rows that are removed and inserted in the same call are
  replaced: they have other values, and keep their names and rules.
 
+A format or a validation has one formula for all its cells. If it looks at another sheet without a `$`, as `A2<>Old!A2`
+ for `A2:A99`, and rows come or go in one of the two sheets, one formula cannot be right for all of them. Then it becomes
+ some formats or validations, each for a part of the cells. If it would need more than 500, the last ones are not right
+ for all their cells, and `workbook.warnings` has an item with the feature `formulas`. There is one more limit, without a
+ warning: in a formula with a range of the other sheet, as `SUM(Old!C2:C5)`, that loses two rows or more, a part
+ has the range that is right for most of its cells. If it looks at its own sheet, as
+ `A2<>A1`, it stays one, as in LibreOffice, so near the new row a cell can look at another one than before. That is only so
+ for a rule about another row than its own: in a comparison with a formula for each cell, 283 of 619 cases had such a cell,
+ and none of 117 for a rule about its own row.
+
 If only empty cells move, all that is around the cells stays where it is, as in ExcelJS: page breaks, validations,
  formats, the filter, what is printed, tables, pictures and charts. That is so if nothing comes in the place of what you remove, and
  if what you insert pushes nothing. So you can empty a sheet and fill it again:
@@ -1050,7 +1065,8 @@ worksheet.addRows(rows); // the table, the rules and the filter are still there.
   Cells that only have a style are empty too.
 * With `insertRow(2, row)` again and again, the second call pushes the first row, so from there on the table and the rules
   get bigger or go down, as in Excel. To fill a sheet use `addRow`, or `insertRows` with all the rows.
-* The names of cells go with their cells, also then.
+* The names of cells go with their cells, also then. A name that loses all its cells is `#REF!` in the file, as in Excel. It
+  is not in `workbook.definedNames` any more.
 * The copies that `duplicateRow` makes of the last row have its rules.
 * `spliceRows(2, 9, ...fewerRows)` at the end of the sheet is the same: some rows get other values, and the others go away.
 * The last columns of a sheet stay in their table too, without values.
@@ -1088,12 +1104,29 @@ worksheet.getCell('C1').formula; // SUM(A1:A10)+$B$6
   that is gone is `#REF!`.
 * The values of the new rows are written as you give them: their formulas are about the sheet after the change.
 * The copies of `duplicateRow` are about their own row, as if they were copied in Excel.
-* A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`.
-* A formula that looked at a cell that is gone has no `result` until Excel calculates it.
+* A table or a column of it that goes away is `#REF!` in the formulas with its name, like `Sales[Amount]`. In the file that
+  is so without this option too, and after `removeTable`, `removeWorksheet` and `table.removeColumns`: Excel repairs a file
+  with the name of a table or a column that is not there. If there is a new one with that name, the formula is about it.
+* oxcel does not calculate. A formula that has other cells now, because some went away or came in its range, has no
+  `result` until Excel calculates it. This is so for `SUM(A1:A10)`, and for a name or a table with such a range.
+* A formula about another formula keeps its old `result`: with `=C1*2`, only a program that calculates knows that the
+  one in C1 has changed. The file tells Excel to calculate all formulas when it opens it (`fullCalcOnLoad`), but a
+  program that only reads the results gets the old one. Set `workbook.calcProperties.fullCalcOnLoad` to `false` if you do
+  not want that.
 * A new name of a sheet goes to all these formulas at once. See [Rename a Worksheet](#rename-a-worksheet).
 * oxcel does not keep this option in the file. Set it before the change, before or after the file is read.
 
-`row.splice` moves the cells of one row only: rules, names of ranges and formulas do not follow them.
+`row.splice` moves the cells of one row only, as "Shift cells" in Excel. They take with them their style, note and link,
+ the merges of that row, and what is kept from a file about them. With `workbook.moveFormulas` they take their validations
+ too, as in Excel, and one for `D1:D10` becomes some: the cell of that row leaves the others. Without it the validations
+ stay where they are, as in ExcelJS. Conditional formats, names of ranges and formulas do not follow them, and neither do
+ the validations of the other rows.
+
+These stay as they are, also in Excel or LibreOffice:
+
+* The frozen rows and columns of a view are as many as before, if some come or go in the middle of them.
+* A link to a place in the workbook, like `#Sheet2!A9`, says the same place after rows and columns move, and after its
+  sheet is gone. For a link that follows its cells give them a name and link to that: `#MyName`.
 
 ## Duplicate a Row[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1638,6 +1671,27 @@ Caveat: All the above properties (with the exception of numFmt, which is a strin
  Also, by default, when a document is read from file (or stream) if spreadsheet entities share similar styles, then they will reference the same style object too.
  A new value for a part of the style (`cell.font = {...}`, `cell.fill = {...}`) changes only that cell, row or column.
  A change inside an object that they share (`cell.font.bold = true`, `cell.style.fill = {...}`) changes all of them. Write `cell.font = {...cell.font, bold: true}`.
+ Or set `workbook.ownStyles = true` before you read the file. Then each cell, row and column has a style of its own, and a change inside it changes only that one:
+
+```javascript
+const workbook = new ExcelJS.Workbook();
+workbook.ownStyles = true;
+await workbook.xlsx.readFile('old.xlsx');
+workbook.worksheets[0].getCell('A1').font.bold = true; // only A1
+
+// the same for a stream
+new ExcelJS.stream.xlsx.WorkbookReader('old.xlsx', { styles: 'cache', ownStyles: true });
+```
+
+ A cell gets its own style when you ask for its font, fill, border, alignment, protection or `style`. This takes time and memory, so it is off by default. For a file with 500,000 cells, on a Mac with Node.js 24:
+
+| | without `ownStyles` | with it |
+| --- | --- | --- |
+| read the styles of all the cells | 0.07 s | 0.6 s |
+| memory of the workbook after it | 52 MB | 186 MB |
+| write the file after it | 0.1 s | 1.3 s |
+
+ With the option, a file that you read and write without a look at its styles takes the same time as without it.
 
 ### Number Formats[⬆](#contents)<!-- Link generated with jump2header -->
 
@@ -1686,6 +1740,14 @@ font.size = 20; // Cell A3 now has font size 20!
 
 // Cells that share similar fonts may reference the same font object after
 // the workbook is read from file or stream
+
+// A cell without a font of its own has no `font`. `effectiveFont` is the font that Excel shows
+// there: the one of the cell, or else `workbook.defaultFont`, or else Calibri 11
+ws.getCell('A4').font; // undefined
+ws.getCell('A4').effectiveFont; // { name: 'Calibri', size: 11, ... }
+
+// It is a copy. Use it to change one thing and keep the name and the size
+ws.getCell('A4').font = { ...ws.getCell('A4').effectiveFont, bold: true };
 ```
 
 | Font Property | Description       | Example Value(s) |
@@ -2614,13 +2676,15 @@ faster or more resilient.
 
 Options supported when reading XLSX files.
 
-oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as pivot tables: `{feature, worksheet, count, message}`. It does not have everything yet: the README says what is lost without a warning. Its charts, shapes, text boxes, WordArt and form controls are in the file that you save, and its macros (VBA) are if you save it as an `.xlsm`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
+oxcel opens an old `.xls` (Excel 5.0 to 2003) with the same functions, if it runs on a server with the Rust engine. The content decides, not the name of the file. After that `workbook.warnings` is a list of what the file has and the workbook does not, such as the history of a shared workbook: `{feature, worksheet, count, message}`. It does not have everything yet: the README says what is lost without a warning. An `.xls` whose workbook is protected is encrypted with a password that Excel tries by itself, and it opens here too; another password gives an error. The charts, pivot tables, shapes, text boxes, WordArt and form controls of the file are in the one that you save, and its macros (VBA, the sheets with those of Excel 4.0, and dialog sheets) are if you save it as an `.xlsm`. A formula of a cell about a sheet that the saved file does not have is its last value there, with a warning that has the feature `formulas`, the first `cells` and their `formulas`. Only `sheetData`, `cols`, `sheetViews`, `mergeCells`, `hyperlinks`, `autoFilter`, `rowBreaks`, `sheetProtection`, `dataValidations`, `conditionalFormatting` and `drawing` of `ignoreNodes` have an effect there.
 
-oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read. With `ignoreNodes`, what is in those nodes is not kept.
+oxcel keeps what it has no API for, such as the charts of the file, pivot tables, slicers and sparklines, and writes it again ([more](../README.md#charts-and-macros-of-a-file)). What it cannot keep is in `workbook.warnings` too, and so are the parts of a damaged file that cannot be read, or whose checksum is wrong. With `ignoreNodes`, what is in those nodes is not kept.
 
 | Field            |  Required   |    Type     |Description  |
 | ---------------- | ----------- | ----------- | ----------- |
 | ignoreNodes      |     N       |  Array      | A list of node names to ignore while loading the XLSX document. Improves performance in some situations. <br/> Available: `sheetPr`, `dimension`, `sheetViews `, `sheetFormatPr`, `cols `, `sheetData`, `autoFilter `, `mergeCells `, `rowBreaks`, `hyperlinks `, `pageMargins`, `dataValidations`, `pageSetup`, `headerFooter `, `printOptions `, `picture`, `drawing`, `sheetProtection`, `tableParts `, `conditionalFormatting`, `extLst`,|
+| checkParts       |     N       |  Boolean    | Looks for errors in all of the theme and of the parts of more than 1 MB that oxcel only keeps, such as the data of a pivot table. A damaged one is left out of the new file, and `workbook.warnings` says so. Default is `false`: only the start and the end of these count, because it takes time. |
+| allowIncomplete  |     N       |  Boolean    | `true` gives what is left of a damaged file in place of an error, for an `.xlsx` and an `.xls`. `workbook.warnings` then has an item `{feature: 'incomplete', worksheet, part, count, lastCell, cells, message}` for each sheet that lacks some of it ([more](../README.md#what-is-left-of-a-damaged-file)). The default is `false`. |
 
 ```javascript
 // read from a file
@@ -2665,6 +2729,7 @@ await workbook.xlsx.writeFile('report.xlsm');
 await workbook.xlsx.write(stream);
 
 // write to a new buffer
+// this is a Buffer of Node, in TypeScript too: fs.writeFileSync(path, buffer) and res.end(buffer) take it
 const buffer = await workbook.xlsx.writeBuffer();
 
 // oxcel: with the macros of the file that was read. Save or send it with a name that ends with .xlsm
@@ -2735,16 +2800,14 @@ const worksheet = await workbook.csv.readFile(filename, options);
 // ... use workbook or worksheet
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to read the CSV file.
-The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
- Please refer to the fast-csv README.md for details.
+`parserOptions` are the options of [fast-csv](https://c2fo.github.io/fast-csv/docs/parsing/options) 4.3, and all of them work. oxcel reads the file by itself, without that package.
 
 With `parserOptions: {headers: true}` (or a list of names, or a function), the names are the first row of the
  worksheet and the keys of its columns.
 
 A field with nothing but spaces stays a text.
 
-Dates are parsed using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
+The formats of the dates are those of [Day.js](https://day.js.org/docs/en/parse/string-format). oxcel reads them by itself, without that package.
  If a dateFormats array is not supplied, the following dateFormats are used:
 
 * 'YYYY-MM-DD\[T\]HH:mm:ss'
@@ -2776,7 +2839,7 @@ try {
 
 For a CSV, `readRows` finds a delimiter that is a semicolon or a tab, and the encoding of a file that starts with a mark for it. Each block says which ones: `csv: {delimiter, encoding}`.
 
-Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged.
+Each block has `warnings` too, the `workbook.warnings` of the file: a part of it may be missing or damaged. With `allowIncomplete: true`, `readRows` and `listSheets` take what is left of a damaged Excel file ([more](../README.md#what-is-left-of-a-damaged-file)).
 
 Without `values: 'plain'`, `values` is what `row.values` gives: a formula is `{formula, result}`, a link is `{text, hyperlink}` and a text with many fonts is `{richText}`. All the options, the codes of the errors and what a bundler needs are in the [README](../README.md#files-from-people-you-do-not-know).
 
@@ -2846,11 +2909,9 @@ await workbook.csv.writeFile(filename, options);
 const buffer = await workbook.csv.writeBuffer();
 ```
 
-The CSV parser uses [fast-csv](https://www.npmjs.com/package/fast-csv) to write the CSV file.
- The formatterOptions in the options passed to the above write function will be passed to the @fast-csv/format module to write csv data.
- Please refer to the fast-csv README.md for details.
+`formatterOptions` are the options of [fast-csv](https://c2fo.github.io/fast-csv/docs/formatting/options/) 4.3, and all of them work. oxcel writes the file by itself, without that package.
 
-Dates are formatted using the npm module [dayjs](https://www.npmjs.com/package/dayjs).
+The formats of the dates are those of [Day.js](https://day.js.org/docs/en/display/format), with its plugins `customParseFormat` and `utc`. oxcel has them in itself.
  If no dateFormat is supplied, dayjs.ISO_8601 is used.
  When writing a CSV you can supply the boolean dateUTC as true to have ExcelJS parse the date without automatically
  converting the timezone using `dayjs.utc()`.
@@ -2888,8 +2949,10 @@ The constructor takes an optional options object with the following fields:
 | stream           | Specifies a writable stream to write the XLSX workbook to. |
 | filename         | If stream not specified, this field specifies the path to a file to write the XLSX workbook to. |
 | useSharedStrings | Specifies whether to use shared strings in the workbook. Default is `false`. |
+| controlCharacters | Whether the characters that XML has no place for (`\r`, `\u0001`...) are written with their numbers, as Excel does it. If not, they are left out, and `\r\n` is `\n` for who reads the file. It needs `useSharedStrings`. Default is `false`. `workbook.xlsx.write`, `writeFile` and `writeBuffer` take it too, and there it is `true` for a file that had such texts. |
 | useStyles        | Specifies whether to add style information to the workbook. Styles can add some performance overhead. Default is `false`. The styles of conditional formats are always written. |
 | defaultFont      | The font of the cells that have no font of their own. It can also be set later as `workbook.defaultFont`, before the first row is committed. Default is Calibri 11. |
+| date1904         | Whether the first day of the workbook is in 1904, as with `workbook.properties.date1904` of an ordinary workbook. It cannot change later, because the rows are written already. Default is `false`. |
 | zip              | [Zip options](https://www.archiverjs.com/global.html#ZipOptions) that ExcelJS internally passes to [Archiver](https://github.com/archiverjs/node-archiver). Default is `undefined`. |
 
 If neither stream nor filename is specified in the options, the workbook writer will create a StreamBuf object
@@ -2918,6 +2981,16 @@ As seen above, the WorkbookWriter will typically require the output stream or fi
 
 The properties, the page setup and the views of a worksheet are written with its first committed row.
  What you change in them after that is not in the file.
+
+**What a stream does not have**
+
+A committed row is gone, so the worksheet has nothing that moves or counts rows and columns: no `insertRow`, `spliceRows`,
+ `spliceColumns`, `duplicateRow`, `rowCount` or `columnCount`. It has no `addTable`, `addImage`, `unMergeCells` or `fillFormula` either.
+ In TypeScript an editor strikes them out. To make them an error, give the worksheet its own type:
+
+```typescript
+const worksheet: ExcelJS.stream.xlsx.WorksheetWriter = workbook.addWorksheet('My Sheet');
+```
 
 **Committing Data**
 
@@ -2988,6 +3061,8 @@ The constructor takes a required input argument and an optional options argument
 | options.sharedStrings | Specifies whether to cache shared strings (`'cache'`), which inserts them into the respective cell values, or whether to emit them (`'emit'`) or ignore them (`'ignore'`), in both of which case the cell value will be a reference to the shared string's index. Default is `'cache'`. |
 | options.hyperlinks    | Specifies whether to cache hyperlinks (`'cache'`), which inserts them into their respective cells, whether to emit them (`'emit'`) or whether to ignore them (`'ignore'`). Default is `'ignore'`. |
 | options.styles        | Specifies whether to cache styles (`'cache'`), which inserts them into their respective rows and cells, or whether to ignore them (`'ignore'`). Default is `'ignore'`. Dates need `'cache'`: without the styles they are numbers. |
+| options.inlineRichText | With `true`, a text with more than one font that is in the cell itself, and not in the shared strings, is `{richText}`. Default is `false`: a plain text. |
+| options.exactDates    | With `true`, a date whose number in the file has parts of a millisecond (as `=NOW()` gives) keeps them, and a new file gets the same number for as long as you do not change the date. `workbook.xlsx.load` always does this. Default is `false`: the date is that of the whole millisecond, because this takes some time for each date. |
 | options.worksheets    | Specifies whether to emit worksheets (`'emit'`) or not (`'ignore'`). Default is `'emit'`. |
 
 ```js
@@ -3000,6 +3075,47 @@ for await (const worksheetReader of workbookReader) {
 ```
 
 Please note that `worksheetReader` returns an array of rows rather than each row individually for performance reasons: https://github.com/nodejs/node/issues/31979
+
+###### What a stream does not give
+
+A stream has the rows of the worksheets, their links, the shared strings and the styles. After the last row, `warnings` says
+what else the file has, with one item for each kind, in the form of `workbook.warnings`:
+
+```js
+const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader('./file.xlsx');
+for await (const worksheetReader of workbookReader) {
+  for await (const row of worksheetReader) {
+    // ...
+  }
+}
+console.log(workbookReader.warnings);
+// [{feature: 'charts', count: 2, message: 'The charts of the file are not in a stream'},
+//  {feature: 'parts', count: 1, message: 'xl/styles.xml is missing, so the workbook may not have all of it'}]
+
+const isDamaged = workbookReader.warnings.some(({feature}) => feature === 'parts');
+```
+
+A good file can have items too. Only those with the feature `parts` say that the file is damaged.
+
+| Feature | What the file has |
+| ------- | ----------------- |
+| `parts` | A part that is missing or damaged. Some of the data may not be there |
+| `formulas` | Cells of this worksheet whose formula is `''`, because they share the formula of a cell that comes later or is not there, because it is a data table, or because the formula has more than 32,768 letters (or those with more than 1,000 have together more than a billion in the file). Their result is there. All other shared formulas have their text |
+| `charts`, `images`, `diagrams` | Charts, images and SmartArt |
+| `shapes` | Drawings with none of the others in them. They may have shapes or text boxes |
+| `tables`, `pivotTables`, `queryTables`, `slicers` | Tables, pivot tables, queries or a data model, slicers and timelines. The cells are there |
+| `comments` | Notes and conversations |
+| `controls` | Buttons, lists, ActiveX controls and documents of other programs |
+| `macros`, `ribbon` | Macros, and changes of the ribbon |
+| `sheets` | Chart sheets, dialog sheets and macro sheets |
+| `externalLinks` | Links to other workbooks |
+| `sharedWorkbook`, `signatures` | The changes of a shared workbook, and a digital signature |
+
+The reader knows this from the names and types of the parts and reads none of them, so it takes no time or memory, and
+`count` is the number of parts: all the notes of a worksheet are one part. If a file has a chart and also a shape, only the
+chart is in the list. Nothing is there for the printer settings, `calcChain`, the small picture of the file, the theme and the
+properties. Merged cells, data validations, conditional formats and all else that is in a worksheet beside the rows are not
+in a stream either, and there is no item for them. For all of this, read the file with `workbook.xlsx.readFile`.
 
 ###### Iterating over all events(#contents)<!-- Link generated with jump2header -->
 
@@ -3134,6 +3250,22 @@ E.g.
 ```javascript
 worksheet.getCell('A1').value = new Date(2017, 2, 15);
 ```
+
+In Excel a time of the day and a duration are numbers too: parts of a day. With a format such as `h:mm` or `[h]:mm:ss`
+ their `value` is a Date that counts from 1899-12-30, as in ExcelJS. `duration` gives the time in milliseconds:
+
+```javascript
+// a cell that shows 36:00:00
+cell.value; // 1899-12-31T12:00:00.000Z
+cell.duration; // 129600000
+
+// and to write one
+cell.value = milliseconds / 86400000;
+cell.numFmt = '[h]:mm:ss';
+```
+
+The first days of 1900 are what Excel shows if the format has a year or a month: the number 1 is 1900-01-01.
+ Excel also has a day 1900-02-29, that never was. It is read as 1900-02-28.
 
 ## Hyperlink Value[⬆](#contents)<!-- Link generated with jump2header -->
 

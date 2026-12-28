@@ -49,12 +49,12 @@ const text = (what, words, {place = [0, 0], one = 0, two = 0, flags = 0, more = 
   );
 
 // All of the records between the BOF and the EOF. `sides` has one or two lists of groups
-const chart = ({list = [series(0)], groups, axes = [categories(), values()], more = [], after = [], blanks = 0, size = [400, 300]}) => [
+const chart = ({list = [series(0)], groups, axes = [categories(), values()], more = [], after = [], blanks = 0, size = [400, 300], flags = 2}) => [
   box(
     0x1002,
     u32(0, 0, size[0] * 65536, size[1] * 65536),
     ...list,
-    record(0x1044, u16(2), u8(blanks, 0)),
+    record(0x1044, u16(flags), u8(blanks, 0)),
     box(0x1041, nothing(18), position(400, 400, 3200, 3200), ...axes, ...groups),
     ...more
   ),

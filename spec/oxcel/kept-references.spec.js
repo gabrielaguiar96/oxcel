@@ -190,8 +190,8 @@ describe('a cell that something of a file names', function() {
         'A1:D4': 'A1:D3',
         '$A$1:$D$4': '$A$1:$D$3',
       },
-      // a sparkline and a name without a cell go away too
-      {sparklines: ['Data!A2:C2'], mapped: ['C2'], names: ['Data!$A$1:$D$3']},
+      // a sparkline without a cell goes away too, and a name says so
+      {sparklines: ['Data!A2:C2'], mapped: ['C2'], names: ['Data!$A$1:$D$3', '#REF!']},
     ],
     'its column that goes away': [
       worksheet => worksheet.spliceColumns(3, 1),
@@ -205,7 +205,7 @@ describe('a cell that something of a file names', function() {
         '$A$1:$D$4': '$A$1:$C$4',
       },
       // the part with the mapped cells is not there, and one slicer and one validation were for that column
-      {mapped: [], names: ['Data!$A$1:$C$4'], slicers: 2, validations: ['Pivot!$A$1:$A$3']},
+      {mapped: [], names: ['Data!$A$1:$C$4', '#REF!'], slicers: 2, validations: ['Pivot!$A$1:$A$3']},
     ],
   };
 

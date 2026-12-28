@@ -77,6 +77,16 @@ describe('tables', () => {
       );
     });
 
+    it('with a total that is an array formula', async () => {
+      const total = '<totalsRowFormula array="1">SUM(Sales[a]*2)</totalsRowFormula>';
+      const columns =
+        `<tableColumns count="3"><tableColumn id="1" name="a" totalsRowFunction="custom">${total}</tableColumn>` +
+        '<tableColumn id="2" name="b"/><tableColumn id="3" name="c"/></tableColumns>';
+      const workbook = await load(await file(FILTER + columns + STYLE));
+      expect(workbook.worksheets[0].getTable('Sales').model.columns[0].totalsRowArray).to.equal(true);
+      expect(await tableOf(workbook)).to.contain(total);
+    });
+
     const FILTERS = {
       'above average': '<dynamicFilter type="aboveAverage" val="5"/>',
       'top 10': '<top10 val="1" filterVal="2"/>',
@@ -148,6 +158,17 @@ describe('tables', () => {
     const other = await load(await file(FILTER + COLUMNS.replace('name="a"', 'name="one_x000a_two"') + STYLE));
     expect(other.worksheets[0].getTable('Sales').getColumn(0).name).to.equal('one\ntwo');
     expect(await xmlOf(workbook, SHEET)).to.contain('tableParts');
+  });
+
+  it('a header that looks like the code of a character is the text of its cell', async () => {
+    const name = 'a_x000a_b';
+    const {workbook} = book({totalsRow: true, columns: [{name, totalsRowLabel: 'c_x0041_d'}, {name: 'b'}]});
+    const xml = await tableOf(workbook);
+    expect(xml).to.contain('name="a_x005F_x000a_b" totalsRowLabel="c_x005F_x0041_d"');
+    const [column] = (await load(await workbook.xlsx.writeBuffer())).worksheets[0].getTable('Sales').table.columns;
+    expect(column).to.include({name, totalsRowLabel: 'c_x0041_d'});
+    const other = await load(await file(FILTER + COLUMNS.replace('name="a"', 'name="a" totalsRowLabel="one_x000a_two"') + STYLE));
+    expect(other.worksheets[0].getTable('Sales').getColumn(0).totalsRowLabel).to.equal('one\ntwo');
   });
 
   describe('have names that Excel takes', () => {
@@ -583,6 +604,25 @@ describe('tables', () => {
       expect(xml).to.contain('<tableStyleInfo name="TableStyleLight1"');
       expect(xml).to.contain('<autoFilter ref="B2:C4">');
       expect(attribute(xml, 'ref')).to.equal('B2:C5');
+    });
+
+    it('is written without a copy if nobody has looked at it, and takes a change after that', async () => {
+      const seen = await loaded();
+      expect(seen.table.rows.length).to.equal(2);
+      const {workbook, sheet, table} = await loaded();
+      const xml = await tableOf(workbook);
+      expect(xml).to.equal(await tableOf(seen.workbook));
+      if (require('../../lib/engine').engine) expect(table._table).to.equal(undefined);
+
+      // the model of the sheet has the rows, and another sheet gets a table of its own
+      expect(sheet.model.tables[0].rows.length).to.equal(2);
+      const other = new ExcelJS.Workbook();
+      other.addWorksheet('T').model = {...sheet.model, name: 'T'};
+      table.name = 'Other';
+      table.addRow(['z', 3]);
+      table.commit();
+      expect(attribute(await tableOf(workbook), 'ref')).to.equal('B2:D6');
+      expect(await tableOf(other)).to.equal(xml);
     });
 
     it('changes nothing when there is nothing new', async () => {
