@@ -94,4 +94,17 @@ describe('the zip of a browser', () => {
       expect((await inflate(longer, DATA.length)).equals(DATA)).to.equal(true);
     });
   });
+
+  it('packs a file in pieces, with its crc', async () => {
+    const pieces = [DATA.slice(0, 7), DATA.slice(7, 90000), DATA.slice(90000)];
+    const crc = require('../../lib/utils/crc32')(DATA);
+    const {classes} = counting();
+    for (const [some, level] of [[classes, 6], [classes, 1], [{}, 6]]) {
+      await inBrowser(some, async ({pack}) => {
+        const packed = await pack(pieces, level);
+        expect([packed.crc, packed.size]).to.deep.equal([crc, DATA.length]);
+        expect(zlib.inflateRawSync(Buffer.concat(packed.data)).equals(DATA)).to.equal(true);
+      });
+    }
+  });
 });
