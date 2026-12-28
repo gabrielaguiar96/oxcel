@@ -117,10 +117,7 @@ impl Context {
             if self.renamed.contains_key(&old) {
                 continue;
             }
-            let mut new: String = name.chars().map(|c| if is_in_name(c) { c } else { '_' }).collect();
-            if is_cell(&name) || !is_known_name(&new) {
-                new.insert(0, '_');
-            }
+            let mut new = right_name(&name);
             while !taken.insert(new.to_lowercase()) {
                 new.insert(0, '_');
             }
@@ -133,6 +130,18 @@ impl Context {
                 }
             }
         }
+    }
+
+    /// The name of a table, that Excel takes or not as the one of a range. No formula has it: they have the cells
+    pub fn table_name(&self, name: String) -> String {
+        if name.is_empty() || (!is_cell(&name) && is_known_name(&name)) {
+            return name;
+        }
+        let mut new = right_name(&name);
+        while self.names.iter().any(|other| other.to_lowercase() == new.to_lowercase()) {
+            new.insert(0, '_');
+        }
+        new
     }
 
     /// To call after `rename`
@@ -192,6 +201,15 @@ impl Context {
             .map(String::as_str)
             .ok_or(Why::Unknown)
     }
+}
+
+/// What Excel makes of a name that it does not take
+fn right_name(name: &str) -> String {
+    let mut new: String = name.chars().map(|c| if is_in_name(c) { c } else { '_' }).collect();
+    if is_cell(name) || !is_known_name(&new) {
+        new.insert(0, '_');
+    }
+    new
 }
 
 fn push_column(col: u16, out: &mut String) {
@@ -349,15 +367,26 @@ pub struct Decoder<'c> {
 
 /// `extra` is what comes after the tokens: the values of the array constants
 pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
+    read(context, tokens, extra, anchor, false).map(|(text, _)| text)
+}
+
+/// The same, and what is left of `extra`
+pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor: (u16, u16)) -> Result<(String, &'e [u8])> {
     read(context, tokens, extra, anchor, false)
 }
 
 /// The same for a name. Excel repairs a file where a cell in it says no sheet
 pub fn decode_name(context: &Context, tokens: &[u8], extra: &[u8]) -> Result<String> {
-    read(context, tokens, extra, (0, 0), true)
+    read(context, tokens, extra, (0, 0), true).map(|(text, _)| text)
 }
 
-fn read(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16), is_name: bool) -> Result<String> {
+fn read<'e>(
+    context: &Context,
+    tokens: &[u8],
+    extra: &'e [u8],
+    anchor: (u16, u16),
+    is_name: bool,
+) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
         context,
         anchor,
@@ -377,7 +406,7 @@ fn read(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16), is_n
     if decoder.stack.len() != 1 || decoder.out.is_empty() {
         return Err(Why::Unknown);
     }
-    Ok(decoder.out)
+    Ok((decoder.out, extra.0))
 }
 
 pub fn error_text(code: u8) -> &'static str {
