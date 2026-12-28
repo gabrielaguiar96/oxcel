@@ -24,15 +24,23 @@ impl From<Medium> for XlsMedium {
 
 #[napi(object)]
 pub struct XlsSheet {
-    pub is_chart: bool,
+    pub kind: u8,
     pub meta: String,
     pub more: String,
     pub background: Option<XlsMedium>,
+    pub printer: Buffer,
     pub media: Vec<XlsMedium>,
     pub cells: ReadSheet,
     pub rows: Uint32Array,
     pub merges: Uint32Array,
     pub links: Uint32Array,
+}
+
+#[napi(object)]
+pub struct XlsCache {
+    pub meta: String,
+    pub fields: Buffer,
+    pub records: Buffer,
 }
 
 #[napi(object)]
@@ -42,15 +50,18 @@ pub struct XlsWorkbook {
     pub runs: Uint32Array,
     pub sheets: Vec<XlsSheet>,
     pub media: Vec<XlsMedium>,
+    pub caches: Vec<XlsCache>,
     pub theme: Buffer,
     pub macros: Buffer,
     pub signature: Buffer,
+    pub attached: Vec<Buffer>,
 }
 
 pub struct XlsTask {
     input: Vec<u8>,
     limits: Limits,
     only: Option<Vec<u32>>,
+    may_lack: bool,
 }
 
 impl Task for XlsTask {
@@ -58,7 +69,7 @@ impl Task for XlsTask {
     type JsValue = XlsWorkbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        guard(|| xls::read(&self.input, self.limits, self.only.as_deref()))
+        guard(|| xls::read(&self.input, self.limits, self.only.as_deref(), self.may_lack))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -70,10 +81,11 @@ impl Task for XlsTask {
                 .sheets
                 .into_iter()
                 .map(|sheet| XlsSheet {
-                    is_chart: sheet.is_chart,
+                    kind: sheet.kind,
                     meta: sheet.meta,
                     more: sheet.more,
                     background: sheet.background.map(XlsMedium::from),
+                    printer: sheet.printer.into(),
                     media: sheet.media.into_iter().map(XlsMedium::from).collect(),
                     cells: sheet.cells.into(),
                     rows: sheet.rows.into(),
@@ -81,9 +93,19 @@ impl Task for XlsTask {
                     links: sheet.links.into(),
                 })
                 .collect(),
+            caches: output
+                .caches
+                .into_iter()
+                .map(|cache| XlsCache {
+                    meta: cache.meta,
+                    fields: cache.fields.into_bytes().into(),
+                    records: cache.records.into_bytes().into(),
+                })
+                .collect(),
             theme: output.theme.into(),
             macros: output.macros.into(),
             signature: output.signature.into(),
+            attached: output.attached.into_iter().map(Buffer::from).collect(),
             media: output.media.into_iter().map(XlsMedium::from).collect(),
         })
     }
@@ -101,15 +123,16 @@ fn limits_of(limits: ReadLimits) -> Limits {
     }
 }
 
-/// `only`: the places of the sheets whose cells somebody wants
+/// `only`: the places of the sheets whose cells somebody wants. `may_lack`: see `xls::read`
 #[napi]
-pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>) -> AsyncTask<XlsTask> {
+pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>, may_lack: Option<bool>) -> AsyncTask<XlsTask> {
     // a copy, as in `read`
     let input = input.to_vec();
     AsyncTask::new(XlsTask {
         input,
         limits: limits_of(limits),
         only,
+        may_lack: may_lack == Some(true),
     })
 }
 
@@ -129,9 +152,9 @@ pub struct XlsSheets {
 
 /// It is quick, so it needs no thread. Only lib/isolated calls it, in a process of its own
 #[napi]
-pub fn xls_sheets(input: &[u8], limits: ReadLimits) -> Result<XlsSheets> {
+pub fn xls_sheets(input: &[u8], limits: ReadLimits, may_lack: Option<bool>) -> Result<XlsSheets> {
     let limits = limits_of(limits);
-    let (sheets, has_macros) = guard(|| xls::sheets(input, limits))?;
+    let (sheets, has_macros) = guard(|| xls::sheets(input, limits, may_lack == Some(true)))?;
     let sheets = sheets.into_iter().map(|sheet| XlsSheetName {
         index: sheet.index,
         name: sheet.name,

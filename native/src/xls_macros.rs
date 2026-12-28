@@ -38,6 +38,12 @@ pub fn project(container: &Container, budget: &mut Budget) -> Result<Option<Vec<
     if !has("VBA") || !has("PROJECT") {
         return Ok(None);
     }
+    file_of(container, folder, false, budget)
+}
+
+/// A folder as a file of its own, or nothing if it is too deep or goes around in a circle. If it
+/// `is_strict`, nothing too if a stream has less than it says
+pub fn file_of(container: &Container, folder: &Entry, is_strict: bool, budget: &mut Budget) -> Result<Option<Vec<u8>>> {
     let mut nodes = vec![Node {
         name: "Root Entry".encode_utf16().collect(),
         about: folder.about,
@@ -47,14 +53,22 @@ pub fn project(container: &Container, budget: &mut Budget) -> Result<Option<Vec<
         child: FREE,
         is_red: false,
     }];
-    if !add(container, folder, 0, 0, &mut nodes, budget)? {
+    if !add(container, folder, is_strict, 0, 0, &mut nodes, budget)? {
         return Ok(None);
     }
     Ok(Some(write(&nodes)))
 }
 
-/// False if it is too deep, or goes around in a circle
-fn add(container: &Container, folder: &Entry, id: usize, depth: usize, nodes: &mut Vec<Node>, budget: &mut Budget) -> Result<bool> {
+/// False if a part of it is missing and it `is_strict`, if it is too deep, or goes around in a circle
+fn add(
+    container: &Container,
+    folder: &Entry,
+    is_strict: bool,
+    id: usize,
+    depth: usize,
+    nodes: &mut Vec<Node>,
+    budget: &mut Budget,
+) -> Result<bool> {
     if depth > MAX_DEPTH {
         return Ok(false);
     }
@@ -70,6 +84,9 @@ fn add(container: &Container, folder: &Entry, id: usize, depth: usize, nodes: &m
         } else {
             let data = container.read(entry);
             budget.spend(data.len())?;
+            if is_strict && data.len() < entry.size {
+                return Ok(false);
+            }
             Some(data.into_owned())
         };
         budget.spend(1000)?;
@@ -99,7 +116,7 @@ fn add(container: &Container, folder: &Entry, id: usize, depth: usize, nodes: &m
         top.is_red = false;
     }
     for (entry, id) in folders {
-        if !add(container, entry, id, depth + 1, nodes, budget)? {
+        if !add(container, entry, is_strict, id, depth + 1, nodes, budget)? {
             return Ok(false);
         }
     }

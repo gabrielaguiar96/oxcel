@@ -356,6 +356,8 @@ export interface Style {
 	pivotButton?: boolean;
 	/** The text was typed with an apostrophe before it, so Excel does not make a number or a formula of it */
 	quotePrefix?: boolean;
+	/** The checkbox of a cell with `true` or `false`, as a number in a part of the file that it came from. Another workbook has no such part, and there it is left out */
+	complement?: string;
 }
 
 export type DataValidationOperator =
@@ -378,6 +380,12 @@ export interface DataValidation {
 	 * As in the file: true hides the arrow of a list
 	 */
 	showDropDown?: boolean;
+	/**
+	 * The items of a list of a file where one of them has a comma: `1,"2,3"`. Excel 2010 and later use
+	 * this in place of the formula, that has the same without the quotes: `"1,2,3"`. With other values
+	 * in the formula it has no meaning
+	 */
+	listItems?: string;
 	imeMode?: 'noControl' | 'off' | 'on' | 'disabled' | 'hiragana' | 'fullKatakana' | 'halfKatakana' | 'fullAlpha' | 'halfAlpha' | 'fullHangul' | 'halfHangul';
 }
 
@@ -1551,6 +1559,8 @@ export interface DataBarRuleType extends ConditionalFormattingBaseRule {
 	negativeBarBorderColorSameAsPositive?: boolean;
 	axisPosition?: 'auto' | 'middle' | 'none';
 	direction?: 'context' | 'leftToRight' | 'rightToLeft';
+	/** `leftToRight` is what a file without a direction has. With `true` the file says it, as the one that it came from */
+	isDirectionFixed?: boolean;
 	cfvo?: Cvfo[];
 }
 
@@ -1563,6 +1573,8 @@ export type RowValues = CellValue[] | { [key: string]: CellValue } | undefined |
 export interface ConditionalFormattingOptions {
 	ref: string;
 	rules: ConditionalFormattingRule[];
+	/** The rules are those of a pivot table, and Excel moves them with it */
+	pivot?: boolean;
 }
 
 /**
@@ -1969,11 +1981,28 @@ export interface XlsxReadOptions {
 	 * The list of XML node names to ignore while parsing an XLSX file
 	 */
 	ignoreNodes: string[];
+
+	/**
+	 * Looks for errors in all of the theme and of the parts of more than 1 MB that are only kept, such as
+	 * the data of a pivot table. A damaged one is then left out of the new file, with a warning in
+	 * `Workbook.warnings`. Without it only their start and their end count, because it takes time
+	 * @default false
+	 */
+	checkParts?: boolean;
+
+	/**
+	 * Whether a file that is damaged, or that ends too early, gives a workbook with what is left of it. By
+	 * default it is an error, because data that is missing must not look like data that was never there. With
+	 * `true`, `Workbook.warnings` has an item with the feature `incomplete` for each sheet that lacks some of it.
+	 * It is still an error if no data is left, or if nobody knows which sheets the file has. It changes nothing
+	 * for a file that opens without it. A browser does not have it
+	 */
+	allowIncomplete?: boolean;
 }
 
-export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
+export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions, 'date1904'> {
 	/**
-	 * The option passed to JsZip#generateAsync(options)
+	 * The options of the zip, the same as those of JSZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
 
@@ -2121,6 +2150,8 @@ export interface ReadRowsOptions {
 	/** more cells with a value than these in the file are an error */
 	maxCells?: number;
 
+	/** the same as in `XlsxReadOptions`: what is left of a damaged Excel file, with a warning */
+	allowIncomplete?: boolean;
 	/** `plain`: the result of a formula, the text of a link, and null for an empty cell */
 	values?: 'plain';
 	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
@@ -2178,7 +2209,7 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
  */
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
-	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
+	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv' | 'allowIncomplete'>
 ): Promise<{
 	sheets: SheetInfo[];
 	hasMacros: boolean;
@@ -2353,7 +2384,7 @@ export interface WorkbookModel {
 export interface WorkbookWarning {
 	/**
 	 * What it is, like `charts`, `comments`, `signatures` or `macros`. It is `parts` for a part of the
-	 * file that is missing or damaged
+	 * file that is missing or damaged, or whose checksum is wrong, and `incomplete` for what `allowIncomplete` leaves out
 	 */
 	feature: string;
 	/**
@@ -2361,9 +2392,29 @@ export interface WorkbookWarning {
 	 */
 	worksheet?: string;
 	/**
-	 * How many of them the file has
+	 * How many of them the file has. For `incomplete` it is at least how many things are not there: each cell
+	 * without its value or its number format, and the end of the sheet
 	 */
 	count: number;
+	/**
+	 * Only for `incomplete`: the part of the file
+	 */
+	part?: string;
+	/**
+	 * Only for `incomplete`: the last cell of the sheet that could be read. Not there if there is none
+	 */
+	lastCell?: string;
+	/**
+	 * Only for `incomplete` and for `formulas` of an .xls. For `incomplete`, the cells that are not whole, such as
+	 * `B7`. The value is `null` if it is not there. A number is there without its number format, so it may be a date.
+	 * No more than the first 1,000 of a sheet, and 100,000 of a file. For `formulas`, the first cells with a formula
+	 * about a sheet that is not in the file, which have their last value there. No more than 100 of a sheet
+	 */
+	cells?: string[];
+	/**
+	 * Only for `formulas` of an .xls: the formulas of `cells`, in the same order
+	 */
+	formulas?: string[];
 	/**
 	 * The same in a sentence
 	 */
@@ -2648,6 +2699,14 @@ export namespace stream {
 			useSharedStrings: boolean;
 
 			/**
+			 * Whether the characters that XML has no place for are written with their numbers, as Excel does it:
+			 * `\r`, `\u0001`... If not, they are left out, and `\r\n` is `\n` for who reads the file, as in
+			 * ExcelJS. It needs `useSharedStrings`. The default is `false`, and for the `workbook.xlsx` of a
+			 * file that has such texts it is `true`
+			 */
+			controlCharacters?: boolean;
+
+			/**
 			 * Specifies whether to add style information to the workbook.
 			 * Styles can add some performance overhead. Default is false
 			 */
@@ -2657,6 +2716,12 @@ export namespace stream {
 			 * the font of the cells without one. Default is Calibri 11
 			 */
 			defaultFont?: Partial<Font>;
+
+			/**
+			 * Whether the first day of the workbook is in 1904, as with `workbook.properties.date1904`. Only for
+			 * the streaming writer, and only here: the rows that are written cannot change. The default is `false`
+			 */
+			date1904?: boolean;
 		}
 
 		interface ArchiverZipOptions {
@@ -2880,13 +2945,30 @@ export namespace stream {
 			 * @default 'ignore'
 			 */
 			entries?: 'emit' | 'ignore';
+			/**
+			 * A text with more than one font that is in the cell itself, and not in the shared strings, is a
+			 * plain text for a stream, as in ExcelJS. With `true` it is `{richText}`, as it is for
+			 * `workbook.xlsx.load` and for the shared strings
+			 * @default false
+			 */
+			inlineRichText?: boolean;
+			/**
+			 * A date of a file can have parts of a millisecond, as `=NOW()` gives, and a `Date` has no place for them.
+			 * With `true` they come with the date, and `WorkbookWriter` and `workbook.xlsx` write the same number again
+			 * for as long as nobody changes it. `workbook.xlsx.load` always does this. It takes some time for each date,
+			 * so a stream does it only if you ask
+			 * @default false
+			 */
+			exactDates?: boolean;
 		}
 
 		class WorkbookReader extends Workbook {
 			constructor(input: string | NodeStream, options: Partial<WorkbookStreamReaderOptions>);
 			read(): Promise<void>;
 			/**
-			 * The parts of the file that are missing or damaged. All of them are there after the last row
+			 * The parts of the file that are missing or damaged (only these have the feature `parts`), and what the file has and
+			 * a stream does not give: `charts`, `images`, `pivotTables`, `macros`, `controls`, `formulas`... All of
+			 * them are there after the last row. It does not look at the checksums
 			 */
 			readonly warnings: WorkbookWarning[];
 			// These need `es2018` in the `lib` of the project. Without it the rest works

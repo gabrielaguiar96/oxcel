@@ -122,7 +122,7 @@ export function sheet(range: Range) {
 }
 
 export async function streams() {
-  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx')});
+  const writer = new stream.xlsx.WorkbookWriter({stream: fs.createWriteStream('a.xlsx'), date1904: true});
   writer.stream.on('error', () => undefined);
   writer.addWorksheet('one').addRow([1]).commit();
   // with this type, what does not work in a stream is an error
@@ -230,12 +230,19 @@ export function charts(): Array<Chart | FileChart> {
   return worksheet.getCharts();
 }
 
+export async function whatIsLeft(file: ArrayBuffer): Promise<string[]> {
+  const workbook = new Workbook();
+  await workbook.xlsx.load(file, {allowIncomplete: true});
+  const lost = workbook.warnings.filter(({feature}) => feature === 'incomplete');
+  return lost.map(({worksheet = '', part = '', lastCell = '', cells = [], count}) => [worksheet, part, lastCell, count, ...cells].join());
+}
+
 export async function strangers(file: Uint8Array): Promise<PlainValue[]> {
   const {sheets, hasMacros} = await listSheets(file, {timeoutMs: 5000});
   if (hasMacros || sheets[0].state !== 'visible') return [];
   const found: PlainValue[] = [];
   try {
-    for await (const {sheet, rows} of readRows(file, {values: 'plain', sheets: [sheets[0].name, 2], maxRows: 100})) {
+    for await (const {sheet, rows} of readRows(file, {values: 'plain', sheets: [sheets[0].name, 2], maxRows: 100, allowIncomplete: true})) {
       for (const {number, values} of rows) found.push(sheet.name, number, values[1]);
     }
     for await (const {rows, csv} of readRows('a.csv', {format: 'csv', csv: {parserOptions: {encoding: 'utf16le'}}})) {

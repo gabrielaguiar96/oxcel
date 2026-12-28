@@ -11,6 +11,7 @@ const {lostOf} = require('./lost');
 const ExcelJS = verquire('exceljs');
 const {build, crc32} = verquire('engine/zip');
 
+const DRAWINGS = 'http://schemas.openxmlformats.org/drawingml/2006';
 const textOf = part => (Array.isArray(part) ? part[0] : part);
 const withText = (part, text) => (Array.isArray(part) ? [text, part[1]] : text);
 const relative = (from, to) => path.posix.relative(path.posix.dirname(`/${from}`), `/${to}`);
@@ -22,6 +23,33 @@ const STYLES = {
   'with a ./': (base, name) => `./${relative(base, name)}`,
   'in capitals': (base, name) => relative(base, name).toUpperCase(),
   'with the numbers of the letters': (base, name) => encodeURI(relative(base, name)).replace(/o/g, '%6F'),
+};
+
+// the same file as a "Strict Open XML" one
+const HYPHENS = {'extended-properties': 'extendedProperties', 'custom-properties': 'customProperties'};
+const strict = parts =>
+  Object.fromEntries(
+    Object.entries(parts).map(([name, part]) => {
+      const text = textOf(part);
+      if (typeof text !== 'string') return [name, part];
+      const own = text
+        .replace(
+          /(["'])http:\/\/schemas\.openxmlformats\.org\/(spreadsheetml|drawingml|officeDocument)\/2006\/([^"']*)/g,
+          (_all, quote, kind, rest) =>
+            `${quote}http://purl.oclc.org/ooxml/${kind}/${rest.replace(/[a-z]+-properties$/, end => HYPHENS[end] || end)}`
+        )
+        .replace(/(<a:(?:alpha|lumMod|lumOff|shade|tint|satMod) val=")(\d+)"/g, (_all, start, value) => `${start}${value / 1000}%"`)
+        .replace(/(<c:gapWidth val=")(\d+)"/g, '$1$2%"');
+      return [name, withText(part, own)];
+    })
+  );
+// `pack`, as some programs for Windows write a zip
+const packWithBackslashes = async parts => {
+  const [zip, other] = [await JSZip.loadAsync(await pack(parts)), new JSZip()];
+  for (const name of Object.keys(zip.files).filter(item => !zip.files[item].dir)) {
+    other.file(name.replace(/\//g, '\\'), await zip.file(name).async('nodebuffer'));
+  }
+  return other.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'});
 };
 
 // Gives the parts new names: `rename(name)`. All rels and types follow
@@ -102,8 +130,8 @@ const modelOf = wb => {
 describe('the names of the parts of a file', function() {
   this.timeout(60000);
 
-  const same = async (parts, {before = everything(), more = []} = {}) => {
-    const [old, now] = [await load(await pack(before)), await load(await pack(parts))];
+  const same = async (parts, {before = everything(), more = [], packed = pack} = {}) => {
+    const [old, now] = [await load(await pack(before)), await load(await packed(parts))];
     expect(modelOf(now)).to.deep.equal(modelOf(old));
     expect(features(now)).to.deep.equal([...more, ...features(old)]);
     const [oldFile, newFile] = [await write(old), await write(now)];
@@ -141,6 +169,16 @@ describe('the names of the parts of a file', function() {
       expect(wb.worksheets[0].getImages()).to.have.length(1);
       const file = await write(wb);
       expect(file.names).to.include.members(['xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml']);
+    });
+  });
+
+  // most sheets have no rels, and the code does not look for those of each one
+  ['xl/worksheets/_rels/SHEET1.xml.rels', 'xl/worksheets/_RELS/sheet1.XML.RELS', 'XL/Worksheets/_rels/sheet1.xml.rels', 'xl/worksheets/_rels/sheet%31.xml.rels', 'xl/worksheets/%5Frels/sheet1.xml%2Erels'].forEach(name => {
+    it(`may be ${name} for the rels of a sheet`, async () => {
+      const {'xl/worksheets/_rels/sheet1.xml.rels': rels, ...parts} = await unpack(await x.build(simple()));
+      const wb = await load(await pack({...parts, [name]: rels}));
+      expect(wb.warnings).to.deep.equal([]);
+      expect(wb.worksheets.map(sheet => sheet.getImages().length)).to.deep.equal([1, 0]);
     });
   });
 
@@ -200,6 +238,35 @@ describe('the names of the parts of a file', function() {
     });
     const wb = await load(await pack(parts));
     expect(wb.worksheets.map(sheet => [sheet.name, sheet.getCell('B4').value])).to.deep.equal([['A', 20], ['B', 20]]);
+  });
+
+  it('and those of the namespaces may be the ones of the strict form, and nothing is lost', async () => {
+    const parts = strict(everything());
+    expect(Object.values(parts).filter(part => String(textOf(part)).includes('http://purl.oclc.org/ooxml/'))).to.have.length.above(30);
+    await same(parts);
+    await same(renamed(parts, strange()));
+  });
+
+  it('and a percentage of the strict form is a number in the new file', async () => {
+    const parts = everything();
+    const chart = Object.keys(parts).find(name => /^xl\/charts\/chart\d+\.xml$/.test(name));
+    parts[chart] = withText(
+      parts[chart],
+      `<c:chartSpace xmlns:c="${DRAWINGS}/chart" xmlns:a="${DRAWINGS}/main"><c:chart><c:plotArea><c:barChart><c:gapWidth val="150%"/><c:overlap val='-12.5%'/></c:barChart>` +
+        '<c:spPr><a:lumMod val="40%"/><a:gs pos="7.125%"/></c:spPr></c:plotArea><c:t>100% of "5%"</c:t></c:chart></c:chartSpace>'
+    );
+    const file = await write(await load(await pack(strict(parts))));
+    const text = file.names.map(name => (/charts\/chart\d+\.xml$/.test(name) ? file.text(name) : '')).join('');
+    expect(text).to.include('<c:gapWidth val="150"/><c:overlap val=\'-12.5\'/>').and.include('<a:lumMod val="40000"/><a:gs pos="7125"/>').and.include('<c:t>100% of "5%"</c:t>');
+  });
+
+  it('may have a \\ in the place of each /', async () => {
+    await same(everything(), {packed: packWithBackslashes});
+    await same(renamed(everything(), strange()), {packed: packWithBackslashes});
+    const parts = everything();
+    parts['xl/drawings/drawing1.xml'] = withText(parts['xl/drawings/drawing1.xml'], '<broken');
+    const wb = await load(await packWithBackslashes(parts));
+    expect(wb.warnings.some(({message}) => message.startsWith('xl\\drawings\\drawing1.xml '))).to.equal(true);
   });
 
   it('are in the warnings and the errors as they are in the file', async () => {
@@ -265,6 +332,8 @@ describe('the names of the parts of a file', function() {
     const files = {
       'the usual ones': parts => parts,
       ...Object.keys(STYLES).reduce((all, style) => ({...all, [`any, and the rels are ${style}`]: parts => renamed(parts, strange(), STYLES[style])}), {}),
+      'with a \\ in the place of each /': parts => parts,
+      'any, and those of the namespaces are the ones of the strict form': parts => strict(renamed(parts, strange())),
       'any with a &': parts => renamed(parts, strange('R&D')),
       'any, with others that have the usual ones': parts => ({
         ...renamed(parts, strange()),
@@ -278,7 +347,7 @@ describe('the names of the parts of a file', function() {
       it(`may be ${kind}`, async () => {
         const usual = everything();
         const macros = '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="code.bin"/>';
-        const buffer = await pack(files[kind](usual));
+        const buffer = await (kind.startsWith('with a \\') ? packWithBackslashes : pack)(files[kind](usual));
         const wb = await load(buffer);
         const list = wb.worksheets.map(({id, name, state}) => ({id, name, state}));
         expect(list).to.have.length(2);
@@ -320,7 +389,9 @@ describe('the names of the parts of a file', function() {
           links.push(eventType);
         }
       }
-      return {sheets: sheets.sort(([a], [b]) => (a < b ? -1 : 1)), links, warnings: reader.warnings.map(({message}) => message)};
+      const of = isParts => reader.warnings.filter(({feature}) => (feature === 'parts') === isParts).map(({message}) => message);
+      // `leftOut` is what a stream does not give, see stream-warnings.spec.js
+      return {sheets: sheets.sort(([a], [b]) => (a < b ? -1 : 1)), links, warnings: of(true), leftOut: of(false)};
     };
     // the parts in another order
     const reordered = async (parts, isFirst) => {
@@ -350,13 +421,42 @@ describe('the names of the parts of a file', function() {
       });
     });
 
+    it('may have a \\ in the place of each /, also in the strict form', async () => {
+      const usual = await readAll(await pack(everything()));
+      expect(await readAll(await packWithBackslashes(everything()))).to.deep.equal(usual);
+      expect(await readAll(await packWithBackslashes(strict(everything())))).to.deep.equal(usual);
+    });
+
     // only the types say what the workbook and its rels are when these come
     it('may be any if the first rels come last, or are not there', async () => {
       const usual = await readAll(await pack(everything()));
       const {'_rels/.rels': root, ...parts} = renamed(everything(), strange());
       const isFirst = name => /^\[Content|\.rels$/.test(name);
-      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal(usual);
+      // and only they know the ribbon
+      const leftOut = usual.leftOut.filter(message => !message.includes('ribbon'));
+      expect(leftOut).to.have.length(usual.leftOut.length - 1);
+      expect(await readAll(await reordered(parts, isFirst))).to.deep.equal({...usual, leftOut});
       expect(await readAll(await reordered({...parts, '_rels/.rels': root}, name => !isRoot(name)))).to.deep.equal(usual);
+    });
+
+    // the rows are there, as in ExcelJS, but nobody has to find out alone that they are not of the workbook
+    it('give a warning for a sheet that the workbook does not have', async () => {
+      const parts = await unpack(await x.build(simple()));
+      parts['xl/worksheets/sheet7.xml'] = parts['xl/worksheets/sheet1.xml'];
+      const {sheets, warnings} = await readAll(await pack(parts));
+      expect(sheets).to.have.length(3);
+      expect(warnings).to.deep.equal(['xl/worksheets/sheet7.xml is read as a sheet, but the workbook has no such sheet']);
+      expect((await readAll(await pack(parts), {worksheets: 'ignore'})).warnings).to.deep.equal([]);
+    });
+
+    it('give a warning for a wrong workbook that comes before the first rels', async () => {
+      const parts = renamed(await unpack(await x.build(simple())), name => (name === 'xl/workbook.xml' ? 'xl/libro.xml' : undefined));
+      parts['xl/workbook.xml'] = [textOf(parts['xl/libro.xml']).replace(/<sheet .*?\/>/, ''), 'application/xml'];
+      const read = first => reordered(parts, first).then(buffer => readAll(buffer));
+      const [warning, ...others] = (await read(name => name === 'xl/workbook.xml')).warnings;
+      expect(warning).to.include('xl/workbook.xml was read as the workbook');
+      expect(others).to.deep.equal([]);
+      expect((await read(name => name === '_rels/.rels')).warnings).to.deep.equal([]);
     });
 
     it('may be the usual ones, with a list of the types that is damaged', async () => {
