@@ -723,6 +723,46 @@ describe('the last things that a file lost', () => {
     expect(result.trim()).to.equal('0 true');
   });
 
+  it('does not load the code that keeps parts to write a new workbook', () => {
+    const script = `
+      const ExcelJS = require('./excel');
+      const book = new ExcelJS.Workbook();
+      const has = name => Object.keys(require.cache).some(file => file.replace(/\\\\/g, '/').endsWith('/lib/xlsx/' + name + '.js'));
+      book.addWorksheet('S').addRow([1, 'a']);
+      book.xlsx.writeBuffer().then(async bytes => {
+        const early = has('preserve-write');
+        const again = new ExcelJS.Workbook();
+        await again.xlsx.load(bytes);
+        console.log(early, has('writer'), again.worksheets[0].getCell('B1').value);
+      });`;
+    const result = execFileSync(process.execPath, ['-e', script], {cwd: path.join(__dirname, '../..'), encoding: 'utf8'});
+    expect(result.trim()).to.equal('false true a');
+  });
+
+  it('gives each row its own attributes when many are equal', async () => {
+    // more than 64 rows, so that the ones that look alike are found
+    const kinds = [
+      ['ht="20" customHeight="1"', {height: 20, hidden: false, outlineLevel: 0}],
+      ['ht="20" customHeight="1" hidden="1"', {height: 20, hidden: true, outlineLevel: 0}],
+      ['outlineLevel="2"', {height: undefined, hidden: false, outlineLevel: 2}],
+      ['outlineLevel="3"  hidden="true" ', {height: undefined, hidden: true, outlineLevel: 3}],
+    ];
+    let rows = '';
+    for (let r = 1; r <= 400; r++) {
+      const [text] = kinds[r % 4];
+      rows += `<row ${r % 7 ? `r="${r}" ${text}` : `${text} r="${r}"`}><c r="A${r}"><v>${r}</v></c></row>`;
+    }
+    const wb = await load(await pack(small(`<sheetData>${rows}</sheetData>`)));
+    const ws = wb.worksheets[0];
+    for (let r = 1; r <= 400; r++) {
+      const {height, hidden, outlineLevel} = ws.getRow(r);
+      expect({height, hidden, outlineLevel}, `row ${r}`).to.deep.equal(kinds[r % 4][1]);
+    }
+    // a change to one of them is not a change to the others
+    ws.getRow(4).height = 50;
+    expect(ws.getRow(8).height).to.equal(20);
+  });
+
   it('does not keep the text of a file for one shared formula of it', () => {
     const script = `
       const ExcelJS = require('./excel');
