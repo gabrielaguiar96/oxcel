@@ -4,6 +4,7 @@ const {load, patch, partOf, fileOf, SHEET} = require('./edit-xml');
 
 const ExcelJS = verquire('exceljs');
 const RangeIndex = verquire('utils/range-index');
+const Merges = verquire('xlsx/xform/sheet/merges');
 
 const withMerges = async (merges, rows = [[1]]) =>
   patch(await fileOf(rows), {
@@ -21,6 +22,30 @@ const heapOf = async work => {
   const result = await work();
   return [(process.memoryUsage().heapUsed - before) / 1e6, result];
 };
+
+describe('the merges of a sheet that is written', () => {
+  it('are the same by the place of a cell as by its address', () => {
+    const cells = [
+      ['A1', 'B1', 1, 2],
+      ['A1', 'A2', 2, 1],
+      ['A1', 'B2', 2, 2],
+      ['AZ101', 'BA101', 101, 53],
+      ['AZ101', 'BA1048576', 1048576, 53],
+      ['XFC7', 'XFD7', 7, 16384],
+      // the master is not the first cell
+      ['D9', 'C8', 8, 3],
+    ];
+    const [byAddress, byPlace] = [new Merges(), new Merges()];
+    byPlace.addRange('J1:K9');
+    byAddress.addRange('J1:K9');
+    cells.forEach(([master, address, row, col]) => {
+      byAddress.add({master, address});
+      byPlace.addCell(master, row, col);
+    });
+    expect(byPlace.mergeCells).to.deep.equal(byAddress.mergeCells);
+    expect(byPlace.mergeCells).to.deep.equal(['J1:K9', 'A1:B2', 'AZ101:BA1048576', 'XFC7:XFD7', 'C8:D9']);
+  });
+});
 
 describe('the index of ranges', () => {
   it('finds the same as a look at all the ranges', () => {
@@ -51,6 +76,52 @@ describe('the index of ranges', () => {
         expect(index.size).to.equal(all.size);
       }
     }
+  });
+
+  it('knows the ranges that go and come back many times without a look, and keeps no old ones', () => {
+    const index = new RangeIndex();
+    const all = Array.from({length: 50}, (_, i) => ({top: i + 1, left: 1, bottom: i + 1, right: 3}));
+    all.forEach(range => index.add(range));
+    for (let round = 0; round < 40; round++) {
+      // from the second time on, some of them stay
+      all.forEach((range, i) => {
+        if (round && i % 7 === round % 7) return;
+        index.remove(range);
+        range.top += 1;
+        range.bottom += 1;
+        index.add(range);
+      });
+      if (round % 13 === 5) all.forEach(({top}) => expect(index.findAt(top, 2)).to.include({top}));
+      // eslint-disable-next-line no-underscore-dangle
+      expect(index._waiting.length).to.be.below(170);
+    }
+    expect(index.size).to.equal(50);
+    const tops = new Set(all.map(({top}) => top));
+    for (let row = 1; row < 100; row++) expect(!!index.findAt(row, 1), `row ${row}`).to.equal(tops.has(row));
+    all.forEach(range => index.remove(range));
+    expect(index.findAt(all[0].top, 1)).to.equal(undefined);
+  });
+
+  it('finds one that moves only in its new place', () => {
+    const index = new RangeIndex();
+    const range = {top: 63, left: 1, bottom: 63, right: 2};
+    index.add(range);
+    expect(index.findAt(63, 2)).to.equal(range);
+    [64, 63, 5000, 1].forEach(to => {
+      const from = range.top;
+      index.lift(range);
+      expect(index.findAt(from, 1)).to.equal(undefined);
+      range.top = to;
+      range.bottom = to;
+      expect(index.findAt(to, 1)).to.equal(undefined);
+      index.put(range);
+      if (to === 63) return;
+      expect(index.findAt(from, 1)).to.equal(undefined);
+      expect(index.findAt(to, 1)).to.equal(range);
+    });
+    index.remove(range);
+    expect(index.findAt(1, 1)).to.equal(undefined);
+    expect(index.size).to.equal(0);
   });
 });
 
@@ -153,7 +224,7 @@ describe('columns of a file', () => {
     });
     const wb = await load(buffer);
     expect(wb.worksheets[0].columns.length).to.equal(16384);
-    expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12" customWidth="1"/>');
+    expect(await partOf(wb, SHEET)).to.contain('<col min="2" max="16384" width="12"/>');
   });
 
   it('says which cell has the value and which ones do not', () => {

@@ -185,7 +185,9 @@ const USUAL = [
       flags(STRIKE, SMALL, UNDERLINE, ITALIC, BOLD, SAME_HEIGHT, KERN, WORDS),
     ];
     const {xml, warnings} = await save([art(136, looks)]);
-    expect(warnings).to.deep.equal([]);
+    // the room between the letters is only close
+    expect(warnings).to.deep.equal([['shapeParts', 1]]);
+    expect((await save([art(136, looks.filter(([id]) => id !== 196))])).warnings).to.deep.equal([]);
     expect(xml).to.include('</a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></xdr:spPr>');
     expect(xml).to.include(
       '<a:rPr sz="2400" b="1" i="1" u="sng" strike="sngStrike" kern="10" cap="small" spc="480" normalizeH="1">' +

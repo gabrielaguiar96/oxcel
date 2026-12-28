@@ -131,6 +131,16 @@ const lostOf = ({warnings}) => warnings.filter(({feature}) => feature === 'formu
     expect(lostOf(wb)[0]).to.deep.include({cells: ['A1', 'A2'], formulas: ['\'It\'\'s côde\'!A1', 'Run']});
   });
 
+  it('is so for a name that has another form in an .xlsx', async () => {
+    const records = [1, 2].map(number => X.formula(number - 1, 0, nameOf(number), {result: number}));
+    for (const kind of [1, 6]) {
+      const after = [name('TAX2010', macro), name('TAX2011', other)];
+      const wb = await load(fileOf(records, {after, lost: {...MACRO, kind}}));
+      expect(cellsOf(await write(wb, PLAIN))).to.deep.equal({A1: '<v>1</v>', A2: '<f>_TAX2011</f><v>2</v>'});
+      expect(lostOf(wb).map(({cells, formulas}) => [cells, formulas])).to.deep.equal([[['A1'], ['_TAX2010']]]);
+    }
+  });
+
   it('is so for shared and array formulas and a merged cell, and a formula without a value stays', async () => {
     const wb = await load(fileOf([X.formula(0, 0, macro, {result: 7})]));
     const [sheet] = wb.worksheets;
