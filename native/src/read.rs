@@ -205,8 +205,19 @@ fn check_gap(bytes: &[u8]) -> Result<()> {
     }
 }
 
+/// If a text is as it is in the file: nothing but ASCII, and no entity or character that asks for a closer look
+fn is_plain(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .fold(true, |plain, byte| plain & matches!(byte, b' '..=b'~') & !matches!(byte, b'&' | b']'))
+}
+
 /// text of an XML node
 pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
+    if is_plain(bytes) {
+        // SAFETY: ASCII is UTF-8
+        return Ok(Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) }));
+    }
     if is_bad(bytes) {
         return refuse("bad character");
     }
