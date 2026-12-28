@@ -171,6 +171,16 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 - **A workbook that is protected** is encrypted by Excel, with a password that Excel tries by itself, so nobody is asked for one. Such an `.xls` opens here too, and the new file has the same protection but is not encrypted. An `.xls` with any other password gives an error; an `.xlsx` [opens with it](#files-with-a-password). So do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
 - Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
 
+## Binary workbooks (.xlsb)
+
+`readFile`, `read`, `load`, `readRows` and `listSheets` also open an `.xlsb`, with each engine and in the browser. It is the same package as an `.xlsx`, with most of its parts in binary. oxcel makes of each one the XML that Excel writes, and then it is read as any other `.xlsx`:
+
+- **It has all that an `.xlsx` has here**: values, formulas, styles, tables, names, conditional formats, validations, notes, pictures, charts, macros, sparklines, links to other workbooks, and what oxcel keeps without knowing it.
+- **It does not keep** pivot tables, slicers, timelines and queries to other data. Their cells are there, with a warning.
+- A formula with something that oxcel does not know becomes its last value, with a warning.
+- An encrypted `.xlsb` opens with [its password](#files-with-a-password).
+- `WorkbookReader` (streaming) does not read an `.xlsb`, `allowIncomplete` does nothing for it, and nothing writes one.
+
 ## What is left of a damaged file
 
 A download that stopped, or a disk with a bad place, leaves a file that Excel wants to repair. By default it is an error, for an `.xlsx` and for an `.xls`. With `allowIncomplete` you get what is left, and `workbook.warnings` says what is not there:
@@ -243,7 +253,7 @@ app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (reque
 });
 ```
 
-It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state, type}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
+It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state, type}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
 
 | Option | What it does | Default |
 | --- | --- | --- |
@@ -267,7 +277,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
 | `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for, or that sheet has no rows |
 | `OXCEL_PASSWORD` | It has a password. Give it in the option `password` for an `.xlsx`; for an `.xls` only the one that Excel tries by itself works |
-| `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word. The message says if it is an .ods, an .xlsb, a web page with the name of an .xls, or a CSV without `format` |
+| `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word. The message says if it is an .ods, a web page with the name of an .xls, or a CSV without `format` |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
 | `OXCEL_BUSY` | There was no turn for it in `timeoutMs` |
 | `OXCEL_NOT_STARTED` | The process did not start, or [its file](#in-a-bundle) is not there |
@@ -286,7 +296,7 @@ for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 
 The list has the sheets in the order of Excel, also those without rows: their `type` is `chartsheet`, `dialogsheet` or `macrosheet`. A `readRows` without `sheets` leaves these out, and `maxSheets` does not count them.
 
-`hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
+`hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm`, an `.xlsb` and an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
 - **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
 - **Damaged files.** `warnings` is the `workbook.warnings` of an ordinary read, the same list in each block. An item with the feature `parts` says that a part of the file is missing or damaged, or that its checksum is wrong, and which one. If there is no data without that part, the read is an `OXCEL_INVALID_FILE`, and `error.part` is its name. `allowIncomplete` gives [what is left](#what-is-left-of-a-damaged-file).
@@ -351,9 +361,10 @@ All are environment variables, and all are optional.
 
 ## Known differences from ExcelJS
 
-- An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty. For an `.xls` it does not have everything yet.
+- An old `.xls` opens ([more](#old-xls-files)), and so does an `.xlsb` ([more](#binary-workbooks-xlsb)). ExcelJS gives an error. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty. For an `.xls` it does not have everything yet.
 - A damaged file opens if its data is there. Without a drawing, the notes, a table, a chart, the theme, the properties or the relations of a sheet, or with only a piece of them, the workbook has the rest, and `workbook.warnings` has an item with the feature `parts` that names the part. ExcelJS gives an error for most of these. If the workbook, a sheet, or the texts or styles that its cells use cannot be read, the error says which part it is: `The file is damaged: xl/worksheets/sheet1.xml ends too early (2:911: ...)`. `error.part` is its name, and `error.cause` is the error of the parser. A link to cells after the last column of a sheet (`XFD`) is left out, also with a warning. Files without one of these parts at all open as in ExcelJS, now with a warning, with one exception: if the texts of the cells (`xl/sharedStrings.xml`) are missing, ExcelJS puts numbers in their place, and oxcel gives an error. A part that can be read, but whose checksum in the zip is wrong, is read and kept, and it has a warning too: one of its values may be another one. ExcelJS says nothing. There is no such warning if the checksum in the file is a zero, as some programs write it. A file that the Rust engine reads needs nothing else. For the others, such as a zip that is unusual or a read without that engine, it needs Node 20.15 or 22.2. **For a picture, the warning comes only after you write the workbook again**, because to look at big pictures would make each read slower, and the one who writes them calculates their checksum anyway. There is none for a picture that you did not write again, or if the original code of ExcelJS wrote the file, as it does with an unusual `zip` option. `WorkbookReader` (streaming) gives the same rows as ExcelJS, and at the end its `warnings` say what was not whole, but it does not look at the checksums. Of the theme and of kept parts of more than 1 MB only the start and the end are looked at, unless you ask for all with `load(buffer, {checkParts: true})`. With the option `allowIncomplete` you get [what is left of a damaged file](#what-is-left-of-a-damaged-file).
 - The parts of a file may have any names. The rels say what a part is, so a sheet in `xl/worksheets/hoja.xml` or `/Data/Sheet1.XML` opens, and so do the texts, the styles, the themes and the pictures, also with `WorkbookReader` (streaming). ExcelJS knows them only by the names that Excel gives them, and opens the workbook without the others. A new file has the usual names. In a stream, a sheet with a usual name that the workbook does not know is there too, as with ExcelJS, and `reader.warnings` says so at the end. A part that nobody has named yet waits in memory or in a temporary file, as a sheet before the shared strings does.
+- A sheet whose `sheetId` in the file is above 1,000,000 gets another `id`. Excel gives them up to 65,534. ExcelJS makes a list with a place for each number, and a file with one of some billions keeps the server busy for a minute.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. For files from people you do not know, [`readRows`](#files-from-people-you-do-not-know) has limits for memory and time too. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - A sheet or a `sharedStrings.xml` of more than 512 MB opens and is written, also without streaming. ExcelJS makes one string of it, and Node has none so long (`Invalid string length`). `OXCEL_MAX_UNPACKED_MB` is the limit here too, so with less than about 5 GB of memory you have to raise it. For now this needs one of the engines: a file that only the original code can read, shared strings with phonetic texts (furigana), and every other part still have the limit of 512 MB, with an error that says so.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.

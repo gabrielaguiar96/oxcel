@@ -2013,7 +2013,7 @@ export interface XlsxReadOptions {
 
 	/**
 	 * The password of a file that is encrypted. Without the right one, the error has the code `OXCEL_PASSWORD`.
-	 * It is for an .xlsx: an .xls opens only with the password that Excel tries by itself
+	 * It is for an .xlsx or .xlsb: an .xls opens only with the password that Excel tries by itself
 	 */
 	password?: string;
 }
@@ -2042,7 +2042,7 @@ export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions
 export interface Xlsx {
 	/**
 	 * read from a file. An old .xls (Excel 5.0 to 2003) is read too, whatever its name is,
-	 * but only on a server with the Rust engine. See `Workbook.warnings`
+	 * but only on a server with the Rust engine. So is an .xlsb, everywhere. See `Workbook.warnings`
 	 */
 	readFile(path: string, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
@@ -2053,7 +2053,7 @@ export interface Xlsx {
 	read(stream: NodeStream, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
 	/**
-	 * load from an array buffer. It takes an old .xls too, like `readFile`
+	 * load from an array buffer. It takes an old .xls and an .xlsb too, like `readFile`
 	 * @param buffer
 	 */
 	load(buffer: BinaryData, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
@@ -2220,7 +2220,7 @@ export interface RowBlock<Value = CellValue> {
 }
 
 /**
- * Reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and
+ * Reads the rows of an .xlsx, .xlsm, .xlsb, .xls or .csv in another process, with a limit for its memory and
  * its time. For files that come from people you do not know. Only on a server.
  */
 // It needs `es2018` in the `lib` of the project. Without it the rest works
