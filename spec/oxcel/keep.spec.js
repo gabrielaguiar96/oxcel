@@ -25,12 +25,39 @@ describe('pivot tables of a file', function() {
     expect(isRefreshed(await write(wb))).to.equal(true);
   });
 
+  it('have their number formats, that get other numbers in the new file', async () => {
+    const custom = parts => {
+      const own = '<numFmts count="3"><numFmt numFmtId="170" formatCode="0.0 &quot;kg&quot;"/><numFmt numFmtId="171" formatCode="yyyy/mm"/><numFmt numFmtId="172" formatCode="0.000"/></numFmts><fonts count="2">';
+      replace(parts, 'xl/styles.xml', '<fonts count="2">', own);
+      replace(parts, 'xl/styles.xml', '<xf numFmtId="14"', '<xf numFmtId="172"');
+      replace(parts, 'xl/pivotTables/pivotTable1.xml', 'name="Sum" fld="2"', 'name="Sum > 0" fld="2" numFmtId="170"');
+      replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', 'name="Day" numFmtId="14"', 'name="Day" numFmtId="171"');
+    };
+    for (const options of [undefined, {useStyles: false}]) {
+      const file = await write(await loadAll(custom), {...MACROS, ...options});
+      const codeOf = id => new RegExp(`<numFmt numFmtId="${id}" formatCode="([^"]*)"`).exec(file.text('xl/styles.xml'))[1];
+      const idOf = (type, name) => new RegExp(`name="${name}"[^>]*? numFmtId="(\\d+)"`).exec(only(file, type))[1];
+      expect(codeOf(idOf(PIVOT, 'Sum > 0'))).to.equal('0.0 &quot;kg&quot;');
+      expect(codeOf(idOf(CACHE, 'Day'))).to.equal('yyyy/mm');
+    }
+  });
+
   it('follow the new name of the sheet with their data', async () => {
     const wb = await loadAll();
     wb.getWorksheet('Data').name = 'It\'s & new';
     const file = await write(wb);
     expect(only(file, CACHE)).to.include('sheet="It&apos;s &amp; new"');
     expect(isRefreshed(file)).to.equal(false);
+  });
+
+  it('stay as they were if the name of their data has no cells of a sheet', async () => {
+    const wb = await loadAll(parts => {
+      replace(parts, 'xl/workbook.xml', '</definedNames>', '<definedName name="Loose">$A$1:$C$3</definedName></definedNames>');
+      replace(parts, 'xl/pivotCache/pivotCacheDefinition1.xml', 'ref="A1:D4" sheet="Data"', 'name="Loose"');
+    });
+    wb.getWorksheet('Data').getCell('C2').value = 11;
+    const file = await write(wb);
+    expect(only(file, CACHE)).to.include('<worksheetSource name="Loose"/>');
   });
 
   it('stay as they were without their data', async () => {
@@ -187,6 +214,43 @@ describe('notes, conversations and controls of a file', function() {
   });
 });
 
+describe('many sheets that are almost the same', function() {
+  this.timeout(20000);
+
+  // more than there is a list for in keep/xml.js, and some are the same
+  const COUNT = 50;
+  const own = i => `<ignoredErrors><ignoredError sqref="A${10 + (i % 40)}" numberStoredAsText="1"/></ignoredErrors>`;
+  const make = async () => {
+    const wb = new ExcelJS.Workbook();
+    for (let i = 0; i < COUNT; i++) wb.addWorksheet(`Sheet ${10 + i}`).getCell('A1').value = i;
+    const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+    for (let i = 0; i < COUNT; i++) {
+      const name = `xl/worksheets/sheet${i + 1}.xml`;
+      const text = await zip.file(name).async('string');
+      zip.file(name, text.replace('</worksheet>', `${own(i)}</worksheet>`));
+    }
+    return zip.generateAsync({type: 'nodebuffer'});
+  };
+  const ownOf = async buffer => {
+    const zip = await JSZip.loadAsync(buffer);
+    const texts = await Promise.all(Array.from({length: COUNT}, (_, i) => zip.file(`xl/worksheets/sheet${i + 1}.xml`).async('string')));
+    return texts.map(text => (/<ignoredErrors>.*<\/ignoredErrors>/.exec(text) || [])[0]);
+  };
+
+  it('keep what each one has, also when two files are read at once', async () => {
+    const file = await make();
+    const each = Array.from({length: COUNT}, (_, i) => own(i));
+    expect(await ownOf(file)).to.deep.equal(each);
+    const books = await Promise.all([0, 1, 2].map(async () => {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(file);
+      return wb;
+    }));
+    for (const wb of books) expect(await ownOf(await wb.xlsx.writeBuffer())).to.deep.equal(each);
+    expect(verquire('xlsx/keep/xml').indexes.places).to.equal(undefined);
+  });
+});
+
 describe('sheets, rows and columns that change', function() {
   this.timeout(20000);
 
@@ -255,6 +319,24 @@ describe('sheets, rows and columns that change', function() {
     for (let i = 0; i < 500; i++) ws.insertRow(2 + i, [i]);
     expect(ws.model.preserved.moves).to.deep.equal([{axis: 'row', start: 2, removed: 0, inserted: 500}]);
     expect(sheetText(await write(wb), 'Data')).to.include('<cellWatch r="C502"/>');
+  });
+
+  it('leave what a sheet consolidates of another workbook as it is', async () => {
+    const refs = [
+      '<dataRef ref="A5:B9" sheet="Other" r:id="rId7"/>',
+      '<dataRef ref="A5:B9" sheet="Data" r:id="rId7"/>',
+      '<dataRef name="Sales" r:id="rId7"/>',
+      '<dataRef ref="A5:B9" sheet="Data"/>',
+    ];
+    const after = `<dataConsolidate><dataRefs count="4">${refs.join('')}</dataRefs></dataConsolidate>`;
+    const link = ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath', 'other.xlsx', 'External'];
+    const wb = await load(await build({sheets: [{name: 'Data', after, rels: {rId7: link}}]}));
+    const [sheet] = wb.worksheets;
+    sheet.spliceRows(1, 0, []);
+    sheet.name = 'New';
+    const file = await write(wb);
+    const own = '<dataRef ref="A6:B10" sheet="New"/>';
+    expect(sheetText(file, 'New')).to.include([...refs.slice(0, 3), own].join(''));
   });
 
   it('do not change the file that the model came from', async () => {
@@ -778,5 +860,46 @@ describe('a picture in the header', () => {
     expect(text).to.include('<legacyDrawingHF r:id=');
     expect(text).not.to.include('<legacyDrawing ');
     expect(only(file, /vmlDrawing/)).to.include('id="LH"');
+  });
+});
+
+describe('the theme of a file', function() {
+  this.timeout(30000);
+  const THEME = 'xl/theme/theme1.xml';
+  const FILL = '<a:blipFill xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:blip r:embed="rId7"/><a:tile/></a:blipFill>';
+  const withPicture = change => parts => {
+    parts[THEME][0] = parts[THEME][0].replace(/(<a:bgFillStyleLst>)/, (_, start) => start + FILL);
+    expect(parts[THEME][0]).to.include('rId7');
+    parts['xl/theme/_rels/theme1.xml.rels'] = rels({rId7: ['image', '../media/paper.png']});
+    parts['xl/media/paper.png'] = [Buffer.from('a paper'), 'image/png'];
+    if (change) change(parts);
+  };
+  const pictureOf = file => {
+    const own = file.names.find(name => /theme\/_rels/.test(name));
+    if (!own) return undefined;
+    const [, id, target] = /<Relationship Id="(\w+)"[^>]* Target="([^"]*)"/.exec(file.text(own));
+    expect(file.text(THEME)).to.include(`r:embed="${id}"`);
+    return file.text(target.replace('..', 'xl'));
+  };
+
+  it('keeps its pictures, once in the file', async () => {
+    const wb = await loadAll(withPicture());
+    const before = wb.model.media.length;
+    wb.addImage({buffer: Buffer.from('another'), extension: 'png'});
+    const file = await write(wb);
+    expect(features(wb)).to.not.include('parts');
+    expect(pictureOf(file)).to.equal('a paper');
+    expect(file.names.filter(name => /xl\/media\//.test(name)).filter(name => file.text(name) === 'a paper')).to.have.length(1);
+    expect(before).to.be.above(0);
+    // and once more
+    expect(pictureOf(await write(await load(await wb.xlsx.writeBuffer())))).to.equal('a paper');
+  });
+
+  it('has no pictures if it is another one, or if they are not there', async () => {
+    const wb = await loadAll(withPicture());
+    wb.clearThemes();
+    expect(pictureOf(await write(wb))).to.equal(undefined);
+    const damaged = await loadAll(withPicture(parts => delete parts['xl/media/paper.png']));
+    expect(features(damaged)).to.include('parts');
   });
 });

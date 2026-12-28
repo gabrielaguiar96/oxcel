@@ -1945,11 +1945,20 @@ export interface XlsxReadOptions {
 	 * The list of XML node names to ignore while parsing an XLSX file
 	 */
 	ignoreNodes: string[];
+
+	/**
+	 * Whether a file that is damaged, or that ends too early, gives a workbook with what is left of it. By
+	 * default it is an error, because data that is missing must not look like data that was never there. With
+	 * `true`, `Workbook.warnings` has an item with the feature `incomplete` for each sheet that lacks some of it.
+	 * It is still an error if no data is left, or if nobody knows which sheets the file has. It changes nothing
+	 * for a file that opens without it. A browser does not have it
+	 */
+	allowIncomplete?: boolean;
 }
 
 export interface XlsxWriteOptions extends stream.xlsx.WorkbookWriterOptions {
 	/**
-	 * The option passed to JsZip#generateAsync(options)
+	 * The options of the zip, the same as those of JSZip#generateAsync(options)
 	 */
 	zip: Partial<JSZipGeneratorOptions>;
 
@@ -2097,6 +2106,8 @@ export interface ReadRowsOptions {
 	/** more cells with a value than these in the file are an error */
 	maxCells?: number;
 
+	/** the same as in `XlsxReadOptions`: what is left of a damaged Excel file, with a warning */
+	allowIncomplete?: boolean;
 	/** `plain`: the result of a formula, the text of a link, and null for an empty cell */
 	values?: 'plain';
 	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
@@ -2154,7 +2165,7 @@ export function readRows(source: string | ArrayBuffer | Uint8Array, options?: Re
  */
 export function listSheets(
 	source: string | ArrayBuffer | Uint8Array,
-	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv'>
+	options?: Pick<ReadRowsOptions, 'memoryMB' | 'timeoutMs' | 'maxProcesses' | 'maxSheets' | 'signal' | 'format' | 'csv' | 'allowIncomplete'>
 ): Promise<{
 	sheets: SheetInfo[];
 	hasMacros: boolean;
@@ -2321,7 +2332,7 @@ export interface WorkbookModel {
 export interface WorkbookWarning {
 	/**
 	 * What it is, like `charts`, `comments`, `signatures` or `macros`. It is `parts` for a part of the
-	 * file that is missing or damaged
+	 * file that is missing or damaged, and `incomplete` for what `allowIncomplete` leaves out
 	 */
 	feature: string;
 	/**
@@ -2329,9 +2340,24 @@ export interface WorkbookWarning {
 	 */
 	worksheet?: string;
 	/**
-	 * How many of them the file has
+	 * How many of them the file has. For `incomplete` it is at least how many things are not there: each cell
+	 * without its value or its number format, and the end of the sheet
 	 */
 	count: number;
+	/**
+	 * Only for `incomplete`: the part of the file
+	 */
+	part?: string;
+	/**
+	 * Only for `incomplete`: the last cell of the sheet that could be read. Not there if there is none
+	 */
+	lastCell?: string;
+	/**
+	 * Only for `incomplete`: the cells that are not whole, such as `B7`. The value is `null` if it is not there.
+	 * A number is there without its number format, so it may be a date. No more than the first 1,000 of a sheet,
+	 * and 100,000 of a file
+	 */
+	cells?: string[];
 	/**
 	 * The same in a sentence
 	 */

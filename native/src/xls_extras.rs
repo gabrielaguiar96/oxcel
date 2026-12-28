@@ -68,8 +68,8 @@ pub struct Extras {
     pub features: String,
     /// `[row,column]`
     pub watches: String,
-    /// `[flags,range,[flags,range,icon set,icon,"list"]...]`, with a range as its first and last row
-    /// and its first and last column
+    /// `[flags,parent,range,[flags,range,icon set or look,icon,"list"]...]`, with a range as its first and last row
+    /// and its first and last column. The parent is the number of a table, if the flags say so
     pub sorts: String,
     /// how many records come with the conditions of the last one
     left: u32,
@@ -129,10 +129,10 @@ impl Extras {
         budget.spend(RECORD_SIZE)?;
         self.left = 0;
         let mut reader = r.reader(12);
-        let mut read = || Some((reader.u16()?, four(&mut reader, true)?, reader.u32()?));
-        if let Some((flags, range, count)) = read() {
+        let mut read = || Some((reader.u16()?, four(&mut reader, true)?, reader.u32()?, reader.u32()?));
+        if let Some((flags, range, count, parent)) = read() {
             separate(&mut self.sorts);
-            let _ = write!(self.sorts, "[{flags},{range}]");
+            let _ = write!(self.sorts, "[{flags},{parent},{range}]");
             self.left = count;
         }
         Ok(())

@@ -175,7 +175,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         C1: '\'[1]It\'\'s 3\'!A1',
         D1: '[2]Sheet1!A1',
         E1: 'Sheet1!A1',
-        F1: '#REF!A1',
+        F1: '#REF!',
         A2: '[1]!Total',
         B2: '\'[1]It\'\'s 3\'!Local',
       };
@@ -403,7 +403,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       it('a workbook that nothing uses any more is not one', async () => {
         const globals = [...styles, book(' ', 'Sheet1'), book('\x01a.xls', 'Sheet1'), refs([0, 0, 0], [1, 0, 0])];
         const {workbook, texts} = await save(X.file([X.formula(0, 0, cellOf(0, 0, 0)), X.formula(1, 0, cellOf(1, 0, 0))], {globals}));
-        expect(formulasOf(workbook)).to.deep.equal({A1: '#REF!$A$1', A2: '[1]Sheet1!$A$1'});
+        expect(formulasOf(workbook)).to.deep.equal({A1: '#REF!', A2: '[1]Sheet1!$A$1'});
         expect(linksOf(texts)).to.have.length(1);
         expect(workbook.warnings).to.deep.equal([]);
       });
@@ -516,7 +516,7 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(warningsOf(workbook)).to.deep.equal([['overlappingHyperlinks', 7]]);
       const [{hyperlink}, b, c] = ['A1', 'B5', 'B6'].map(address => workbook.worksheets[0].getCell(address).value);
       expect([hyperlink, b.hyperlink, c.hyperlink]).to.deep.equal([PAGE, one, two]);
-      expect(listOf(sheet).map(([ref]) => ref).sort()).to.deep.equal(['A1', 'A2', 'A3', 'A8', 'A9', 'B10', 'B5', 'B6']);
+      expect(listOf(sheet).map(([ref]) => ref).sort()).to.deep.equal(['A1', 'A2', 'A3', 'A8', 'A9', 'B10', 'B5', 'B6', 'B7']);
     });
 
     it('of a cell under a merged one is there too', async () => {

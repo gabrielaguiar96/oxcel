@@ -218,7 +218,7 @@ impl Links {
         let mut reader = r.reader(6);
         let mut text = match context.string(&mut reader, true) {
             Ok(text) => text,
-            Err(Fail::Error(_)) => String::new(),
+            Err(Fail::Error(_) | Fail::Damaged(_)) => String::new(),
             Err(other) => return Err(other),
         };
         budget.spend(text.len() * 2 + VALUE_SIZE)?;

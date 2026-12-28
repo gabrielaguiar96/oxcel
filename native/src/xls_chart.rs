@@ -4,7 +4,7 @@ use crate::kinds::*;
 use crate::xls::{compact, Budget};
 use crate::xls_drawing;
 use crate::xls_formula::{self as formula, error_text, Context, Why};
-use crate::xls_records::Record;
+use crate::xls_records::{least, Record};
 use crate::xls_text::{hex, quote};
 use std::fmt::Write;
 
@@ -86,6 +86,9 @@ impl Chart {
         if self.skipped > 0 {
             return Ok(());
         }
+        if record.data.len() < least(record.kind, context.is_biff8) {
+            self.unknown += 1;
+        }
         self.close();
         let from = self.tree.len();
         if self.tree.ends_with(']') {
@@ -112,11 +115,17 @@ impl Chart {
         } else if record.kind == 0x100d {
             match context.string(&mut record.reader(2), true) {
                 Ok(text) => quote(&text, &mut self.tree),
-                Err(_) => self.tree.push_str("null"),
+                Err(_) => {
+                    self.unknown += 1;
+                    self.tree.push_str("null");
+                }
             }
         } else if record.kind == 0x1066 {
             let whole = record.whole(0);
             budget.spend(whole.len())?;
+            if xls_drawing::is_cut(&whole) {
+                self.unknown += 1;
+            }
             xls_drawing::looks(&whole, &mut self.tree, budget)?;
         } else {
             self.tree.push_str("null");
@@ -128,6 +137,9 @@ impl Chart {
     fn formula(&mut self, context: &Context, record: &Record) {
         let size = usize::from(record.u16(6).unwrap_or(0));
         let tokens = record.data.get(8..).unwrap_or(b"");
+        if size > tokens.len() {
+            self.unknown += 1;
+        }
         let (tokens, extra) = tokens.split_at(size.min(tokens.len()));
         let text = if tokens.is_empty() { Err(Why::Unknown) } else { formula::decode(context, tokens, extra, (0, 0)) };
         match text {
