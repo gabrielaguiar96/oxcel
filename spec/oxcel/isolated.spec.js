@@ -718,7 +718,7 @@ describe('Reading in another process', () => {
       return zip.build(files.map(([name, text]) => ({name, method: 0, crc: 0, size: text.length, data: [Buffer.from(text)]})));
     };
     const files = {
-      'an .ods': [zipOf([['mimetype', 'application/vnd.oasis.opendocument.spreadsheet'], ['content.xml', '<a/>']]), '.ods'],
+      'a text document': [zipOf([['mimetype', 'application/vnd.oasis.opendocument.text'], ['content.xml', '<a/>']]), '.odt'],
       'a web page': [Buffer.from('\ufeff\r\n<!DOCTYPE html>\n<html lang="pt"><table><tr><td>1'), 'web page'],
       'a table of a web page in UTF-16': [Buffer.from('\ufeff<table border="1"><tr><td>1', 'utf16le'), 'web page'],
       'an XML Spreadsheet 2003': [
