@@ -483,22 +483,6 @@ describe('the .xls of Excel 97 to 2003', () => {
       expect(workbook.warnings).to.deep.equal([]);
     });
 
-    it('keeps the value of a formula that uses another workbook, and says it', async () => {
-      const globals = [
-        X.font('Arial'),
-        X.xf(),
-        record(0x1ae, u16(1), X.text16('\x01other.xls'), X.text16('Sheet1')),
-        record(0x17, u16(1, 0, 0, 0)),
-      ];
-      const workbook = await load(X.file([X.formula(0, 0, cat(u8(0x5a), u16(0, 0, 0)), {result: 9})], {globals}));
-      expect(workbook.worksheets[0].getCell('A1').value).to.equal(9);
-      expect(workbook.warnings.map(({feature, worksheet, count}) => [feature, worksheet, count])).to.deep.equal([
-        ['externalLinks', undefined, 1],
-        ['externalFormulas', 'Sheet1', 1],
-      ]);
-      expect(workbook.warnings[1].message).to.match(/another workbook/);
-    });
-
     // calamine issue 847: a formula that is cut, or that says something wrong, ended the process
     const BROKEN = {
       'nothing at all': u8(),
@@ -546,7 +530,7 @@ describe('the .xls of Excel 97 to 2003', () => {
         record(0x1c, u16(1, 0, 0, 2)),
         record(0x1be, u32(3)),
       ];
-      const sheets = [{name: 'Data', records}, {name: 'Chart', records: [], kind: 2, bof: 0x20}, {name: 'Macro', records: [], kind: 1, bof: 0x40}];
+      const sheets = [{name: 'Data', records}, {name: 'Chart', records: [], kind: 2, bof: 0x20}, {name: 'Module', records: [], kind: 6, bof: 6}];
       const workbook = await load(X.container({Workbook: X.stream({sheets}), _VBA_PROJECT_CUR: null}));
       expect(workbook.worksheets.map(({name}) => name)).to.deep.equal(['Data']);
       expect(workbook.worksheets[0].getCell('J10').value).to.equal(null);
@@ -721,9 +705,9 @@ describe('the .xls of Excel 97 to 2003', () => {
           X.formula(row, 0, cat(u8(0x39), u16(ref), u32(1), u8(0x1e, 5, 0), u8(0x42, 2), u16(255)));
         const workbook = await load(X.file([call(0, 0), call(1, 1)], {after}));
         const [sheet] = workbook.worksheets;
-        expect([1, 2].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['WEEKNUM(5)', undefined]);
+        expect([1, 2].map(row => sheet.getCell(row, 1).formula)).to.deep.equal(['WEEKNUM(5)', '[2]!TAXOF(5)']);
         const told = workbook.warnings.map(({feature, count}) => [feature, count]);
-        expect(told).to.deep.equal([['externalLinks', 1], ['externalFormulas', 1]]);
+        expect(told).to.deep.equal([]);
       });
 
       it('sheets with a name that is too long, or with a sign that it cannot have', async () => {
@@ -842,7 +826,7 @@ describe('the .xls of Excel 97 to 2003', () => {
         name('sum', cat(place(0), place(1), u8(3))),
         name('text', cat(u8(0x17), X.text8('Macro!A1'))),
       ];
-      const sheets = [{name: 'Data', records: [X.number(0, 0, 1)]}, {name: 'Macro', records: [], kind: 1, bof: 0x40}];
+      const sheets = [{name: 'Data', records: [X.number(0, 0, 1)]}, {name: 'Macro', records: [], kind: 6, bof: 6}];
       const workbook = await load(X.container({Workbook: X.stream({sheets, after})}));
       expect(workbook.model.definedNames).to.deep.equal([
         {name: 'good', ranges: ['Data!$A$1']},
@@ -872,7 +856,7 @@ describe('the .xls of Excel 97 to 2003', () => {
     Object.keys(ERRORS).forEach(name => {
       it(`gives an error for ${name}`, async () => {
         const message = await failure(ERRORS[name]());
-        expect(message).to.match(/^The \.xls file (is damaged or incomplete: |has no worksheet)/);
+        expect(message).to.match(/^The \.xls file (is damaged or incomplete: |has no sheet)/);
         expect(message).to.not.match(/panic/);
       });
     });

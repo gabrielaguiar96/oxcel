@@ -53,9 +53,9 @@ pub fn control(context: &Context, record: &Record, budget: &mut Budget) -> Resul
                 reference(&mut out, "link", text);
             }
             // LibreOffice gives another number to the second of these
-            (0x12, _) | (0x0a, 8) => numbers(&mut out, "check", [word(0), word(3)]),
-            (0x0f, _) => numbers(&mut out, "box", [word(2)]),
-            (0x10, _) => numbers(&mut out, "edit", [word(0), word(1), word(2)]),
+            (0x12, _) | (0x0a, 8) => numbers(&mut out, "check", [word(0), word(3), word(1)]),
+            (0x0f, _) => numbers(&mut out, "box", [word(2), word(0)]),
+            (0x10, _) => numbers(&mut out, "edit", [word(0), word(1), word(2), word(3)]),
             (0x11, _) => numbers(&mut out, "radio", [word(0), word(1)]),
             (0x0c, _) => numbers(&mut out, "scroll", (2..10).map(number)),
             // its size is not true, and it is the last one
@@ -98,10 +98,10 @@ fn list(
         reader.skip(usize::from(size))?;
         Some([reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?])
     };
-    let Some([count, selected, flags, _edit]) = take() else {
+    let Some([count, selected, flags, edit]) = take() else {
         return Ok(None);
     };
-    numbers(out, "list", [count, selected, flags]);
+    numbers(out, "list", [count, selected, flags, edit]);
     if record.u16(4) == Some(0x14) {
         let mut drop = || Some([reader.u16()?, reader.u16()?, reader.u16()?]);
         let Some(words) = drop() else {

@@ -6,7 +6,7 @@
 
 //! The text of a formula. The file has it as tokens in postfix order. MS-XLS 2.5.198
 use crate::xls_cfb::{u16_at, u32_at};
-use crate::xls_functions::FUNCTIONS;
+use crate::xls_functions::{command, FUNCTIONS};
 use crate::xls_text::{latin1, utf16, CodePage};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -19,6 +19,8 @@ const MAX_TEXT: usize = 3 * 8192;
 const MAX_WORK: usize = 8 << 20;
 /// a call of a function by its name, which is the first argument
 const BY_NAME: usize = 255;
+/// one of the commands of a macro, and not one of the functions
+const COMMAND: u16 = 0x8000;
 
 /// why there is no text
 #[derive(Debug, PartialEq)]
@@ -39,6 +41,12 @@ pub enum Source {
     /// functions of Excel that the format does not know
     AddIn,
     External,
+    /// an add-in of Excel, that is a file
+    Library,
+    /// nobody uses it any more
+    Unused,
+    /// the sheet that shows, or that has the formula: `!A1`
+    Same,
 }
 
 /// of an .xlsx
@@ -48,11 +56,77 @@ const MAX_COLS: u32 = 16_384;
 pub struct Book {
     pub source: Source,
     pub names: Vec<String>,
+    /// for each name, the number of its sheet from 1 on, or zero
+    pub scopes: Vec<u16>,
+    /// those of the other workbook
+    pub sheets: Vec<String>,
+    /// its number in an .xlsx, from 1 on, or zero if it is not there
+    pub link: usize,
+}
+
+impl Book {
+    /// The functions of an add-in that came with Excel are its own ones since Excel 2007
+    pub fn is_library(&mut self, path: &str) {
+        if is_analysis(path) {
+            self.source = Source::Library;
+        }
+    }
+
+    /// `[1]Sheet1!`, `'[1]My sheet'!`, or `[1]!` for all of the workbook
+    fn prefix(&self, first: i16, last: i16) -> Result<String> {
+        // the whole workbook
+        const ALL: i16 = -2;
+        if self.link == 0 {
+            return Err(Why::External);
+        }
+        let number = format!("[{}]", self.link);
+        Ok(if first == ALL { format!("{number}!") } else { prefix_of(&self.sheets, first, last, &number) })
+    }
+}
+
+/// The name of a built-in name, that a file has as one character
+pub fn built_in_name(text: &str) -> Option<&'static str> {
+    const NAMES: [&str; 14] = [
+        "Consolidate_Area",
+        "Auto_Open",
+        "Auto_Close",
+        "Extract",
+        "Database",
+        "Criteria",
+        "Print_Area",
+        "Print_Titles",
+        "Recorder",
+        "Data_Form",
+        "Auto_Activate",
+        "Auto_Deactivate",
+        "Sheet_Title",
+        "_FilterDatabase",
+    ];
+    text.chars().next().and_then(|c| NAMES.get(c as usize)).copied()
+}
+
+/// `Sheet1!`, `'My sheet'!` or `First:Last!`. `book` comes before the names
+fn prefix_of(sheets: &[String], first: i16, last: i16, book: &str) -> String {
+    let name = |at: i16| usize::try_from(at).ok().and_then(|at| sheets.get(at));
+    let (Some(from), Some(to)) = (name(first), name(last)) else {
+        return "#REF!".to_string();
+    };
+    let is_quoted = needs_quotes(from) || needs_quotes(to);
+    let mut text = format!("{book}{from}");
+    if first != last {
+        text = format!("{text}:{to}");
+    }
+    if is_quoted {
+        text = format!("'{}'", text.replace('\'', "''"));
+    }
+    text + "!"
 }
 
 /// What a formula can talk about
 pub struct Context {
     pub is_biff8: bool,
+    /// if the formulas are those of a sheet with macros. No other formula has a command
+    pub is_macro: bool,
     pub page: CodePage,
     pub sheets: Vec<String>,
     pub names: Vec<String>,
@@ -77,19 +151,7 @@ pub struct Context {
 impl Context {
     /// `Sheet1!`, `'My sheet'!` or `First:Last!`
     fn prefix(&self, first: i16, last: i16) -> String {
-        let name = |at: i16| usize::try_from(at).ok().and_then(|at| self.sheets.get(at));
-        let (Some(from), Some(to)) = (name(first), name(last)) else {
-            return "#REF!".to_string();
-        };
-        let is_quoted = needs_quotes(from) || needs_quotes(to);
-        let mut text = from.clone();
-        if first != last {
-            text = format!("{text}:{to}");
-        }
-        if is_quoted {
-            text = format!("'{}'", text.replace('\'', "''"));
-        }
-        text + "!"
+        prefix_of(&self.sheets, first, last, "")
     }
 
     fn sheet_ref(&self, at: u16) -> Result<(&Book, i16, i16)> {
@@ -225,7 +287,7 @@ fn push_column(col: u16, out: &mut String) {
 }
 
 /// The files of the add-in for analysis. Its functions, like WEEKNUM, are of Excel itself since 2007
-pub fn is_analysis(path: &str) -> bool {
+fn is_analysis(path: &str) -> bool {
     let path = path.to_ascii_uppercase();
     ["ATPVBA", "ANALYS32.XLL", "FUNCRES.XL"].iter().any(|file| path.contains(file))
 }
@@ -363,31 +425,40 @@ pub struct Decoder<'c> {
     stack: Vec<usize>,
     spaces: Spaces,
     work: usize,
+    /// the sheets of another workbook, if the formula is there
+    outside: Option<&'c [String]>,
 }
 
 /// `extra` is what comes after the tokens: the values of the array constants
 pub fn decode(context: &Context, tokens: &[u8], extra: &[u8], anchor: (u16, u16)) -> Result<String> {
-    read(context, tokens, extra, anchor, false).map(|(text, _)| text)
+    read(context, None, tokens, extra, anchor, false).map(|(text, _)| text)
 }
 
 /// The same, and what is left of `extra`
 pub fn decode_some<'e>(context: &Context, tokens: &[u8], extra: &'e [u8], anchor: (u16, u16)) -> Result<(String, &'e [u8])> {
-    read(context, tokens, extra, anchor, false)
+    read(context, None, tokens, extra, anchor, false)
 }
 
 /// The same for a name. Excel repairs a file where a cell in it says no sheet
 pub fn decode_name(context: &Context, tokens: &[u8], extra: &[u8]) -> Result<String> {
-    read(context, tokens, extra, (0, 0), true).map(|(text, _)| text)
+    read(context, None, tokens, extra, (0, 0), true).map(|(text, _)| text)
+}
+
+/// The formula of a name of another workbook, that has these sheets
+pub fn decode_outside(context: &Context, sheets: &[String], tokens: &[u8]) -> Result<String> {
+    read(context, Some(sheets), tokens, &[], (0, 0), true).map(|(text, _)| text)
 }
 
 fn read<'e>(
     context: &Context,
+    outside: Option<&[String]>,
     tokens: &[u8],
     extra: &'e [u8],
     anchor: (u16, u16),
     is_name: bool,
 ) -> Result<(String, &'e [u8])> {
     let mut decoder = Decoder {
+        outside,
         context,
         anchor,
         is_name,
@@ -524,14 +595,24 @@ impl Decoder<'_> {
             0x21 => {
                 let id = usize::from(tokens.u16()?);
                 match FUNCTIONS.get(id) {
-                    Some((_, count)) if *count != 255 => self.call(id, usize::from(*count))?,
+                    Some((_, count)) if *count != 255 => self.call(function(id)?, usize::from(*count))?,
                     _ => return Err(Why::Unknown),
                 }
             }
             0x22 => {
-                let count = usize::from(tokens.u8()? & 0x7f);
-                // the first bit is for the commands of a macro, which `call` does not know
-                self.call(usize::from(tokens.u16()?), count)?;
+                let (count, id) = (tokens.u8()?, tokens.u16()?);
+                let command = (id & COMMAND != 0).then(|| command(id & !COMMAND).ok_or(Why::Unknown)).transpose()?;
+                if command.is_some() && !self.context.is_macro {
+                    return Err(Why::Unknown);
+                }
+                let id = usize::from(id);
+                match (command, usize::from(count & 0x7f)) {
+                    // it asks the user first
+                    (Some(name), arguments) if count & 0x80 != 0 => self.call(&format!("{name}?"), arguments)?,
+                    (Some(name), arguments) => self.call(name, arguments)?,
+                    (None, arguments) if id == BY_NAME => self.call("", arguments)?,
+                    (None, arguments) => self.call(function(id)?, arguments)?,
+                }
             }
             0x23 => {
                 self.operand();
@@ -653,9 +734,9 @@ impl Decoder<'_> {
         Ok(())
     }
 
-    fn call(&mut self, id: usize, count: usize) -> Result<()> {
-        let (name, _) = FUNCTIONS.get(id).ok_or(Why::Unknown)?;
-        if *name == "GETPIVOTDATA" && !self.is_name {
+    /// `name` is empty if it is the first argument
+    fn call(&mut self, name: &str, count: usize) -> Result<()> {
+        if name == "GETPIVOTDATA" && !self.is_name {
             return Err(Why::Pivot);
         }
         let first = self.stack.len().checked_sub(count).ok_or(Why::Unknown)?;
@@ -672,15 +753,13 @@ impl Decoder<'_> {
             .iter()
             .zip(ends)
             .map(|(from, to)| arguments.get(from - start..to - start).unwrap_or(""));
-        if id == BY_NAME {
+        if name.is_empty() {
             let name = list.next().ok_or(Why::Unknown)?.trim_start();
             // so that Excel does not take its own function, which may want other arguments
             if !self.context.like_functions.is_empty() && self.context.like_functions.contains(&name.to_lowercase()) {
                 self.out.push_str("_xludf.");
             }
             self.out.push_str(plain_name(name));
-        } else if name.is_empty() {
-            return Err(Why::Unknown);
         } else {
             self.out.push_str(name);
         }
@@ -773,17 +852,34 @@ impl Decoder<'_> {
 
     /// the sheets of a reference
     fn sheets(&self, tokens: &mut Tokens) -> Result<String> {
+        if let (Some(sheets), true) = (self.outside, self.context.is_biff8) {
+            return Ok(prefix_of(sheets, tokens.i16()?, tokens.i16()?, ""));
+        }
         if !self.context.is_biff8 {
             let book = tokens.i16()?;
             tokens.take(8)?;
             let (first, last) = (tokens.i16()?, tokens.i16()?);
+            if let Some(sheets) = self.outside {
+                return Ok(prefix_of(sheets, first, last, ""));
+            }
             // a negative number is this workbook
-            return if book < 0 { self.own_sheets(first, last) } else { Err(Why::External) };
+            if book < 0 {
+                return self.own_sheets(first, last);
+            }
+            let book = usize::from(book.unsigned_abs()).checked_sub(1).and_then(|at| self.context.books.get(at)).ok_or(Why::Unknown)?;
+            // there is one for each sheet
+            return match book.source {
+                Source::Own => Err(Why::External),
+                Source::Same => Ok("!".to_string()),
+                _ => book.prefix(0, 0),
+            };
         }
         let (book, first, last) = self.context.sheet_ref(tokens.u16()?)?;
         match book.source {
             Source::Own => self.own_sheets(first, last),
-            _ => Err(Why::External),
+            Source::Unused => Ok("#REF!".to_string()),
+            Source::Same => Ok("!".to_string()),
+            _ => book.prefix(first, last),
         }
     }
 
@@ -797,6 +893,9 @@ impl Decoder<'_> {
     /// a name of another workbook, or a function that the format does not know
     fn extern_name(&mut self, tokens: &mut Tokens) -> Result<()> {
         let context = self.context;
+        if self.outside.is_some() {
+            return Err(Why::Unknown);
+        }
         let (book, number) = if context.is_biff8 {
             let (book, _, _) = context.sheet_ref(tokens.u16()?)?;
             let number = tokens.u32()?;
@@ -810,19 +909,26 @@ impl Decoder<'_> {
             (book, number)
         };
         let number = usize::from(number);
-        let name = match book.filter(|book| book.source != Source::Own) {
-            None => {
-                let name = context.name(number)?;
-                let prefix = self.scope(number - 1, name)?;
-                self.out.push_str(&prefix);
-                name
-            }
-            Some(book) if book.source == Source::AddIn => number
-                .checked_sub(1)
-                .and_then(|at| book.names.get(at))
-                .ok_or(Why::Unknown)?,
-            Some(_) => return Err(Why::External),
+        let Some(book) = book.filter(|book| book.source != Source::Own) else {
+            let name = context.name(number)?;
+            let prefix = self.scope(number - 1, name)?;
+            self.out.push_str(&prefix);
+            self.out.push_str(name);
+            return Ok(());
         };
+        let at = number.checked_sub(1).ok_or(Why::Unknown)?;
+        let name = book.names.get(at).filter(|name| !name.is_empty()).ok_or(Why::Unknown)?;
+        let is_known = book.source == Source::Library && FUNCTIONS.iter().any(|(known, _)| known.eq_ignore_ascii_case(name));
+        if book.source != Source::AddIn && !is_known {
+            let scope = book.scopes.get(at).map_or(0, |scope| *scope as i16);
+            let prefix = if scope > 0 { book.prefix(scope - 1, scope - 1)? } else { book.prefix(-2, -2)? };
+            self.out.push_str(&prefix);
+            // an item of a program may have any character
+            if name.chars().any(|c| !c.is_alphanumeric() && !matches!(c, '_' | '.' | '\\' | '?')) {
+                let _ = write!(self.out, "'{}'", name.replace('\'', "''"));
+                return Ok(());
+            }
+        }
         self.out.push_str(name);
         Ok(())
     }
@@ -870,6 +976,11 @@ impl Decoder<'_> {
         self.out.push('}');
         Ok(())
     }
+}
+
+/// some numbers have no function
+fn function(id: usize) -> Result<&'static str> {
+    FUNCTIONS.get(id).map(|(name, _)| *name).filter(|name| !name.is_empty()).ok_or(Why::Unknown)
 }
 
 /// A function that is newer than the format is in the file as `_xlfn.IFERROR`. In an .xlsx those of

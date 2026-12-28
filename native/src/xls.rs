@@ -16,7 +16,8 @@ use crate::xls_chart::Chart;
 use crate::xls_drawing::{self as drawing, Drawing, Medium};
 use crate::xls_extras::{Extras, Looks};
 use crate::xls_filters::Filters;
-use crate::xls_formula::{self as formula, error_text, Book, Context, Source, Why};
+use crate::xls_formula::{self as formula, error_text, Context, Why};
+use crate::xls_links::Links;
 use crate::xls_macros;
 use crate::xls_password;
 use crate::xls_props;
@@ -63,8 +64,8 @@ pub struct Workbook {
 }
 
 pub struct Sheet {
-    /// all of it is one chart
-    pub is_chart: bool,
+    /// as in `SheetName`
+    pub kind: u8,
     pub meta: String,
     /// what can be long: the shapes and the comments
     pub more: String,
@@ -144,10 +145,10 @@ impl Budget {
 
 /// what is in the file and does not go to the workbook, and how many of it
 #[derive(Default)]
-struct NotRead(Vec<(&'static str, usize)>);
+pub struct NotRead(Vec<(&'static str, usize)>);
 
 impl NotRead {
-    fn add(&mut self, what: &'static str, count: usize) {
+    pub fn add(&mut self, what: &'static str, count: usize) {
         match self.0.iter_mut().find(|known| known.0 == what) {
             Some(known) => known.1 += count,
             None if count > 0 => self.0.push((what, count)),
@@ -204,10 +205,11 @@ struct Bound {
 struct Name<'a> {
     is_hidden: bool,
     is_built_in: bool,
-    /// a macro has this name
-    is_macro: bool,
-    /// one of VBA, that needs no name: all of it is in the project
-    is_vba: bool,
+    /// what it is for macros: 2 for a function, 4 for one of VBA, 8 for all of these and the
+    /// commands, and from the sixth bit on in which list Excel shows it
+    flags: u16,
+    /// the key that starts the macro, or zero
+    key: u8,
     comment: String,
     /// from 1. Zero is the whole workbook
     sheet: u16,
@@ -299,8 +301,21 @@ pub struct SheetName {
     pub index: u32,
     pub name: String,
     pub state: u8,
-    /// 0 for a worksheet, 1 for the macros of Excel 4.0, 2 for a chart
+    /// 0 for a worksheet, 1 for the macros of Excel 4.0, 2 for a chart, 3 for a dialog
     pub kind: u8,
+}
+
+/// Whether a sheet is a dialog, which only its options say. They are near its start
+fn is_dialog(stream: &[u8], bound: &Bound) -> bool {
+    let mut at = bound.at;
+    let mut next = || {
+        let head = stream.get(at..at.checked_add(6)?)?;
+        let word = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]);
+        at += 4 + usize::from(word(2));
+        Some((word(0), word(4)))
+    };
+    let options = std::iter::from_fn(|| next()).take(64).find(|(kind, _)| matches!(*kind, 0x0081 | EOF));
+    bound.kind == 0 && matches!(options, Some((0x0081, options)) if options & 16 != 0)
 }
 
 /// The sheets that Excel shows, and whether there are macros. It reads no cell, and none of their texts
@@ -317,7 +332,7 @@ pub fn sheets(input: &[u8], limits: Limits, may_lack: bool) -> Result<(Vec<Sheet
             index,
             name,
             state: bound.state,
-            kind: bound.kind,
+            kind: if is_dialog(stream, bound) { 3 } else { bound.kind },
         });
         Ok((sheets.collect(), has_macros))
     })
@@ -490,7 +505,7 @@ fn workbook(
     }
     for (index, bound) in bounds.iter().enumerate() {
         match bound.kind {
-            0 | 2 => {}
+            0..=2 => {}
             // it is not read, so nobody knows where it ends
             _ if !is_careful => return Ok(None),
             _ => {
@@ -500,7 +515,7 @@ fn workbook(
         }
         budget.spend(SHEET_SIZE)?;
         if only.is_some_and(|only| !only.contains(&(index as u32))) {
-            if bound.kind == 0 {
+            if bound.kind == 0 && !is_dialog(stream, bound) {
                 let mut records = Records::new(&NO_SHEET, 0, true);
                 sheets.push(sheet(&mut globals, &mut records, index, bound, limits, None, budget)?);
             }
@@ -528,12 +543,12 @@ fn workbook(
         left = need(left.checked_sub(used), "two sheets are in the same place")?;
         sheets.push(sheet);
     }
-    if !sheets.iter().any(|sheet| !sheet.is_chart) {
-        return error("The .xls file has no worksheet");
+    if sheets.is_empty() {
+        return error("The .xls file has no sheet that oxcel can read");
     }
 
     let kinds = (0..=i16::MAX).zip(&bounds);
-    globals.context.gone = kinds.filter(|(_, bound)| !matches!(bound.kind, 0 | 2)).map(|(index, _)| index).collect();
+    globals.context.gone = kinds.filter(|(_, bound)| !matches!(bound.kind, 0..=2)).map(|(index, _)| index).collect();
     let mut meta = std::mem::take(&mut globals.meta);
     names(&mut globals, budget, &mut meta)?;
     let media = drawing::media(&globals.drawings, budget)?;
@@ -718,6 +733,7 @@ fn globals<'a>(
     let mut g = Globals {
         context: Context {
             is_biff8,
+            is_macro: false,
             page: CodePage::new(1252),
             sheets: Vec::new(),
             names: Vec::new(),
@@ -747,6 +763,7 @@ fn globals<'a>(
     };
     let (mut fonts, mut formats, mut styles) = (String::new(), String::new(), String::new());
     let mut looks = Looks::default();
+    let mut links = Links::default();
     let mut own_looks = String::new();
     let mut names = Vec::new();
     let mut formats_in_doubt = Doubts::default();
@@ -966,28 +983,14 @@ fn globals<'a>(
                 g.bounds.push(Bound { at, state, kind });
             }
             0x01ae => {
-                let source = match (r.data.len(), r.u16(2)) {
-                    (4, Some(0x0401)) => Source::Own,
-                    (4, Some(0x3a01)) => Source::AddIn,
-                    _ if g.context.string(&mut r.reader(2), false).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
-                    _ => Source::External,
-                };
-                g.context.books.push(Book { source, names: Vec::new() });
+                let book = links.book(&g.context, &r, budget)?;
+                g.context.books.push(book);
             }
-            0x0023 => {
-                if let Some(book) = g.context.books.last() {
-                    let name = match book.source {
-                        // a formula that uses a function without a name is not known
-                        Source::AddIn => match g.context.string(&mut r.reader(6), true) {
-                            Err(Fail::Damaged(_)) => String::new(),
-                            name => name?,
-                        },
-                        _ => String::new(),
-                    };
-                    if let Some(book) = g.context.books.last_mut() {
-                        book.names.push(name);
-                    }
-                }
+            0x0023 => links.name(&mut g.context, &r, budget)?,
+            0x0059 => links.sheet(&g.context, &r),
+            0x005a => {
+                let is_whole = links.cells(&g.context, &r, budget)?;
+                g.not_read.add("externalValues", usize::from(!is_whole));
             }
             0x0017 if is_biff8 => {
                 let count = usize::from(r.u16(0).unwrap_or(0));
@@ -1000,13 +1003,8 @@ fn globals<'a>(
                 }
             }
             0x0017 => {
-                let source = match r.u8(1) {
-                    Some(0x3a) => Source::AddIn,
-                    Some(0x02 | 0x03) => Source::Own,
-                    _ if g.context.string(&mut r.reader(0), true).is_ok_and(|path| formula::is_analysis(&path)) => Source::AddIn,
-                    _ => Source::External,
-                };
-                g.context.books.push(Book { source, names: Vec::new() });
+                let book = links.old_book(&g.context, &r, budget)?;
+                g.context.books.push(book);
             }
             0x0018 => {
                 let result = name(&mut g, &r);
@@ -1063,11 +1061,12 @@ fn globals<'a>(
     free_names(&mut g);
     let own = &g.names;
     // the name of a macro of VBA is in its code
-    g.context.rename(|i| own.get(i).is_some_and(|name| !name.is_built_in && !name.is_vba));
+    g.context.rename(|i| own.get(i).is_some_and(|name| !name.is_built_in && name.flags & 4 == 0));
     g.context.find_names_of_sheets();
     g.context.rename_sheets();
-    let external = g.context.books.iter().filter(|book| book.source == Source::External).count();
-    g.not_read.add("externalLinks", external);
+    Links::count_lost(&g.context.books, &mut g.not_read);
+    g.meta.push_str(",\"links\":");
+    links.json(&mut g.meta);
     let _ = write!(g.meta, ",\"fonts\":[{fonts}],\"formats\":[{formats}],\"styles\":[{styles}],\"looks\":[{}],\"ownLooks\":[{own_looks}]", looks.json());
     style_names(&names, &mut g.meta);
     let _ = write!(g.meta, ",\"phonetics\":[{}]", g.phonetics);
@@ -1413,7 +1412,7 @@ fn phonetics(index: u32, bytes: &[u8], out: &mut String) -> bool {
 fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     let what = "a defined name is cut";
     let flags = need(r.u16(0), what)?;
-    let count = usize::from(need(r.u8(3), what)?);
+    let (key, count) = (need(r.u8(2), what)?, usize::from(need(r.u8(3), what)?));
     let size = usize::from(need(r.u16(4), what)?);
     let sheet = need(r.u16(8), what)?;
     let mut text = String::new();
@@ -1421,24 +1420,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     g.context.characters(&mut reader, count, &mut text)?;
     let is_built_in = flags & 0x20 != 0;
     if is_built_in {
-        const NAMES: [&str; 14] = [
-            "Consolidate_Area",
-            "Auto_Open",
-            "Auto_Close",
-            "Extract",
-            "Database",
-            "Criteria",
-            "Print_Area",
-            "Print_Titles",
-            "Recorder",
-            "Data_Form",
-            "Auto_Activate",
-            "Auto_Deactivate",
-            "Sheet_Title",
-            "_FilterDatabase",
-        ];
-        let known = text.chars().next().and_then(|c| NAMES.get(c as usize));
-        text = known.map_or(text, |name| name.to_string());
+        text = formula::built_in_name(&text).map_or(text, str::to_string);
     }
     // only a formula of many thousands of tokens goes on in another record
     let (tokens, extra) = reader.now.split_at(size.min(reader.now.len()));
@@ -1447,8 +1429,8 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
     g.names.push(Name {
         is_hidden: flags & 1 != 0,
         is_built_in,
-        is_macro: flags & 14 != 0,
-        is_vba: flags & 4 != 0,
+        flags: flags & 0xfce,
+        key,
         comment: String::new(),
         sheet,
         tokens,
@@ -1459,6 +1441,7 @@ fn name<'a>(g: &mut Globals<'a>, r: &Record<'a>) -> Result<()> {
 
 /// The names with the text of their formulas
 fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> {
+    g.context.is_macro = false;
     meta.push_str(",\"names\":[");
     for (i, name) in g.names.iter().enumerate() {
         if i > 0 {
@@ -1471,15 +1454,16 @@ fn names(g: &mut Globals, budget: &mut Budget, meta: &mut String) -> Result<()> 
         quote(own, meta);
         let _ = write!(meta, ",{},{},{},", name.sheet, name.is_built_in, name.is_hidden);
         match text {
-            _ if name.is_vba => meta.push('0'),
-            _ if name.is_macro => meta.push_str("null"),
+            // one of VBA needs no name: all of it is in the project
+            _ if name.flags & 4 != 0 => meta.push('0'),
             Ok(text) => quote(&text, meta),
             Err(_) => meta.push_str("null"),
         }
-        if !name.comment.is_empty() {
+        if !name.comment.is_empty() || name.flags & 14 != 0 {
             budget.spend(name.comment.len())?;
             meta.push(',');
             quote(&name.comment, meta);
+            let _ = write!(meta, ",{},{}", name.flags, name.key);
         }
         meta.push(']');
     }
@@ -1701,6 +1685,7 @@ fn sheet<'a>(
     mut lost: Option<&mut Lost>,
     budget: &mut Budget,
 ) -> Result<Sheet> {
+    g.context.is_macro = bound.kind == 1;
     let start = records.next().filter(|r| r.kind == BOF);
     let mut previous = 0;
     // where the last record would be, if it was a cell
@@ -1730,6 +1715,8 @@ fn sheet<'a>(
     let mut group_at: HashMap<(u16, u16), usize> = HashMap::new();
     let mut merges: Vec<[u16; 4]> = Vec::new();
     let mut links: Vec<([u16; 4], String, String)> = Vec::new();
+    // if the last one was read
+    let mut has_link = false;
     let mut cols = String::new();
     let mut selections = String::new();
     let mut margins = [None; 4];
@@ -2047,6 +2034,8 @@ fn sheet<'a>(
             }
             0x0055 => list(&mut meta, "defaultWidth", words(&r, 1)),
             0x0099 => list(&mut meta, "standardWidth", words(&r, 1)),
+            // the macros are in the language of a country, and not in that of Excel
+            0x0061 => meta.push_str(",\"isIntl\":1"),
             0x00e5 => {
                 let count = usize::from(r.u16(0).unwrap_or(0));
                 for b in r.data.get(2..).unwrap_or(b"").chunks_exact(8).take(count) {
@@ -2123,16 +2112,21 @@ fn sheet<'a>(
             0x0013 if r.u16(0).unwrap_or(0) != 0 => list(&mut meta, "password", words(&r, 1)),
             0x0867 if r.u16(12) == Some(2) => list(&mut meta, "allow", r.u32(19)),
 
-            0x01b8 => match link(&g.context, &r) {
-                Some(link) => {
-                    budget.spend(LINK_SIZE + link.1.len())?;
-                    links.push((link.0, link.1, String::new()));
+            0x01b8 => {
+                // no sheet of an .xls has more columns
+                let known = link(&g.context, &r).filter(|([top, left, bottom, right], _)| top <= bottom && left <= right && *right <= 0xff);
+                has_link = known.is_some();
+                match known {
+                    Some((range, target)) => {
+                        budget.spend(LINK_SIZE + target.len())?;
+                        links.push((range, target, String::new()));
+                    }
+                    None => not_read.add("hyperlinks", 1),
                 }
-                None => not_read.add("hyperlinks", 1),
-            },
+            }
 
             // the text that comes up over the last link
-            0x0800 => {
+            0x0800 if has_link => {
                 let mut text = String::new();
                 r.reader(10).wide(r.data.len().saturating_sub(10) / 2, true, &mut text);
                 if let Some(link) = links.last_mut() {
@@ -2290,6 +2284,8 @@ fn sheet<'a>(
     }
     meta.push_str("],\"links\":[");
     let mut places = Vec::new();
+    // the links of many cells, of a formula and of a cell that is not in the file
+    let mut link_ranges = String::new();
     for (i, (range, target, tooltip)) in links.iter().enumerate() {
         if i > 0 {
             meta.push(',');
@@ -2301,11 +2297,14 @@ fn sheet<'a>(
             quote(tooltip, &mut meta);
         }
         meta.push(']');
-        if !link_cells(&out, *range, i as u32, &mut places, budget)? {
-            not_read.add("hyperlinks", 1);
+        let [top, left, bottom, right] = range.map(|at| u32::from(at) + 1);
+        if !link_cells(&out, *range, i as u32, &mut places, budget)? || (top, left) != (bottom, right) {
+            budget.spend(LINK_SIZE)?;
+            let comma = if link_ranges.is_empty() { "" } else { "," };
+            let _ = write!(link_ranges, "{comma}[{i},{top},{left},{bottom},{right}]");
         }
     }
-    meta.push(']');
+    let _ = write!(meta, "],\"linkRanges\":[{link_ranges}]");
     if is_chart {
         if chart.external > 0 {
             not_read.add("externalFormulas", chart.external);
@@ -2345,7 +2344,7 @@ fn sheet<'a>(
         charts
     );
     Ok(Sheet {
-        is_chart,
+        kind: bound.kind,
         meta,
         more,
         background,

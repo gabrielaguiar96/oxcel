@@ -260,6 +260,8 @@ struct Object {
 struct Text {
     flags: u16,
     rotation: u16,
+    /// what a button of a dialog does, and the letter of a control
+    button: [u16; 2],
     text: String,
     /// a position and a font
     runs: Vec<u16>,
@@ -367,6 +369,7 @@ impl Drawing {
         let mut text = Text {
             flags: need(record.u16(0), what)?,
             rotation: need(record.u16(2), what)?,
+            button: [need(record.u16(4), what)?, need(record.u16(6), what)?],
             text: String::new(),
             runs: Vec::new(),
             link: match record.u16(16) {
@@ -537,6 +540,9 @@ impl Drawing {
             out.push_str(",\"text\":");
             quote(&text.text, out);
             let _ = write!(out, ",\"textFlags\":{},\"textRotation\":{}", text.flags, text.rotation);
+            if text.button != [0, 0] {
+                add(out, "button", text.button.iter());
+            }
             add(out, "runs", text.runs.iter());
             if let Some(link) = &text.link {
                 out.push_str(",\"link\":");

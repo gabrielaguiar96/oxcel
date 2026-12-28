@@ -677,12 +677,6 @@ describe('what an .xls has around its cells', () => {
       expect(await selected(true, false, false)).to.deep.equal([false, false, false]);
     });
 
-    it('a dialog sheet is one with its controls, and a warning', async () => {
-      const {workbook} = await save([record(0x81, u16(0x4d1))]);
-      expect(warningsOf(workbook)).to.deep.equal([['dialogSheets', 1]]);
-      expect(workbook.warnings[0].message).to.be.a('string');
-    });
-
     it('formulas that show stay so', async () => {
       const {xml} = await save([X.number(0, 0, 1), record(0x23e, u16(0x6b7, 0, 0, 0x40, 0, 0, 0, 0, 0))]);
       expect(xml).to.match(/<sheetView [^>]*showFormulas="1"/);
