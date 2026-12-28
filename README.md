@@ -318,6 +318,25 @@ bun build server.js node_modules/@oxcel/exceljs/lib/isolated/oxcel-child.js --ta
 
 It goes next to the executable file of `bun build --compile` too. `OXCEL_CHILD` can say that it is in another place. A single executable application of Node cannot use `readRows`. The Rust engine needs `OXCEL_BINARY`, as always in a bundle.
 
+### In Cloudflare Workers
+
+It works there as in a page, with no compatibility flag. `wrangler` takes the file for the browser by itself:
+
+```js
+import ExcelJS from '@oxcel/exceljs';
+
+export default {
+  async fetch(request) {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await request.arrayBuffer());
+    workbook.worksheets[0].addRow(['Ana', 10.5]);
+    return new Response(await workbook.xlsx.writeBuffer());
+  },
+};
+```
+
+It is the JavaScript engine, and there are no files: use `load` and `writeBuffer`. A Worker has 128 MB of memory, so a big file can be too much for it. Each change of oxcel is tested in `workerd`, the program that runs the Workers.
+
 ## Options
 
 All are environment variables, and all are optional.
