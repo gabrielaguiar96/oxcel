@@ -91,7 +91,7 @@ The same work in a page, on the same machine. ExcelJS and oxcel have a file for 
 | WebKit (Safari) 27 | Read every cell | 1.21 s | 0.41 s | 0.57 s | **0.14 s** |
 <!-- /browsers -->
 
-hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as ODS or PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
+hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
 
 ## Is it the same as ExcelJS?
 
@@ -206,6 +206,7 @@ const buffer = await workbook.xlsx.writeBuffer({format: 'ods'}); // and here the
 - **It does not have** charts, shapes, pivot tables, sparklines and macros, in either way. A table becomes its range with a filter, and a formula with `Sales[Price]` gets the cells. A gradient or a pattern becomes one color. The password of a protected sheet is lost, and the sheet stays protected.
 - `workbook.warnings` says what was lost, after the read and after the write. The write does not change your workbook, so the same one can go to an `.xlsx` with all of it.
 - A formula with something that Excel does not have becomes its last value, with a warning.
+- LibreOffice shows the conditional formats of an `.ods` that oxcel wrote. Excel opens the file and does not show them: for Excel, write an `.xlsx`.
 - LibreOffice knows sheets with names that Excel does not take. They get a shorter name or a line, also in the formulas.
 - An `.ods` with a password does not open, and none is written. `WorkbookReader` and `WorkbookWriter` (streaming) and `allowIncomplete` do not know the format. An `.xlsx` is written faster.
 

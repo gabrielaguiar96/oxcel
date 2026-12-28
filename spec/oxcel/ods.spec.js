@@ -453,6 +453,14 @@ describe('oxcel: an .ods', () => {
       again = await load(buffer);
     });
 
+    // Excel makes a table of a range with a name, and tells that the file is damaged if there are merged cells in it
+    it('has a filter without a name', async () => {
+      const {files} = await JSZip.loadAsync(buffer);
+      const xml = await files['content.xml'].async('string');
+      const [range] = /<table:database-range [^>]*A1:[^>]*>/.exec(xml);
+      expect(range).to.include('table:display-filter-buttons="true"').and.not.include('table:name');
+    });
+
     it('has the same values, formulas and formats', () => {
       const cellsOf = ({worksheets}) => {
         const all = {};
