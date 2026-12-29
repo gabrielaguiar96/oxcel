@@ -227,6 +227,7 @@ const main = () => {
     .filter(program => !SPEED_CASES || SPEED_CASES.split(',').includes(caseOf(program)))
     .filter(program => SPEED_PART === '1/1' || (program === 'read') === (SPEED_PART === 'read'))
     .filter((_, i) => SPEED_PART === 'read' || i % parts === part - 1);
+  if (SPEED_CASES && !names.length) throw new Error(`There is no case ${SPEED_CASES}. Give the name before the "-", as links`);
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, program, laps, {isEmptied, shift = 0} = {}) => {
     const [name, size = 1] = program.split('@');
