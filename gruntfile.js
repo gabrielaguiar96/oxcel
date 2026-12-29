@@ -2,6 +2,25 @@
 
 const builtins = require('browserify/lib/builtins'); // eslint-disable-line import/no-extraneous-dependencies
 
+// what only a server does. For an .xls, lib/xls/index.js says that a browser cannot read it
+const SERVER = ['./lib/xls/!(index|xml).js', './lib/engine/native.js', './lib/xlsx/incomplete.js'];
+// what only dist/exceljs.formats.min.js has. In the others, lib/utils/other-format.js says it
+const FORMATS = ['./lib/xlsb/*.js', './lib/ods/*.js'];
+
+const BROWSERIFY = {
+  // enable source map for browserify
+  debug: true,
+  standalone: 'ExcelJS',
+  builtins: Object.assign({}, builtins, {
+    buffer: require.resolve('./scripts/browser-buffer'),
+    crypto: require.resolve('./scripts/browser-crypto'),
+    stream: require.resolve('./scripts/browser-stream'),
+    util: require.resolve('./scripts/browser-util'),
+    zlib: require.resolve('./scripts/browser-zlib'),
+    _process: require.resolve('./scripts/browser-process'),
+  }),
+};
+
 module.exports = function(grunt) {
   grunt.loadNpmTasks('grunt-babel');
   grunt.loadNpmTasks('grunt-browserify');
@@ -28,8 +47,7 @@ module.exports = function(grunt) {
     },
     browserify: {
       options: {
-        // what only a server does. For an .xls, lib/xls/index.js says that a browser cannot read it
-        ignore: ['./lib/xls/!(index|xml).js', './lib/engine/native.js', './lib/xlsx/incomplete.js'],
+        ignore: [...SERVER, ...FORMATS],
         transform: [
           [
             'babelify',
@@ -40,19 +58,7 @@ module.exports = function(grunt) {
             },
           ],
         ],
-        browserifyOptions: {
-          // enable source map for browserify
-          debug: true,
-          standalone: 'ExcelJS',
-          builtins: Object.assign({}, builtins, {
-            buffer: require.resolve('./scripts/browser-buffer'),
-            crypto: require.resolve('./scripts/browser-crypto'),
-            stream: require.resolve('./scripts/browser-stream'),
-            util: require.resolve('./scripts/browser-util'),
-            zlib: require.resolve('./scripts/browser-zlib'),
-            _process: require.resolve('./scripts/browser-process'),
-          }),
-        },
+        browserifyOptions: BROWSERIFY,
       },
       bare: {
         // keep the original source for source maps
@@ -63,6 +69,11 @@ module.exports = function(grunt) {
         // keep the original source for source maps
         src: ['./lib/exceljs.browser.js'],
         dest: './dist/exceljs.js',
+      },
+      formats: {
+        options: {ignore: SERVER, browserifyOptions: {...BROWSERIFY, debug: false}},
+        src: ['./lib/exceljs.browser.js'],
+        dest: './build/exceljs.formats.js',
       },
       spec: {
         options: {
@@ -93,6 +104,11 @@ module.exports = function(grunt) {
         },
         files: {
           './dist/exceljs.min.js': ['./dist/exceljs.js'],
+        },
+      },
+      formats: {
+        files: {
+          './dist/exceljs.formats.min.js': ['./build/exceljs.formats.js'],
         },
       },
       bare: {
@@ -127,6 +143,7 @@ module.exports = function(grunt) {
           {expand: true, src: ['**'], cwd: './build/lib', dest: './dist/es5'},
           {src: './build/lib/exceljs.nodejs.js', dest: './dist/es5/index.js'},
           {src: './LICENSE', dest: './dist/LICENSE'},
+          {src: './scripts/formats.d.ts', dest: './dist/exceljs.formats.min.d.ts'},
         ],
       },
     },

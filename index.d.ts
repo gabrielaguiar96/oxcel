@@ -2013,7 +2013,8 @@ export interface XlsxReadOptions {
 
 	/**
 	 * The password of a file that is encrypted. Without the right one, the error has the code `OXCEL_PASSWORD`.
-	 * It is for an .xlsx: an .xls opens only with the password that Excel tries by itself
+	 * It is for an .xlsx or .xlsb: an .xls opens only with the password that Excel tries by itself, and an
+	 * .ods with a password does not open
 	 */
 	password?: string;
 }
@@ -2025,6 +2026,13 @@ export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions
 	zip: Partial<JSZipGeneratorOptions>;
 
 	/**
+	 * `ods` writes an OpenDocument spreadsheet, for LibreOffice and others. `Workbook.warnings` says what is not
+	 * in it. `writeFile` also does it for a name that ends with .ods if there is no `format`
+	 * @default 'xlsx'
+	 */
+	format?: 'xlsx' | 'ods';
+
+	/**
 	 * Whether the macros of the file that was read go to the new one. Excel opens a file with macros
 	 * only if its name ends with .xlsm (or .xltm or .xlam), and one without macros only if it does not.
 	 * `writeFile` knows the name, so there the default is to keep them in such a file, and `true` with
@@ -2034,7 +2042,7 @@ export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions
 
 	/**
 	 * Encrypts the whole file with this password, as Excel does it (AES-256): nobody opens it without the
-	 * password. 1 to 255 characters
+	 * password. 1 to 255 characters. Not for an .ods
 	 */
 	password?: string;
 }
@@ -2042,7 +2050,7 @@ export interface XlsxWriteOptions extends Omit<stream.xlsx.WorkbookWriterOptions
 export interface Xlsx {
 	/**
 	 * read from a file. An old .xls (Excel 5.0 to 2003) is read too, whatever its name is,
-	 * but only on a server with the Rust engine. See `Workbook.warnings`
+	 * but only on a server with the Rust engine. So are an .xlsb and an .ods, everywhere. See `Workbook.warnings`
 	 */
 	readFile(path: string, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
@@ -2053,18 +2061,18 @@ export interface Xlsx {
 	read(stream: NodeStream, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
 	/**
-	 * load from an array buffer. It takes an old .xls too, like `readFile`
+	 * load from an array buffer. It takes an old .xls, an .xlsb and an .ods too, like `readFile`
 	 * @param buffer
 	 */
 	load(buffer: BinaryData, options?: Partial<XlsxReadOptions>): Promise<Workbook>;
 
 	/**
-	 * write to a buffer
+	 * write to a buffer. With `{format: 'ods'}` it is an .ods
 	 */
 	writeBuffer(options?: Partial<XlsxWriteOptions>): Promise<WrittenBuffer>;
 
 	/**
-	 * write to a file
+	 * write to a file. A name that ends with .ods gives an .ods
 	 */
 	writeFile(path: string, options?: Partial<XlsxWriteOptions>): Promise<void>;
 
@@ -2220,7 +2228,7 @@ export interface RowBlock<Value = CellValue> {
 }
 
 /**
- * Reads the rows of an .xlsx, .xlsm, .xls or .csv in another process, with a limit for its memory and
+ * Reads the rows of an .xlsx, .xlsm, .xlsb, .xls, .ods or .csv in another process, with a limit for its memory and
  * its time. For files that come from people you do not know. Only on a server.
  */
 // It needs `es2018` in the `lib` of the project. Without it the rest works

@@ -332,6 +332,16 @@ describe('Files of other programs', () => {
       expect([note.texts[0].text, note.editAs]).to.deep.equal(['note', 'twoCells']);
     });
 
+    it('gives a sheet another id if the one in the file is too big', async () => {
+      const file = await fileOf((ws, wb) => {
+        ws.addRow([1]);
+        wb.addWorksheet('T').addRow([2]);
+      });
+      const wb = await load(await patch(file, {[BOOK]: xml => xml.replace('sheetId="1"', 'sheetId="4294967295"')}));
+      expect(wb.worksheets.map(({id, name}) => [id, name])).to.deep.equal([[1, 'S'], [2, 'T']]);
+      expect((await load(await wb.xlsx.writeBuffer())).getWorksheet('S').getCell('A1').value).to.equal(1);
+    });
+
     it('reads a drawing that is not one of a sheet', async () => {
       const file = await fileOf(ws => ws.addRow([1]));
       const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';

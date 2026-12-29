@@ -40,19 +40,19 @@ It needs Node 18 or Bun, and it has no dependencies: npm installs oxcel and the 
 <!-- table -->
 | | | ExcelJS → oxcel | Faster | First call in the process | Faster | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| Write plain values | Node 24 | 1.84 s → 0.10 s | **19×** | 2.52 s → 0.13 s | **19×** | 699 → 142 MB |
-| Write a formatted export | Node 24 | 1.93 s → 0.11 s | **17×** | 2.55 s → 0.20 s | **12×** | 690 → 153 MB |
-| Read every cell | Node 24 | 1.21 s → 0.12 s | **10×** | 1.38 s → 0.20 s | **7.0×** | 407 → 145 MB |
-| Write plain values | Bun 1.5 | 1.54 s → 0.07 s | **21×** | 1.84 s → 0.16 s | **11×** | 510 → 125 MB |
-| Write a formatted export | Bun 1.5 | 1.48 s → 0.09 s | **16×** | 1.90 s → 0.23 s | **8.4×** | 532 → 131 MB |
-| Read every cell | Bun 1.5 | 1.14 s → 0.07 s | **17×** | 1.40 s → 0.16 s | **8.5×** | 330 → 115 MB |
+| Write plain values | Node 24 | 2.51 s → 0.14 s | **18×** | 3.48 s → 0.20 s | **18×** | 703 → 142 MB |
+| Write a formatted export | Node 24 | 2.72 s → 0.16 s | **17×** | 3.57 s → 0.30 s | **12×** | 690 → 154 MB |
+| Read every cell | Node 24 | 1.65 s → 0.17 s | **10.0×** | 2.05 s → 0.26 s | **8.0×** | 408 → 145 MB |
+| Write plain values | Bun 1.5 | 1.98 s → 0.11 s | **18×** | 2.46 s → 0.24 s | **10×** | 515 → 125 MB |
+| Write a formatted export | Bun 1.5 | 1.93 s → 0.14 s | **13×** | 2.51 s → 0.33 s | **7.7×** | 536 → 132 MB |
+| Read every cell | Bun 1.5 | 1.58 s → 0.10 s | **16×** | 2.11 s → 0.23 s | **9.3×** | 362 → 115 MB |
 <!-- /table -->
 
 - *Write plain values* is `addRow` and `writeBuffer`, with the values ready. *Write a formatted export* starts from text: it also converts dates and money, and sets formats, widths, a header and a filter. *Read every cell* is `load` and a look at each cell.
 - The times are the median of separate processes, after a first call. The first call has its own column, with the time that the library takes to load, because the runtime has yet to compile the code. Each round starts with another amount of garbage in memory, the same for all libraries, because the moment of a big garbage collection can change one of these numbers by a third.
 - There is no database and no network in these numbers. If your export takes 5 s and 3 s of them are the query, oxcel can only help with the other 2.
 - The peak memory is that of a whole process that does the work once. About 100 MB of it (70 MB when reading) is Node and the input data, which are there before the work starts.
-- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/52392290492) did the same work, and the table is the one in the middle. With Node, the gains on the three were 17.4× to 19.2×, 17.0× to 17.3× and 10.3× to 10.9×. All the results are in [bench/results](bench/results).
+- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/52409010354) did the same work, and the table is the one in the middle. With Node, the gains on the three were 17.6× to 18.4×, 16.8× to 17.3× and 10.0× to 10.3×. All the results are in [bench/results](bench/results).
 - To run it yourself you need Rust, because it builds the engine. The work that is measured is in [bench/cases.js](bench/cases.js).
 
 ```sh
@@ -67,10 +67,10 @@ The same work on the same machine with Node 24, after a first call. Each library
 <!-- others -->
 | | Write plain values | Peak memory | Write a formatted export | Peak memory | Read every cell | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 1.84 s | 699 MB | 1.93 s | 690 MB | 1.21 s | 407 MB |
-| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.59 s | 319 MB | 0.67 s | 371 MB | 0.62 s | 386 MB |
-| [documonster](https://github.com/documonster/documonster) 0.36.0 | 0.92 s | 440 MB | 1.05 s | 435 MB | 0.99 s | 365 MB |
-| oxcel | 0.10 s | 142 MB | 0.11 s | 153 MB | 0.12 s | 145 MB |
+| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.51 s | 703 MB | 2.72 s | 690 MB | 1.65 s | 408 MB |
+| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.74 s | 319 MB | 0.90 s | 373 MB | 0.84 s | 386 MB |
+| [documonster](https://github.com/documonster/documonster) 0.36.0 | 1.31 s | 440 MB | 1.42 s | 436 MB | 1.49 s | 364 MB |
+| oxcel | 0.14 s | 142 MB | 0.16 s | 154 MB | 0.17 s | 145 MB |
 <!-- /others -->
 
 ### And in the browser
@@ -80,18 +80,18 @@ The same work in a page, on the same machine. ExcelJS and oxcel have a file for 
 <!-- browsers -->
 | | | [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | [hucre](https://github.com/productdevbook/hucre) 1.4.0 | [documonster](https://github.com/documonster/documonster) 0.36.0 | oxcel |
 | --- | --- | --- | --- | --- | --- |
-| Chromium 161 | Write plain values | 1.27 s | 0.46 s | 0.72 s | **0.34 s** |
-| Chromium 161 | Write a formatted export | 1.36 s | 0.52 s | 0.77 s | **0.36 s** |
-| Chromium 161 | Read every cell | 0.73 s | 0.43 s | 0.67 s | **0.17 s** |
-| Firefox 162 | Write plain values | 1.98 s | 0.74 s | 0.99 s | **0.42 s** |
-| Firefox 162 | Write a formatted export | 2.05 s | 0.89 s | 1.15 s | **0.47 s** |
-| Firefox 162 | Read every cell | 1.27 s | 0.72 s | 0.85 s | **0.22 s** |
-| WebKit (Safari) 27 | Write plain values | 1.29 s | 0.34 s | 0.83 s | **0.27 s** |
-| WebKit (Safari) 27 | Write a formatted export | 1.30 s | 0.43 s | 0.92 s | **0.30 s** |
-| WebKit (Safari) 27 | Read every cell | 1.21 s | 0.41 s | 0.57 s | **0.14 s** |
+| Chromium 161 | Write plain values | 1.88 s | 0.65 s | 1.12 s | **0.49 s** |
+| Chromium 161 | Write a formatted export | 2.00 s | 0.73 s | 1.18 s | **0.54 s** |
+| Chromium 161 | Read every cell | 1.09 s | 0.67 s | 1.06 s | **0.25 s** |
+| Firefox 162 | Write plain values | 2.70 s | 0.93 s | 1.54 s | **0.54 s** |
+| Firefox 162 | Write a formatted export | 2.88 s | 1.09 s | 1.74 s | **0.60 s** |
+| Firefox 162 | Read every cell | 1.83 s | 1.04 s | 1.41 s | **0.33 s** |
+| WebKit (Safari) 27 | Write plain values | 1.57 s | 0.46 s | 1.08 s | **0.39 s** |
+| WebKit (Safari) 27 | Write a formatted export | 1.60 s | 0.56 s | 1.19 s | **0.42 s** |
+| WebKit (Safari) 27 | Read every cell | 1.57 s | 0.61 s | 0.90 s | **0.19 s** |
 <!-- /browsers -->
 
-hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as ODS or PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
+hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
 
 ## Is it the same as ExcelJS?
 
@@ -182,6 +182,42 @@ The content of the file decides, not its name: an `.xlsx` with the name `.xls` o
 - **A workbook that is protected** is encrypted by Excel, with a password that Excel tries by itself, so nobody is asked for one. Such an `.xls` opens here too, and the new file has the same protection but is not encrypted. An `.xls` with any other password gives an error; an `.xlsx` [opens with it](#files-with-a-password). So do files of Excel 4.0 and older, and those of Excel 5.0 and 95 in Chinese, Japanese or Korean.
 - Only the Rust engine does it, on a server. The JavaScript engine, the original ExcelJS code and the browser give an error that says so. `WorkbookReader` (streaming) does not read an `.xls` either, and nothing writes one.
 
+## Binary workbooks (.xlsb)
+
+`readFile`, `read`, `load`, `readRows` and `listSheets` also open an `.xlsb`, with each engine, and in the browser with [another file](#in-the-browser-with-all-formats). It is the same package as an `.xlsx`, with most of its parts in binary. oxcel makes of each one the XML that Excel writes, and then it is read as any other `.xlsx`:
+
+- **It has all that an `.xlsx` has here**: values, formulas, styles, tables, names, conditional formats, validations, notes, pictures, charts, macros, sparklines, links to other workbooks, and what oxcel keeps without knowing it.
+- **It does not keep** pivot tables, slicers, timelines and queries to other data. Their cells are there, with a warning.
+- A formula with something that oxcel does not know becomes its last value, with a warning.
+- An encrypted `.xlsb` opens with [its password](#files-with-a-password).
+- `WorkbookReader` (streaming) does not read an `.xlsb`, `allowIncomplete` does nothing for it, and nothing writes one.
+
+## OpenDocument (.ods)
+
+The format of LibreOffice, which Excel and Google Sheets open too. `readFile`, `read`, `load`, `readRows` and `listSheets` read it, whatever its name is, and it can be written, with each engine, and in the browser with [another file](#in-the-browser-with-all-formats):
+
+```js
+await workbook.xlsx.readFile('sales.ods');
+await workbook.xlsx.writeFile('sales.ods');                  // the name says the format
+const buffer = await workbook.xlsx.writeBuffer({format: 'ods'}); // and here the option
+```
+
+- **Both ways it has** values, formulas, number formats, fonts, fills, borders, alignment, texts with more than one font, merged cells, widths and heights, groups, hidden rows and columns, links, notes, pictures, names, conditional formats, data validations, filters, frozen panes, page setup with headers and footers, print areas, page breaks, and the title and author of the file. The formulas are those of Excel in the workbook, and those of OpenDocument in the file.
+- **It does not have** charts, shapes, pivot tables, sparklines and macros, in either way. A table becomes its range with a filter, and a formula with `Sales[Price]` gets the cells. A gradient or a pattern becomes one color. The password of a protected sheet is lost, and the sheet stays protected.
+- `workbook.warnings` says what was lost, after the read and after the write. The write does not change your workbook, so the same one can go to an `.xlsx` with all of it.
+- A formula with something that Excel does not have becomes its last value, with a warning.
+- LibreOffice shows the conditional formats of an `.ods` that oxcel wrote. Excel opens the file and does not show them: for Excel, write an `.xlsx`.
+- LibreOffice knows sheets with names that Excel does not take. They get a shorter name or a line, also in the formulas.
+- An `.ods` with a password does not open, and none is written. `WorkbookReader` and `WorkbookWriter` (streaming) and `allowIncomplete` do not know the format. An `.xlsx` is written faster.
+
+### In the browser with all formats
+
+The file that a page gets by itself has no `.xlsb` and `.ods`, because few pages need them and it would be a quarter bigger. There, such a file gives an error that says so. `dist/exceljs.formats.min.js` is the same with both:
+
+```js
+import ExcelJS from '@oxcel/exceljs/dist/exceljs.formats.min.js';
+```
+
 ## What is left of a damaged file
 
 A download that stopped, or a disk with a bad place, leaves a file that Excel wants to repair. By default it is an error, for an `.xlsx` and for an `.xls`. With `allowIncomplete` you get what is left, and `workbook.warnings` says what is not there:
@@ -254,7 +290,7 @@ app.post('/import', express.raw({type: () => true, limit: '20mb'}), async (reque
 });
 ```
 
-It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xls` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state, type}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
+It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods` or `.csv`, in Node and in Bun. Each step of the loop gives `{sheet: {id, name, state, type}, rows: [{number, values}], formulasWithoutResult, warnings}`, with up to 1,000 rows of one sheet. A sheet without rows comes once, with an empty list. The next rows wait until you ask for them, so your server never has the whole file in memory if it does not keep the rows. An error can come after some rows did: write them in a transaction, or keep them until the end. To leave the loop, with `break` or an error, ends the process.
 
 | Option | What it does | Default |
 | --- | --- | --- |
@@ -278,7 +314,7 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `OXCEL_LIMIT` | It has more sheets, rows, columns or cells than you want |
 | `OXCEL_NO_SHEET` | It has no sheet with a name or place that `sheets` asks for, or that sheet has no rows |
 | `OXCEL_PASSWORD` | It has a password. Give it in the option `password` for an `.xlsx`; for an `.xls` only the one that Excel tries by itself works |
-| `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word. The message says if it is an .ods, an .xlsb, a web page with the name of an .xls, or a CSV without `format` |
+| `OXCEL_INVALID_FILE` | It cannot be read, and the message is that of an ordinary read. Or it has no worksheet, like a document of Word. The message says if it is an .odt, a web page with the name of an .xls, or a CSV without `format` |
 | `OXCEL_CRASHED` | The process broke, or sent something that is not right. Your server did not break |
 | `OXCEL_BUSY` | There was no turn for it in `timeoutMs` |
 | `OXCEL_NOT_STARTED` | The process did not start, or [its file](#in-a-bundle) is not there |
@@ -297,7 +333,7 @@ for await (const {rows} of readRows(file, {sheets: visible})) save(rows);
 
 The list has the sheets in the order of Excel, also those without rows: their `type` is `chartsheet`, `dialogsheet` or `macrosheet`. A `readRows` without `sheets` leaves these out, and `maxSheets` does not count them.
 
-`hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm` and in an `.xls`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
+`hasMacros` is for those of VBA and of Excel 4.0, in an `.xlsm`, an `.xlsb` and an `.xls`, and for the macros of an `.ods`. `readRows` never runs them. It does not look for other things that may be dangerous, like links or embedded files.
 
 - **Formulas.** Some programs write a formula and not its result. That is no empty cell, so `formulasWithoutResult` counts them in each block. With `plain` their value is `null`. A result that is an empty text counts as a result: here it is `''`, and `row.values` of an ordinary read leaves it out.
 - **Damaged files.** `warnings` is the `workbook.warnings` of an ordinary read, the same list in each block. An item with the feature `parts` says that a part of the file is missing or damaged, or that its checksum is wrong, and which one. If there is no data without that part, the read is an `OXCEL_INVALID_FILE`, and `error.part` is its name. `allowIncomplete` gives [what is left](#what-is-left-of-a-damaged-file).
@@ -362,9 +398,10 @@ All are environment variables, and all are optional.
 
 ## Known differences from ExcelJS
 
-- An old `.xls` opens ([more](#old-xls-files)). ExcelJS gives an error about the zip. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty. For an `.xls` it does not have everything yet.
+- An old `.xls` opens ([more](#old-xls-files)), and so do an `.xlsb` ([more](#binary-workbooks-xlsb)) and an `.ods` ([more](#opendocument-ods)), which can be written too. ExcelJS gives an error. Every workbook has a list `warnings`. It says what of a file is not in the workbook, or not in the file that you wrote. For most `.xlsx` files it is empty. For an `.xls` it does not have everything yet.
 - A damaged file opens if its data is there. Without a drawing, the notes, a table, a chart, the theme, the properties or the relations of a sheet, or with only a piece of them, the workbook has the rest, and `workbook.warnings` has an item with the feature `parts` that names the part. ExcelJS gives an error for most of these. If the workbook, a sheet, or the texts or styles that its cells use cannot be read, the error says which part it is: `The file is damaged: xl/worksheets/sheet1.xml ends too early (2:911: ...)`. `error.part` is its name, and `error.cause` is the error of the parser. A link to cells after the last column of a sheet (`XFD`) is left out, also with a warning. Files without one of these parts at all open as in ExcelJS, now with a warning, with one exception: if the texts of the cells (`xl/sharedStrings.xml`) are missing, ExcelJS puts numbers in their place, and oxcel gives an error. A part that can be read, but whose checksum in the zip is wrong, is read and kept, and it has a warning too: one of its values may be another one. ExcelJS says nothing. There is no such warning if the checksum in the file is a zero, as some programs write it. A file that the Rust engine reads needs nothing else. For the others, such as a zip that is unusual or a read without that engine, it needs Node 20.15 or 22.2. **For a picture, the warning comes only after you write the workbook again**, because to look at big pictures would make each read slower, and the one who writes them calculates their checksum anyway. There is none for a picture that you did not write again, or if the original code of ExcelJS wrote the file, as it does with an unusual `zip` option. `WorkbookReader` (streaming) gives the same rows as ExcelJS, and at the end its `warnings` say what was not whole, but it does not look at the checksums. Of the theme and of kept parts of more than 1 MB only the start and the end are looked at, unless you ask for all with `load(buffer, {checkParts: true})`. With the option `allowIncomplete` you get [what is left of a damaged file](#what-is-left-of-a-damaged-file).
 - The parts of a file may have any names. The rels say what a part is, so a sheet in `xl/worksheets/hoja.xml` or `/Data/Sheet1.XML` opens, and so do the texts, the styles, the themes and the pictures, also with `WorkbookReader` (streaming). ExcelJS knows them only by the names that Excel gives them, and opens the workbook without the others. A new file has the usual names. In a stream, a sheet with a usual name that the workbook does not know is there too, as with ExcelJS, and `reader.warnings` says so at the end. A part that nobody has named yet waits in memory or in a temporary file, as a sheet before the shared strings does.
+- A sheet whose `sheetId` in the file is above 1,000,000 gets another `id`. Excel gives them up to 65,534. ExcelJS makes a list with a place for each number, and a file with one of some billions keeps the server busy for a minute.
 - A file that grows too much when it is unzipped is refused (`OXCEL_MAX_UNPACKED_MB`). ExcelJS has no limit, so a small malicious file can fill the memory of the server. The limit is for each file, not for all the files that load at the same time. For files from people you do not know, [`readRows`](#files-from-people-you-do-not-know) has limits for memory and time too. `WorkbookReader` (streaming) reads files of any size, so there the limit is only for what it must keep at once: a row, a text, or a small part like the styles. All the shared strings are still in memory with `sharedStrings: 'cache'`, as in ExcelJS.
 - A sheet or a `sharedStrings.xml` of more than 512 MB opens and is written, also without streaming. ExcelJS makes one string of it, and Node has none so long (`Invalid string length`). `OXCEL_MAX_UNPACKED_MB` is the limit here too, so with less than about 5 GB of memory you have to raise it. For now this needs one of the engines: a file that only the original code can read, shared strings with phonetic texts (furigana), and every other part still have the limit of 512 MB, with an error that says so.
 - oxcel starts from the last commit of ExcelJS, not from 4.4.0. So it also has what was never published: a fix for the styles of table columns, and pivot tables (experimental), with a `pivotTables` list in the models.
