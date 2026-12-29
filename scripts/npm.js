@@ -24,8 +24,11 @@ const SYSTEMS = {
 const some = process.argv.includes('--some');
 const {version, license, author, repository, engines} = main;
 const binaryOf = system => path.join(root, `native/oxcel.${system}.node`);
+// the program for lib/isolated
+const extensionOf = system => (SYSTEMS[system].os === 'win32' ? '.exe' : '');
+const programOf = system => path.join(root, `native/oxcel-rows.${system}${extensionOf(system)}`);
 
-const missing = Object.keys(SYSTEMS).filter(system => !fs.existsSync(binaryOf(system)));
+const missing = Object.keys(SYSTEMS).filter(system => ![binaryOf(system), programOf(system)].every(fs.existsSync));
 if (missing.length && !some) throw new Error(`no binary for ${missing.join(', ')}`);
 if (missing.length) console.log(`without ${missing.join(', ')}`);
 const systems = Object.keys(SYSTEMS).filter(system => !missing.includes(system));
@@ -48,6 +51,10 @@ systems.forEach(system => {
   const dir = path.join(out, name);
   fs.mkdirSync(dir, {recursive: true});
   fs.copyFileSync(binaryOf(system), path.join(dir, 'oxcel.node'));
+  const program = `oxcel-rows${extensionOf(system)}`;
+  fs.copyFileSync(programOf(system), path.join(dir, program));
+  // an artifact of GitHub does not keep this
+  fs.chmodSync(path.join(dir, program), 0o755);
   fs.copyFileSync(path.join(root, 'LICENSE'), path.join(dir, 'LICENSE'));
   fs.copyFileSync(path.join(root, 'native/THIRD-PARTY-LICENSES.txt'), path.join(dir, 'THIRD-PARTY-LICENSES.txt'));
   fs.writeFileSync(
@@ -63,7 +70,7 @@ systems.forEach(system => {
     repository,
     engines,
     main: './oxcel.node',
-    files: ['oxcel.node', 'THIRD-PARTY-LICENSES.txt'],
+    files: ['oxcel.node', program, 'THIRD-PARTY-LICENSES.txt'],
     os: [os],
     cpu: [cpu],
     ...(libc && {libc: [libc]}),

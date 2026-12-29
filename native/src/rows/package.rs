@@ -8,6 +8,7 @@ use memchr::memmem;
 use std::collections::{HashMap, HashSet};
 
 const CORE: &str = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+const KINDS: [&str; 5] = ["officeDocument", "worksheet", "chartsheet", "styles", "sharedStrings"];
 const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 /// Excel gives them up to 65,534
 const MAX_ID: u32 = 1_000_000;
@@ -127,10 +128,17 @@ fn rels_name(part: &str) -> String {
 
 /// "Strict Open XML" has other names for all
 pub fn check_names(tag: &[u8]) -> Result<()> {
-    match memmem::find(tag, b"purl.oclc.org") {
-        Some(_) => refuse("strict"),
-        None => Ok(()),
-    }
+    attributes(tag, |name, value| {
+        if memmem::find(value, b"purl.oclc.org").is_some() {
+            return refuse("strict");
+        }
+        value_of(value)?;
+        let is_plain = value.iter().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'&' | b'<' | b'>'));
+        match name.starts_with("xmlns") && !is_plain {
+            true => refuse("unusual namespace"),
+            false => Ok(()),
+        }
+    })
 }
 
 /// Calls `f` for each element of a part, with the names of those around it without their prefix: `sheets/sheet`
@@ -161,6 +169,41 @@ fn each(bytes: &[u8], root: &str, mut f: impl FnMut(&str, &[u8]) -> Result<()>) 
         }
     }
     Ok(())
+}
+
+/// What a workbook, a sheet and the styles have. The reader in JavaScript stops at another one, or it does not
+const OF_BOOK: [&str; 21] = [
+    "fileVersion", "fileSharing", "workbookPr", "workbookProtection", "bookViews", "sheets", "functionGroups",
+    "externalReferences", "definedNames", "calcPr", "oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr",
+    "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst", "AlternateContent", ":",
+];
+const OF_STYLES: [&str; 13] = [
+    "numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors",
+    "extLst", "AlternateContent", ":",
+];
+const LISTS_OF_STYLES: [(&str, &str); 9] = [
+    ("numFmts", "numFmt"), ("fonts", "font"), ("fills", "fill"), ("borders", "border"), ("cellStyleXfs", "xf"),
+    ("cellXfs", "xf"), ("cellStyles", "cellStyle"), ("dxfs", "dxf"), ("tableStyles", "tableStyle"),
+];
+pub const OF_SHEET: [&str; 38] = [
+    "sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection",
+    "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells",
+    "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup",
+    "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags",
+    "drawing", "legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems",
+    "tableParts",
+];
+
+/// If a part may have an element in this place
+fn check_place(path: &str, known: &[&str], lists: &[(&str, &str)]) -> Result<()> {
+    let is_known = match path.split_once('/') {
+        None => known.contains(&path),
+        Some((list, item)) => lists.iter().all(|(name, own)| *name != list || item.split('/').next() == Some(own)),
+    };
+    match is_known {
+        true => Ok(()),
+        false => refuse("something in another place"),
+    }
 }
 
 fn number(value: &[u8]) -> Result<u32> {
@@ -225,7 +268,9 @@ impl<'a> Package<'a> {
                 }
                 Ok(())
             })?;
-            if rel.id.is_empty() || rel.kind.contains("purl.oclc.org") || !ids.insert(rel.id.clone()) {
+            // one of the parts that are read here, with only the end of its name
+            let is_cut = KINDS.iter().any(|kind| rel.kind.rsplit('/').next() == Some(kind) && rel.kind.strip_prefix(OFFICE) != Some(kind));
+            if rel.id.is_empty() || is_cut || rel.kind.contains("purl.oclc.org") || !ids.insert(rel.id.clone()) {
                 return refuse("unusual rels");
             }
             rels.push(rel);
@@ -292,7 +337,10 @@ impl<'a> Package<'a> {
                 }
                 _ => return refuse("a part that may need a warning"),
             };
-            each(&self.read(i)?, root, |_, _| Ok(()))?;
+            each(&self.read(i)?, root, |path, _| match root == "coreProperties" && path.contains('/') {
+                true => refuse("something in another place"),
+                false => Ok(()),
+            })?;
         }
         Ok(())
     }
@@ -382,7 +430,7 @@ pub fn open_book(package: &Package) -> Result<(Book, Option<usize>)> {
             }
             Ok(())
         }
-        _ => Ok(()),
+        _ => check_place(path, &OF_BOOK, &[("sheets", "sheet"), ("definedNames", "definedName")]),
     })?;
     if book.sheets.is_empty() {
         return refuse("no worksheet");
@@ -489,7 +537,7 @@ fn looks_of(bytes: &[u8]) -> Result<Vec<Look>> {
                 Some(id) => number(id.as_bytes())?,
                 None => 0,
             }),
-            _ => {}
+            _ => check_place(path, &OF_STYLES, &LISTS_OF_STYLES)?,
         }
         Ok(())
     })?;

@@ -2,10 +2,10 @@
 use crate::cell::*;
 use crate::kinds::{self, refuse, Result, FORMULA};
 use crate::limits::Counter;
-use crate::package::{is_small, stream, Book, List, Look, Package, Rel};
+use crate::package::{OF_SHEET, is_small, stream, Book, List, Look, Package, Rel};
 use crate::read;
 use crate::stream::Way;
-use crate::xml::{attributes, local, rel_id, value_of, Event, Xml};
+use crate::xml::{attribute, attributes, local, rel_id, value_of, Event, Xml};
 use std::collections::HashSet;
 
 pub const MAX_ROW: u32 = 1_048_576;
@@ -85,6 +85,17 @@ impl<'a> Maker<'a> {
         }
     }
 
+    /// Without the styles of the file, a row that has one needs a warning
+    fn check_rows(&self, sheet: &read::Sheet) -> Result<()> {
+        let has_style = |tag: &str| attribute(tag.trim_end_matches('/').as_bytes(), "s").map(|style| style.is_some_and(|style| style != "0"));
+        for (_, tag) in sheet.attributes.iter().filter(|_| self.looks.is_none()) {
+            if has_style(tag)? {
+                return refuse("no styles");
+            }
+        }
+        Ok(())
+    }
+
     fn look(&self, style: u32) -> Result<Look> {
         match self.looks {
             Some(looks) => Ok(looks.get(style as usize).copied().unwrap_or(Look::Number)),
@@ -137,6 +148,7 @@ impl<'a> Maker<'a> {
         if self.shared.is_some() && !sheet.shares.data.is_empty() {
             self.shares(&sheet)?;
         }
+        self.check_rows(&sheet)?;
         let count = sheet.cols.len();
         let mut block = Block {
             cols: Vec::with_capacity(count),
@@ -218,6 +230,7 @@ pub struct How {
     pub repeats: bool,
     /// if the user wants to know of all that is wrong, and not only of what the cells may lack
     pub has_all_warnings: bool,
+    pub has_styles: bool,
 }
 
 pub fn read_sheet(
@@ -266,6 +279,7 @@ fn read_around(bytes: &[u8], rels: &[Rel], how: &How, sheet: &mut Sheet) -> Resu
     let mut lists = HashSet::new();
     let mut areas: Vec<Area> = Vec::new();
     let mut prefix = "";
+    let mut place = "";
     let ids: HashSet<&str> = rels.iter().map(|rel| rel.id.as_str()).collect();
     let mut merged = 0;
     while let Some(event) = xml.next()? {
@@ -289,6 +303,20 @@ fn read_around(bytes: &[u8], rels: &[Rel], how: &How, sheet: &mut Sheet) -> Resu
         }
         // `without_prefix` leaves the rows without it, and `sheetData` too
         let name = name.strip_prefix(prefix).unwrap_or(name);
+        match xml.depth() {
+            2 => {
+                let is_known = name.contains(':') || OF_SHEET.contains(&name) || matches!(name, "extLst" | "AlternateContent");
+                if !is_known {
+                    return refuse("something in another place");
+                }
+                place = name;
+            }
+            3 if matches!((place, name), ("mergeCells", "mergeCell") | ("hyperlinks", "hyperlink")) => {}
+            _ if matches!(place, "mergeCells" | "hyperlinks") || matches!(name, "mergeCell" | "hyperlink") => {
+                return refuse("something in another place");
+            }
+            _ => {}
+        }
         match name {
             "sheetData" | "mergeCells" | "hyperlinks" => {
                 if xml.depth() != 2 || !lists.insert(name) {
@@ -296,6 +324,9 @@ fn read_around(bytes: &[u8], rels: &[Rel], how: &How, sheet: &mut Sheet) -> Resu
                 }
             }
             "row" | "c" => return refuse("rows in another place"),
+            "col" if !how.has_styles && attribute(tag, "style")?.is_some_and(|style| style != "0") => {
+                return refuse("no styles");
+            }
             "mergeCell" => {
                 let mut area = None;
                 attributes(tag, |name, value| {

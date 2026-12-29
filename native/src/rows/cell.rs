@@ -140,8 +140,8 @@ fn iso_date(text: &str) -> Result<Value> {
 
 fn number_of(text: &str) -> Result<f64> {
     match to_number(text.trim().as_bytes()) {
-        Some(number) => Ok(number),
-        None => refuse("unusual number"),
+        Some(number) if !text.trim().is_empty() => Ok(number),
+        _ => refuse("unusual number"),
     }
 }
 
@@ -186,7 +186,7 @@ pub fn read_cell(xml: &str, look: Look, is_1904: bool) -> Result<(Value, Option<
                 formula = raw_text(&mut xml)?;
                 is_formula |= !formula.is_empty();
             }
-            Event::Open(name @ ("v" | "t"), _) => {
+            Event::Open(name @ ("v" | "t"), _) if xml.depth() == if name == "v" { 2 } else { 3 } => {
                 has_value |= name == "v";
                 let text = raw_text(&mut xml)?;
                 if rich.is_some() && !text.is_empty() {
@@ -197,7 +197,7 @@ pub fn read_cell(xml: &str, look: Look, is_1904: bool) -> Result<(Value, Option<
                 }
             }
             Event::Open("is", _) if xml.depth() == 2 => {}
-            Event::Open("r", _) => {
+            Event::Open("r", _) if xml.depth() == 3 => {
                 let depth = xml.depth();
                 let mut text = String::new();
                 while xml.depth() >= depth {
@@ -210,8 +210,8 @@ pub fn read_cell(xml: &str, look: Look, is_1904: bool) -> Result<(Value, Option<
                 }
                 rich.get_or_insert_with(|| value.take().unwrap_or_default()).push_str(&text);
             }
-            // phonetic text, extensions
-            Event::Open(..) => xml.skip()?,
+            Event::Open("rPh" | "phoneticPr" | "extLst", _) => xml.skip()?,
+            Event::Open(..) => return refuse("something else in a cell"),
             Event::Text(text) if !text.trim().is_empty() => return refuse("a text in a cell"),
             _ => {}
         }

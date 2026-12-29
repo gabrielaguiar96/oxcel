@@ -87,6 +87,8 @@ pub struct Dates {
 pub struct Sheet {
     /// as in `SheetName`
     pub kind: u8,
+    /// its place among all the sheets
+    pub index: u32,
     pub name: String,
     pub state: u8,
     pub is_dialog: bool,
@@ -2543,6 +2545,7 @@ fn sheet<'a>(
     );
     Ok(Sheet {
         kind: bound.kind,
+        index: index as u32,
         name: g.context.sheets[index].clone(),
         state: bound.state,
         is_dialog: bound.kind == 0 && options.is_some_and(|options| options & 16 != 0),

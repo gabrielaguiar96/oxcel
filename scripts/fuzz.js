@@ -135,13 +135,16 @@ const see = async (lib, bytes, warnings = []) => {
   return result;
 };
 
-const fuzz = async (first, count) => {
-  // in order, so that a seed is always the same file
-  const files = fs
+// in order, so that a seed is always the same file
+const filesOf = () =>
+  fs
     .readdirSync(DATA)
     .sort()
     .filter(name => name.endsWith('.xlsx') && !SLOW.includes(name) && fs.statSync(path.join(DATA, name)).size < 40000)
     .map(name => [name, fs.readFileSync(path.join(DATA, name))]);
+
+const fuzz = async (first, count) => {
+  const files = filesOf();
   const result = {same: 0, errors: 0, different: []};
   for (let seed = first; seed < first + count; seed++) {
     const next = random(seed);
@@ -182,7 +185,7 @@ const fuzz = async (first, count) => {
   return result;
 };
 
-module.exports = fuzz;
+module.exports = Object.assign(fuzz, {random, filesOf, breakZip, breakPart});
 
 if (require.main === module) {
   engines.strict = false;

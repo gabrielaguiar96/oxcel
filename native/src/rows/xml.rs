@@ -38,6 +38,41 @@ pub fn local(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
+/// `version="1.0"`, and then what may come after it, in this order
+fn is_declaration(bytes: &[u8]) -> bool {
+    let mut names = [("version", &["1.0"][..]), ("encoding", &["utf-8"]), ("standalone", &["yes", "no"])].into_iter();
+    let mut rest = bytes;
+    loop {
+        let start = rest.trim_ascii_start();
+        if start.is_empty() {
+            return names.len() < 3;
+        }
+        // there is a space before each of them
+        if start.len() == rest.len() {
+            return false;
+        }
+        let Some(at) = memchr(b'=', start) else {
+            return false;
+        };
+        let (name, value) = (&start[..at], &start[at + 1..]);
+        let is_known = |(known, values): (&str, &[&str])| {
+            let quote = value.first().filter(|quote| matches!(quote, b'"' | b'\''))?;
+            let end = memchr(*quote, &value[1..])? + 1;
+            let is_right = known.as_bytes() == name && values.iter().any(|one| one.as_bytes().eq_ignore_ascii_case(&value[1..end]));
+            is_right.then_some(end + 1)
+        };
+        let end = match name {
+            b"version" => names.next().and_then(is_known),
+            _ if names.len() == 3 => None,
+            _ => names.find_map(is_known),
+        };
+        match end {
+            Some(end) => rest = &value[end..],
+            None => return false,
+        }
+    }
+}
+
 fn text_of(bytes: &[u8]) -> Result<&str> {
     match std::str::from_utf8(bytes) {
         Ok(text) => Ok(text),
@@ -48,15 +83,14 @@ fn text_of(bytes: &[u8]) -> Result<&str> {
 impl<'a> Xml<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
         let mut bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        if bytes.starts_with(b"<?xml ") {
-            let Some(end) = memmem::find(bytes, b"?>") else {
+        if let Some(rest) = bytes.strip_prefix(b"<?xml") {
+            let Some(end) = memmem::find(rest, b"?>") else {
                 return refuse("cut XML");
             };
-            let head = bytes[..end].to_ascii_lowercase();
-            if memmem::find(&head, b"encoding").is_some() && memmem::find(&head, b"utf-8").is_none() {
-                return refuse("another encoding");
+            if !is_declaration(&rest[..end]) {
+                return refuse("unusual declaration");
             }
-            bytes = &bytes[end + 2..];
+            bytes = &rest[end + 2..];
         }
         Ok(Xml {
             bytes,
@@ -171,7 +205,11 @@ impl<'a> Xml<'a> {
         self.at += end + 1;
         self.is_empty = rest[end - 1] == b'/';
         let tag = &rest[start..if self.is_empty { end - 1 } else { end }];
-        attributes(tag, |_, _| Ok(()))?;
+        attributes(tag, |_, value| match memchr(b'&', value) {
+            // it may be half of a character
+            Some(_) => value_of(value).map(|_| ()),
+            None => Ok(()),
+        })?;
         if self.open.len() == MAX_DEPTH {
             return refuse("too many elements in each other");
         }

@@ -179,7 +179,7 @@ pub fn read(request: &Request) -> Result<File> {
     let mut counter = Counter::new(request.limits);
     let mut sheets = Vec::new();
     let mut id = 0;
-    for (index, sheet) in workbook.sheets.into_iter().enumerate() {
+    for sheet in workbook.sheets {
         if sheet.is_renamed {
             return refuse("another name of a sheet");
         }
@@ -187,7 +187,7 @@ pub fn read(request: &Request) -> Result<File> {
             continue;
         }
         id += 1;
-        if only.as_ref().is_some_and(|only| !only.contains(&(index as u32))) {
+        if only.as_ref().is_some_and(|only| !only.contains(&sheet.index)) {
             continue;
         }
         let state = STATES[usize::from(sheet.state) % 3];

@@ -26,7 +26,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: binaries-linux
-          path: native/*.node
+          path: |
+            native/*.node
+            native/oxcel-rows.*
           if-no-files-found: error
           retention-days: 7
 
@@ -47,11 +49,14 @@ jobs:
             target="${system%:*}-apple-darwin"
             cargo build --release --locked --target "$target"
             cp "target/$target/release/liboxcel.dylib" "oxcel.darwin-${system#*:}.node"
+            cp "target/$target/release/oxcel-rows" "oxcel-rows.darwin-${system#*:}"
           done
       - uses: actions/upload-artifact@v4
         with:
           name: binaries-macos
-          path: native/*.node
+          path: |
+            native/*.node
+            native/oxcel-rows.*
           if-no-files-found: error
           retention-days: 7
 
@@ -70,7 +75,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: binaries-windows
-          path: native/*.node
+          path: |
+            native/*.node
+            native/oxcel-rows.*
           if-no-files-found: error
           retention-days: 7
 

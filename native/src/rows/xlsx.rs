@@ -53,7 +53,7 @@ pub fn read(request: &Request) -> Result<File> {
     if let Some(part) = strings {
         read_strings(&package, part, &mut book, way)?;
     }
-    let how = How { way, repeats: request.repeats, has_all_warnings: request.has_all_warnings };
+    let how = How { way, repeats: request.repeats, has_all_warnings: request.has_all_warnings, has_styles: book.looks.is_some() };
     let mut counter = Counter::new(request.limits);
     let mut sheets = Vec::with_capacity(book.sheets.len());
     for sheet in &book.sheets {
