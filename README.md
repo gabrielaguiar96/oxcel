@@ -40,19 +40,19 @@ It needs Node 18 or Bun, and it has no dependencies: npm installs oxcel and the 
 <!-- table -->
 | | | ExcelJS → oxcel | Faster | First call in the process | Faster | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| Write plain values | Node 24 | 2.51 s → 0.14 s | **18×** | 3.48 s → 0.20 s | **18×** | 703 → 142 MB |
-| Write a formatted export | Node 24 | 2.72 s → 0.16 s | **17×** | 3.57 s → 0.30 s | **12×** | 690 → 154 MB |
-| Read every cell | Node 24 | 1.65 s → 0.17 s | **10.0×** | 2.05 s → 0.26 s | **8.0×** | 408 → 145 MB |
-| Write plain values | Bun 1.5 | 1.98 s → 0.11 s | **18×** | 2.46 s → 0.24 s | **10×** | 515 → 125 MB |
-| Write a formatted export | Bun 1.5 | 1.93 s → 0.14 s | **13×** | 2.51 s → 0.33 s | **7.7×** | 536 → 132 MB |
-| Read every cell | Bun 1.5 | 1.58 s → 0.10 s | **16×** | 2.11 s → 0.23 s | **9.3×** | 362 → 115 MB |
+| Write plain values | Node 24 | 2.13 s → 0.11 s | **19×** | 2.92 s → 0.15 s | **19×** | 698 → 142 MB |
+| Write a formatted export | Node 24 | 2.25 s → 0.13 s | **18×** | 2.98 s → 0.24 s | **12×** | 690 → 153 MB |
+| Read every cell | Node 24 | 1.36 s → 0.14 s | **10×** | 1.67 s → 0.22 s | **7.7×** | 409 → 145 MB |
+| Write plain values | Bun 1.5 | 1.68 s → 0.09 s | **19×** | 2.05 s → 0.18 s | **11×** | 511 → 126 MB |
+| Write a formatted export | Bun 1.5 | 1.58 s → 0.12 s | **14×** | 2.10 s → 0.27 s | **7.9×** | 532 → 131 MB |
+| Read every cell | Bun 1.5 | 1.32 s → 0.08 s | **17×** | 1.75 s → 0.18 s | **9.9×** | 336 → 115 MB |
 <!-- /table -->
 
 - *Write plain values* is `addRow` and `writeBuffer`, with the values ready. *Write a formatted export* starts from text: it also converts dates and money, and sets formats, widths, a header and a filter. *Read every cell* is `load` and a look at each cell.
 - The times are the median of separate processes, after a first call. The first call has its own column, with the time that the library takes to load, because the runtime has yet to compile the code. Each round starts with another amount of garbage in memory, the same for all libraries, because the moment of a big garbage collection can change one of these numbers by a third.
 - There is no database and no network in these numbers. If your export takes 5 s and 3 s of them are the query, oxcel can only help with the other 2.
 - The peak memory is that of a whole process that does the work once. About 100 MB of it (70 MB when reading) is Node and the input data, which are there before the work starts.
-- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/52409010354) did the same work, and the table is the one in the middle. With Node, the gains on the three were 17.6× to 18.4×, 16.8× to 17.3× and 10.0× to 10.3×. All the results are in [bench/results](bench/results).
+- [Three machines](https://github.com/gabrielaguiar96/oxcel/actions/runs/52531784078) did the same work, and the table is the one in the middle. With Node, the gains on the three were 17.9× to 19.0×, 17.3× to 18.0× and 9.9× to 10.8×. All the results are in [bench/results](bench/results).
 - To run it yourself you need Rust, because it builds the engine. The work that is measured is in [bench/cases.js](bench/cases.js).
 
 ```sh
@@ -67,10 +67,10 @@ The same work on the same machine with Node 24, after a first call. Each library
 <!-- others -->
 | | Write plain values | Peak memory | Write a formatted export | Peak memory | Read every cell | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.51 s | 703 MB | 2.72 s | 690 MB | 1.65 s | 408 MB |
-| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.74 s | 319 MB | 0.90 s | 373 MB | 0.84 s | 386 MB |
-| [documonster](https://github.com/documonster/documonster) 0.36.0 | 1.31 s | 440 MB | 1.42 s | 436 MB | 1.49 s | 364 MB |
-| oxcel | 0.14 s | 142 MB | 0.16 s | 154 MB | 0.17 s | 145 MB |
+| [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | 2.13 s | 698 MB | 2.25 s | 690 MB | 1.36 s | 409 MB |
+| [hucre](https://github.com/productdevbook/hucre) 1.4.0 | 0.65 s | 319 MB | 0.77 s | 372 MB | 0.69 s | 388 MB |
+| [documonster](https://github.com/documonster/documonster) 0.36.0 | 1.07 s | 441 MB | 1.17 s | 436 MB | 1.20 s | 365 MB |
+| oxcel | 0.11 s | 142 MB | 0.13 s | 153 MB | 0.14 s | 145 MB |
 <!-- /others -->
 
 ### And in the browser
@@ -80,15 +80,15 @@ The same work in a page, on the same machine. ExcelJS and oxcel have a file for 
 <!-- browsers -->
 | | | [ExcelJS](https://github.com/exceljs/exceljs) 4.4.0 | [hucre](https://github.com/productdevbook/hucre) 1.4.0 | [documonster](https://github.com/documonster/documonster) 0.36.0 | oxcel |
 | --- | --- | --- | --- | --- | --- |
-| Chromium 161 | Write plain values | 1.88 s | 0.65 s | 1.12 s | **0.49 s** |
-| Chromium 161 | Write a formatted export | 2.00 s | 0.73 s | 1.18 s | **0.54 s** |
-| Chromium 161 | Read every cell | 1.09 s | 0.67 s | 1.06 s | **0.25 s** |
-| Firefox 162 | Write plain values | 2.70 s | 0.93 s | 1.54 s | **0.54 s** |
-| Firefox 162 | Write a formatted export | 2.88 s | 1.09 s | 1.74 s | **0.60 s** |
-| Firefox 162 | Read every cell | 1.83 s | 1.04 s | 1.41 s | **0.33 s** |
-| WebKit (Safari) 27 | Write plain values | 1.57 s | 0.46 s | 1.08 s | **0.39 s** |
-| WebKit (Safari) 27 | Write a formatted export | 1.60 s | 0.56 s | 1.19 s | **0.42 s** |
-| WebKit (Safari) 27 | Read every cell | 1.57 s | 0.61 s | 0.90 s | **0.19 s** |
+| Chromium 161 | Write plain values | 1.51 s | 0.53 s | 0.89 s | **0.39 s** |
+| Chromium 161 | Write a formatted export | 1.62 s | 0.59 s | 0.92 s | **0.43 s** |
+| Chromium 161 | Read every cell | 0.85 s | 0.51 s | 0.84 s | **0.19 s** |
+| Firefox 162 | Write plain values | 2.18 s | 0.81 s | 1.22 s | **0.46 s** |
+| Firefox 162 | Write a formatted export | 2.32 s | 0.93 s | 1.38 s | **0.51 s** |
+| Firefox 162 | Read every cell | 1.45 s | 0.84 s | 1.08 s | **0.26 s** |
+| WebKit (Safari) 27 | Write plain values | 1.28 s | 0.37 s | 0.91 s | **0.28 s** |
+| WebKit (Safari) 27 | Write a formatted export | 1.34 s | 0.46 s | 1.02 s | **0.31 s** |
+| WebKit (Safari) 27 | Read every cell | 1.30 s | 0.46 s | 0.70 s | **0.15 s** |
 <!-- /browsers -->
 
 hucre and documonster (the successor of `@cj-tech-master/excelts`) are in pure TypeScript with no dependencies, and they do things that oxcel does not, such as PDF. They have an API of their own, so you rewrite the code that uses ExcelJS. With oxcel you keep it.
@@ -347,7 +347,7 @@ The list has the sheets in the order of Excel, also those without rows: their `t
 
 ### The small program
 
-With `values: 'plain'`, `readRows` first tries `oxcel-rows`, a small program in Rust that only reads rows. It is in the same package as the Rust engine. It does not start a JavaScript engine. With Node 24 and 2 cores, a file of 1,000 rows and 14 columns took 9 ms and 2 MB in place of 123 ms and 66 MB, and one of 50,000 rows took 0.28 s and 18 MB in place of 0.47 s and 137 MB.
+With `values: 'plain'`, `readRows` first tries `oxcel-rows`, a small program in Rust that only reads rows. It is in the same package as the Rust engine. It does not start a JavaScript engine. With Node 24 and 2 cores, a file of 1,000 rows and 14 columns took 9 ms in place of 123 ms, and one of 50,000 rows took 0.28 s in place of 0.47 s. The process that reads them needed 2 MB in place of 66 MB, and 18 MB in place of 137 MB.
 
 - It reads `.xlsx`, `.xlsm` and, with `warnings: 'cells'`, `.xls`. The other process, in JavaScript, reads an `.xlsb`, an `.ods`, a CSV, a file with a password, and all that has `allowIncomplete`.
 - It refuses what it does not know for sure, before it gives a row, and then the process in JavaScript reads the file. So the rows, the warnings and the errors are the same, and only the time and the memory are others.

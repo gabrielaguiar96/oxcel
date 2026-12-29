@@ -1,12 +1,12 @@
 {
-  "date": "2026-12-28",
-  "system": "linux x64, Intel(R) Xeon(R) 6975P-C",
+  "date": "2026-12-29",
+  "system": "linux x64, AMD EPYC 9V74 80-Core Processor",
   "prefix": "taskset -c 1",
   "rounds": 5,
   "laps": 3,
   "versions": {
     "exceljs": "4.4.0",
-    "oxcel": "0.5.0"
+    "oxcel": "0.5.1"
   },
   "results": [
     {
@@ -14,25 +14,25 @@
       "version": "1.5.0",
       "case": "generate",
       "exceljs": {
-        "first": 1990,
-        "warm": 1659,
+        "first": 2048,
+        "warm": 1683,
         "base": 98,
-        "peak": 517,
+        "peak": 511,
         "bytes": 1975090,
         "range": [
-          1632,
-          1679
+          1673,
+          1695
         ]
       },
       "oxcel": {
-        "first": 177,
-        "warm": 85,
-        "base": 79,
-        "peak": 125,
+        "first": 182,
+        "warm": 90,
+        "base": 78,
+        "peak": 126,
         "bytes": 2083483,
         "range": [
-          63,
-          88
+          89,
+          90
         ]
       }
     },
@@ -41,25 +41,25 @@
       "version": "1.5.0",
       "case": "export",
       "exceljs": {
-        "first": 2033,
-        "warm": 1529,
+        "first": 2105,
+        "warm": 1583,
         "base": 84,
-        "peak": 534,
+        "peak": 532,
         "bytes": 1961442,
         "range": [
-          1514,
-          1631
+          1554,
+          1606
         ]
       },
       "oxcel": {
-        "first": 253,
-        "warm": 107,
+        "first": 265,
+        "warm": 117,
         "base": 64,
-        "peak": 133,
-        "bytes": 2046277,
+        "peak": 131,
+        "bytes": 2046276,
         "range": [
-          106,
-          109
+          115,
+          134
         ]
       }
     },
@@ -68,25 +68,25 @@
       "version": "1.5.0",
       "case": "read",
       "exceljs": {
-        "first": 1675,
-        "warm": 1303,
-        "base": 63,
-        "peak": 339,
+        "first": 1745,
+        "warm": 1322,
+        "base": 62,
+        "peak": 336,
         "bytes": 0,
         "range": [
-          1280,
-          1404
+          1312,
+          1383
         ]
       },
       "oxcel": {
-        "first": 174,
-        "warm": 75,
+        "first": 176,
+        "warm": 78,
         "base": 46,
         "peak": 115,
         "bytes": 0,
         "range": [
-          48,
-          78
+          51,
+          81
         ]
       }
     }
