@@ -298,9 +298,11 @@ It takes a path, a `Buffer`, a `Uint8Array` or an `ArrayBuffer` with an `.xlsx`,
 | `timeoutMs` | How long you wait for the rows. The time that you take between two blocks does not count. | 30000 |
 | `maxProcesses` | How many files are read at the same time. The others wait for their turn, for `timeoutMs` at most. | 2 |
 | `maxResultMB` | About how much memory all the rows may need in your server, if you keep them. A small file can repeat a long text in millions of cells. | `memoryMB` |
-| `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. In merged cells each one has the value of the first. | No limit |
+| `maxSheets`, `maxRows`, `maxCols`, `maxCells` | More than this is an error, never a file that is cut. `maxRows` is for each sheet. Only cells with a value count, whatever size the sheet says it has. In merged cells each one has the value of the first, if `repeatMerged` is not `false`. | No limit |
 | `sheets` | Only these, by name or by place from 1: `['Data', 2]`. The places are those of `listSheets`. The cells of the others are not read, and `maxSheets` does not count them. One that is not there, or that has no rows, like a chart sheet, is an error. | All worksheets |
-| `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. | |
+| `values` | `'plain'` gives a number, a text, a boolean, a `Date`, `{error: '#N/A'}`, or `null` for an empty cell: the result of a formula, and the text of a link or of a text with many fonts. Without it, the values are those of `row.values`. Most files are [read much faster](#the-small-program) with it. | |
+| `repeatMerged` | `false`: in merged cells only the first one has the value. A row that has nothing else is not there. | `true` |
+| `warnings` | `'cells'` gives only the warnings about what is in the cells and the names of the sheets, and not, for example, that a chart is lost. An `.xls` needs it to be read by [the small program](#the-small-program). | All |
 | `format` | `'csv'` or `'excel'`. Only the name of a path that ends with `.csv` says that it is a CSV, so a `Buffer` with one needs this. | `'excel'` |
 | `csv` | `dateFormats`, `sheetName` and `parserOptions` of `workbook.csv.read`, for example `{parserOptions: {delimiter: ';', encoding: 'windows-1252'}}`. No functions: they cannot go to another process. An option that is not known is an error. | [See below](#a-csv) |
 | `allowIncomplete` | `true` gives [what is left of a damaged Excel file](#what-is-left-of-a-damaged-file) in place of an error. Look at `warnings` for the feature `incomplete`. | `false` |
@@ -340,8 +342,17 @@ The list has the sheets in the order of Excel, also those without rows: their `t
 - **Dates** of a CSV are in UTC, as those of an Excel file always are. `workbook.csv.read` uses the time zone of the server.
 - **Memory.** The process watches itself every 5 ms, and the system refuses it more than about 128 MB over the limit. Linux does it with `RLIMIT_DATA`, Windows with a job, macOS with `RLIMIT_AS`. With Bun on Linux and macOS, that second limit leaves about 1 GB more for the objects of JavaScript, and only the first one stops them earlier. Without the Rust engine there is only the first one. If the system refuses the second one, there is a warning with the feature `memory`, in `warnings` of each block and of `listSheets`. If a whole Linux machine has no memory left, the system ends this process before your server.
 - **Secrets.** The process gets the language, `OXCEL_ENGINE`, `OXCEL_THREADS`, `OXCEL_BINARY`, `OXCEL_MAX_UNPACKED_MB` and what the system needs to start it, and no other variable of your environment. Bun does not read an `.env` for it. It writes no files, and it ends if your server does. It is not a sandbox: it runs as the same user, and can open the same files. Your server does not trust it: what it sends is JSON, and the server checks its size, its order and each value, and counts your limits again.
-- **Time.** Each read has a new process, and nothing of a file is there for the next one. That costs 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
+- **Time.** Each read has a new process, and nothing of a file is there for the next one. With [the small program](#the-small-program) that costs about 2 ms. With the one in JavaScript it is 50 ms on a fast machine, and up to 250 ms on a slow one. A sheet of 500,000 rows and 10 columns took 3 s on a machine of GitHub Actions, and needed 420 MB.
 - It is not in the browser. It is tested with Node 18, 20 and 24 and with Bun.
+
+### The small program
+
+With `values: 'plain'`, `readRows` first tries `oxcel-rows`, a small program in Rust that only reads rows. It is in the same package as the Rust engine. It does not start a JavaScript engine. With Node 24 and 2 cores, a file of 1,000 rows and 14 columns took 9 ms and 2 MB in place of 123 ms and 66 MB, and one of 50,000 rows took 0.28 s and 18 MB in place of 0.47 s and 137 MB.
+
+- It reads `.xlsx`, `.xlsm` and, with `warnings: 'cells'`, `.xls`. The other process, in JavaScript, reads an `.xlsb`, an `.ods`, a CSV, a file with a password, and all that has `allowIncomplete`.
+- It refuses what it does not know for sure, before it gives a row, and then the process in JavaScript reads the file. So the rows, the warnings and the errors are the same, and only the time and the memory are others.
+- The limits are the same: the memory, the time, and what you count.
+- `OXCEL_READER=js` turns it off.
 
 ### A CSV
 
@@ -363,7 +374,7 @@ esbuild server.js node_modules/@oxcel/exceljs/lib/isolated/oxcel-child.js --bund
 bun build server.js node_modules/@oxcel/exceljs/lib/isolated/oxcel-child.js --target=bun --outdir=dist --entry-naming=[name].[ext]
 ```
 
-It goes next to the executable file of `bun build --compile` too. `OXCEL_CHILD` can say that it is in another place. A single executable application of Node cannot use `readRows`. The Rust engine needs `OXCEL_BINARY`, as always in a bundle.
+It goes next to the executable file of `bun build --compile` too. `OXCEL_CHILD` can say that it is in another place. A single executable application of Node cannot use `readRows`. The Rust engine needs `OXCEL_BINARY`, as always in a bundle. Copy `oxcel-rows` (`oxcel-rows.exe` on Windows) of the same package next to that file, and [the small program](#the-small-program) works too. Without it `readRows` does the same in more time.
 
 ### In Cloudflare Workers
 
@@ -393,6 +404,7 @@ All are environment variables, and all are optional.
 | `OXCEL_ENGINE` | `rust`, `js` or `legacy` (the original ExcelJS code). Forces one and disables the fallback. | Rust if its binary loads, else JavaScript |
 | `OXCEL_BINARY` | Path of the Rust binary (`oxcel.node` of the package `oxcel-<system>`). Set it when a bundler puts your server in one file and there is no `node_modules` next to it. If it does not load, that is an error. | The one that npm installed |
 | `OXCEL_CHILD` | Path of `oxcel-child.js`, for [`readRows`](#files-from-people-you-do-not-know) in a bundle. | The one next to oxcel, or next to your server |
+| `OXCEL_READER` | Path of [`oxcel-rows`](#the-small-program), for `readRows`. `js` does not use it. | The one next to `OXCEL_BINARY`, or the one that npm installed |
 | `OXCEL_THREADS` | Threads of the Rust engine. | The cores the process may use, at most 8 |
 | `OXCEL_MAX_UNPACKED_MB` | How much a file may grow when it is unzipped, or when an `.xls` becomes a workbook. A bigger file is refused with an error. | 1/8 of the memory (of the container, if it has a limit), at most 1024 |
 
@@ -434,6 +446,7 @@ All are environment variables, and all are optional.
 - A string in a file that has a text and then parts with a format is read as rich text, and the phonetic text of a string in a cell is not a part of the string. `WorkbookReader` gives all the parts of a rich text in a cell, not only the last one.
 - A button with `<br>` in its text does not stop the reading of the file.
 - A `\` before a letter, a digit or another character that means something stays in `numFmt`, so `0.00\m` is a number and not a date, and it is the same format when it is written. ExcelJS removes it. Before a space, `/`, `-` and the like it is still removed.
+- A cell without a style has the format of the first style of the file. Excel makes it a general one, but some programs put a date there, and then such a cell is a date. In ExcelJS it is a number.
 - The number formats 27 to 36, 50 to 62, 67 to 70 and 81, that Excel has for Chinese, Japanese, Korean and Thai, are read, so their dates are dates. The file does not say the language: `numFmt` is the one for Chinese (China), or for Thai where only Thai has it. In ExcelJS these cells are numbers without a format.
 - The days before 1900-03-01 are the ones that Excel shows, when they are read and written, if the format of the cell has a year or a month. In ExcelJS they are one day off: 1900-01-01 is read as 1899-12-31. A duration (`[h]:mm`) has the same value as in ExcelJS, and `cell.duration` gives it in milliseconds.
 - A "Strict Open XML" file keeps all that an ordinary one does: its charts, pictures, rules and controls. The new file has the ordinary names for them, as everything that oxcel writes.
