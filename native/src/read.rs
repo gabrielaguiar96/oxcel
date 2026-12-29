@@ -122,7 +122,7 @@ impl Shares {
         let Some(text) = text else {
             return 0;
         };
-        let text = String::from_utf8_lossy(text);
+        let text = text_of(text);
         if let Some(number) = self.numbers.get(text.as_ref()) {
             return *number;
         }
@@ -193,7 +193,7 @@ pub struct Limits {
 }
 
 fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    text_of(bytes).into_owned()
 }
 
 fn is_space(byte: u8) -> bool {
@@ -232,6 +232,15 @@ fn is_plain(bytes: &[u8]) -> bool {
         .fold(true, |plain, byte| plain & matches!(byte, b' '..=b'~') & !matches!(byte, b'&' | b']'))
 }
 
+/// As `String::from_utf8_lossy`, that looks at one byte at a time. Nearly all texts are right, and these need less
+fn text_of(bytes: &[u8]) -> Cow<'_, str> {
+    if bytes.is_ascii() {
+        // SAFETY: ASCII is UTF-8
+        return Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) });
+    }
+    std::str::from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes), Cow::Borrowed)
+}
+
 /// text of an XML node
 pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if is_plain(bytes) {
@@ -241,7 +250,7 @@ pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if is_bad(bytes) {
         return refuse("bad character");
     }
-    let mut text = String::from_utf8_lossy(bytes);
+    let mut text = text_of(bytes);
     if memchr(b'\r', bytes).is_some() {
         text = Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"));
     }
