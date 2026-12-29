@@ -1,0 +1,5 @@
+# Each function starts at a line of the cache. Without this, new code moves all the others by some bytes, and then
+# the same work takes up to 2% more on some processors. build-linux.sh and packages.yml have it too, where they set
+# RUSTFLAGS, because cargo takes the flags of only one place
+[build]
+rustflags = ["-C", "llvm-args=-align-all-functions=6"]

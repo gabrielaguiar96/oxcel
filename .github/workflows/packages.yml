@@ -65,7 +65,8 @@ jobs:
     timeout-minutes: 20
     env:
       # so that a server needs no Visual C++ files
-      RUSTFLAGS: -C target-feature=+crt-static
+      # the second one as in native/.cargo/config.toml
+      RUSTFLAGS: -C target-feature=+crt-static -C llvm-args=-align-all-functions=6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

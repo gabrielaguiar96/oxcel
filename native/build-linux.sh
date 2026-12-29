@@ -24,12 +24,15 @@ docker run --rm --cpus="${CPUS:-4}" --cpu-shares=128 --memory=6g \
     }
     # parts of libdeflate that this library does not use, and that the compiler of zig cannot do
     export CFLAGS="-DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX512VNNI -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_VPCLMULQDQ"
+    # as in .cargo/config.toml
+    ALIGN="-C llvm-args=-align-all-functions=6"
+    export RUSTFLAGS="$ALIGN"
     build x86_64-unknown-linux-gnu linux-x64-gnu .2.17
     build aarch64-unknown-linux-gnu linux-arm64-gnu .2.17
     program x86_64-unknown-linux-musl x64
     program aarch64-unknown-linux-musl arm64
     # a library that Node loads cannot have its own copy of musl
-    export RUSTFLAGS="-C target-feature=-crt-static"
+    export RUSTFLAGS="$ALIGN -C target-feature=-crt-static"
     build x86_64-unknown-linux-musl linux-x64-musl
     build aarch64-unknown-linux-musl linux-arm64-musl
     chown -R "$OWNER" target/linux
