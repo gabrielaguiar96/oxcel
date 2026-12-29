@@ -63,6 +63,17 @@ Copyright (c) 2016 Johann Tuffe
 
 ${MIT}`;
 
+// In oxcel-rows for Linux, which needs no library of the system
+const MUSL = `musl, the C library in oxcel-rows for Linux
+License: MIT
+https://musl.libc.org
+
+--- COPYRIGHT
+
+Copyright © 2005-2020 Rich Felker, et al.
+
+${MIT}`;
+
 const NAMES = /^(licen[cs]e|copying|notice|unlicense)/i;
 const without = [];
 const texts = [...linked]
@@ -86,6 +97,6 @@ const texts = [...linked]
 
 const line = `\n\n${'='.repeat(80)}\n\n`;
 const head = 'The Rust engine of oxcel has code of the projects below, and of the Rust\nstandard library (MIT OR Apache-2.0, https://github.com/rust-lang/rust).';
-fs.writeFileSync(path.join(native, 'THIRD-PARTY-LICENSES.txt'), `${[head, CALAMINE, ...texts].join(line)}\n`);
+fs.writeFileSync(path.join(native, 'THIRD-PARTY-LICENSES.txt'), `${[head, CALAMINE, MUSL, ...texts].join(line)}\n`);
 console.log(`${linked.size} packages`);
 if (without.length) console.log(`without a license file: ${without.join(', ')}`);

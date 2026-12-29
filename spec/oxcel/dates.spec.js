@@ -44,6 +44,16 @@ const cellsOf = async (file, count) => {
 };
 
 describe('Dates and number formats', () => {
+  it('reads a cell without a style as a date, if the first style is one', async () => {
+    const cells = '<row r="1"><c r="A1"><v>45000</v></c><c r="B1" s="0"><v>45000</v></c></row>';
+    const file = await fileWith(cells, {
+      [STYLES]: xml => xml.replace(/<cellXfs.*<\/cellXfs>/, '<cellXfs count="1"><xf numFmtId="14" fontId="0" fillId="0" borderId="0"/></cellXfs>'),
+    });
+    const date = utils.excelToDate(45000);
+    const [one, two] = await cellsOf(file, 1).then(async ([[, value]]) => [value, (await load(file)).worksheets[0].getCell('B1').value]);
+    expect([one, two]).to.deep.equal([date, date]);
+  });
+
   describe('the character after a \\ in a number format', () => {
     const CODES = {
       // the ones that mean something keep the \
