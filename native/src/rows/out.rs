@@ -6,12 +6,12 @@ use crate::sheet::{Area, Block, Sheet};
 use std::io::Write;
 
 const SHEET: u8 = 2;
-const ROWS: u8 = 3;
 const ERROR_KIND: u8 = 4;
 const END: u8 = 5;
 const WARNINGS: u8 = 6;
 /// only the first one: who asked has to use the reader in JavaScript
 const REFUSED: u8 = 8;
+const PLAIN_ROWS: u8 = 9;
 
 /// Before the rows in a frame. The head of it has 5 bytes, and then the number of formulas without a result comes
 const ROOM: usize = 32;
@@ -54,6 +54,10 @@ pub struct Out {
     size: usize,
     count: usize,
     no_result: usize,
+    /// Where the dates of the frame are, that it has as numbers: the row in it, and the column. And the same for the
+    /// errors, that it has as texts, and for what is not a number
+    dates: Vec<u8>,
+    others: Vec<u8>,
 }
 
 /// How long a text is for JavaScript
@@ -64,13 +68,18 @@ fn units(text: &str) -> usize {
     }
 }
 
+/// The server counts the `[` of a frame, and wants no `{`. So one in a text is not written as it is
+fn is_special(byte: u8) -> bool {
+    byte < b' ' || matches!(byte, b'"' | b'\\' | b'[' | b'{')
+}
+
 fn put_text(frame: &mut Vec<u8>, text: &str) {
     frame.push(b'"');
     let bytes = text.as_bytes();
     let mut from = 0;
-    if bytes.iter().any(|byte| *byte < b' ' || matches!(byte, b'"' | b'\\')) {
+    if bytes.iter().any(|byte| is_special(*byte)) {
         for (i, byte) in bytes.iter().enumerate() {
-            if *byte >= b' ' && !matches!(byte, b'"' | b'\\') {
+            if !is_special(*byte) {
                 continue;
             }
             frame.extend_from_slice(&bytes[from..i]);
@@ -97,13 +106,20 @@ fn put_number(frame: &mut Vec<u8>, number: f64) {
     if number.is_finite() && number != 0.0 {
         return frame.extend_from_slice(ryu_js::Buffer::new().format_finite(number).as_bytes());
     }
-    let name = match number {
-        n if n.is_nan() => "NaN",
-        n if n == 0.0 => "-0",
-        n if n > 0.0 => "Infinity",
-        _ => "-Infinity",
-    };
-    frame.extend_from_slice(format!("[\"n\",\"{name}\"]").as_bytes());
+    // JSON.parse makes the same number of it
+    frame.extend_from_slice(match number {
+        n if n == 0.0 => b"-0",
+        n if n > 0.0 => b"1e999",
+        _ => b"-1e999",
+    });
+}
+
+/// Adds the place of the cell that comes next to a list
+fn put_place(list: &mut Vec<u8>, row: usize, col: u32) {
+    put_integer(list, row as i64);
+    list.push(b',');
+    put_integer(list, i64::from(col));
+    list.push(b',');
 }
 
 fn text_of<'a>(texts: &'a List, value: f64) -> &'a str {
@@ -164,6 +180,8 @@ impl Out {
             size: 0,
             count: 0,
             no_result: 0,
+            dates: Vec::new(),
+            others: Vec::new(),
         }
     }
 
@@ -245,21 +263,25 @@ impl Out {
             next = slot.col + 1;
             frame.push(b',');
             match slot.kind {
+                NUMBER if slot.value.is_nan() => {
+                    put_place(&mut self.others, self.count - 1, slot.col);
+                    frame.extend_from_slice(b"null");
+                }
                 NUMBER => put_number(frame, slot.value),
                 SHARED => put_text(frame, text_of(strings, slot.value)),
                 TEXT => put_text(frame, text_of(&blocks[slot.block].texts, slot.value)),
-                DATE if slot.value.is_nan() => frame.extend_from_slice(b"[\"d\",null]"),
                 DATE => {
-                    frame.extend_from_slice(b"[\"d\",");
-                    put_integer(frame, slot.value as i64);
-                    frame.push(b']');
+                    put_place(&mut self.dates, self.count - 1, slot.col);
+                    match slot.value.is_nan() {
+                        true => frame.extend_from_slice(b"null"),
+                        false => put_integer(frame, slot.value as i64),
+                    }
                 }
                 TRUE => frame.extend_from_slice(b"true"),
                 FALSE => frame.extend_from_slice(b"false"),
                 ERROR => {
-                    frame.extend_from_slice(b"{\"error\":");
+                    put_place(&mut self.others, self.count - 1, slot.col);
                     put_text(frame, text_of(&blocks[slot.block].texts, slot.value));
-                    frame.push(b'}');
                 }
                 kind => {
                     self.no_result += usize::from(kind == NO_RESULT);
@@ -278,6 +300,13 @@ impl Out {
         if self.count == 0 {
             return Ok(());
         }
+        for list in [&mut self.dates, &mut self.others] {
+            // after the last place there is a comma too
+            list.pop();
+            self.frame.extend_from_slice(b",[");
+            self.frame.append(list);
+            self.frame.push(b']');
+        }
         self.frame.push(b']');
         let mut first = b"[".to_vec();
         put_integer(&mut first, self.no_result as i64);
@@ -286,7 +315,7 @@ impl Out {
             return Err(memory("A row or a name in the file is too big".into()));
         }
         let mut head = (length as u32).to_le_bytes().to_vec();
-        head.push(ROWS);
+        head.push(PLAIN_ROWS);
         head.extend_from_slice(&first);
         let start = ROOM - head.len();
         self.frame[start..ROOM].copy_from_slice(&head);
@@ -298,18 +327,22 @@ impl Out {
         Ok(())
     }
 
-    /// All the rows of a sheet that have something
-    pub fn rows(&mut self, sheet: &Sheet, book: &Book, repeats: bool) -> Result<(), Failure> {
-        let blocks = &sheet.blocks;
+    /// All the rows of a sheet that have something. A block that the server has is not here any longer: both need
+    /// memory at the same time
+    pub fn rows(&mut self, sheet: &mut Sheet, book: &Book, repeats: bool) -> Result<(), Failure> {
+        let mut blocks = std::mem::take(&mut sheet.blocks);
+        let sheet = &*sheet;
         let mut row: Vec<Slot> = Vec::new();
         let mut covers = Covers { merges: &sheet.merges, next: 0, open: Vec::new(), last: 0, repeats };
-        for (at, block) in blocks.iter().enumerate() {
+        let mut kept = 0;
+        for at in 0..blocks.len() {
+            let block = &blocks[at];
             let (mut start, mut value) = (0, 0);
             for (number, end) in block.rows.iter().zip(&block.ends) {
                 while let Some(before) = covers.next_row().filter(|before| before < number) {
                     row.clear();
                     covers.cover(before, &mut row);
-                    self.row(before, &row, blocks, &book.strings)?;
+                    self.row(before, &row, &blocks, &book.strings)?;
                 }
                 row.clear();
                 let has_links = sheet.has_links(*number);
@@ -328,13 +361,18 @@ impl Out {
                     }
                 }
                 covers.cover(*number, &mut row);
-                self.row(*number, &row, blocks, &book.strings)?;
+                self.row(*number, &row, &blocks, &book.strings)?;
+            }
+            // an open area may repeat a text of a block before
+            if !repeats || covers.open.is_empty() {
+                blocks[kept..=at].fill_with(Block::default);
+                kept = at + 1;
             }
         }
         while let Some(number) = covers.next_row() {
             row.clear();
             covers.cover(number, &mut row);
-            self.row(number, &row, blocks, &book.strings)?;
+            self.row(number, &row, &blocks, &book.strings)?;
         }
         self.flush()
     }

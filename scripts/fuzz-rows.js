@@ -29,8 +29,8 @@ const refusalOf = (bytes, {warnings, repeatMerged = true, sheets} = {}) =>
       if (!out.length) resolve(`nothing: ${signal || code}`);
       else resolve(out[4] === KINDS.REFUSED ? JSON.parse(out.slice(HEAD).toString()) : undefined);
     });
-    const request = {length: bytes.length, repeatsMerged: repeatMerged, onlyOfCells: warnings === 'cells', maxResult: MEMORY * MB, limits: {}, sheets};
-    child.stdin.write(native.encodeRequest(request, MEMORY * MB));
+    const request = {repeatsMerged: repeatMerged, onlyOfCells: warnings === 'cells', maxResult: MEMORY * MB, limits: {}, sheets};
+    child.stdin.write(native.encodeRequest(native.encodeHead(request, MEMORY * MB), undefined, bytes.length));
     child.stdin.end(bytes);
   });
 

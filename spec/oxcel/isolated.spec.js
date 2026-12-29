@@ -1454,6 +1454,110 @@ describe('Reading in another process', () => {
         expect(await program('echo something that is no frame')).to.equal('OXCEL_CRASHED');
         expect(await program('exec sleep 60', {timeoutMs: 300})).to.equal('OXCEL_TIMEOUT');
       });
+
+      describe('that a file has taken over', () => {
+        const one = [2, '[1,"one","visible","worksheet"]'];
+        const end = [5, 'null'];
+        const rows = text => [9, text];
+        // it does not end after them, so only the server can say that something is wrong
+        const send = (frames, options) => {
+          const dir = folder();
+          const parts = frames.map(([kind, text]) => {
+            const head = Buffer.alloc(5);
+            head.writeUInt32LE(Buffer.byteLength(text), 0);
+            head[4] = kind;
+            return Buffer.concat([head, Buffer.from(text)]);
+          });
+          fs.writeFileSync(path.join(dir, 'frames'), Buffer.concat(parts));
+          fs.writeFileSync(path.join(dir, 'program'), `#!/bin/sh\ncat '${dir}/frames'\nexec sleep 60\n`, {mode: 0o755});
+          process.env.OXCEL_READER = path.join(dir, 'program');
+          return all(Buffer.from('a'), {values: 'plain', timeoutMs: 20000, ...SMALL, ...options});
+        };
+        const codeFor = (frames, options) => send(frames, options).then(() => 'no error', error => error.code || error.message);
+
+        before(function() {
+          if (process.platform === 'win32') this.skip();
+        });
+
+        it('and sends what is right', async () => {
+          const cells = '[null,1,"a",null,0,null,"#N/A",null,true]';
+          const {sheets, noResult} = await send([one, rows(`[1,2,${cells},5,[null,2],[0,4,0,5],[0,6,0,7]]`), end]);
+          expect(noResult).to.equal(1);
+          expect(sheets.one[2].slice(0, 5)).to.deep.equal([null, 1, 'a', null, new Date(0)]);
+          expect(sheets.one[2][5].getTime()).to.deep.equal(NaN);
+          expect(sheets.one[2].slice(6)).to.deep.equal([{error: '#N/A'}, NaN, true]);
+          expect(sheets.one[5]).to.deep.equal([null, 2]);
+        });
+
+        const wrong = {
+          'no JSON': [one, rows('abc')],
+          'the rows of the other child': [one, [3, '[0,1,[null,1]]']],
+          'a kind that is not there': [one, [10, 'null']],
+          'rows without a sheet': [rows('[0,1,[null,1],[],[]]')],
+          'an object as a cell': [one, rows('[0,1,[null,{}],[],[]]')],
+          'a list as a cell': [one, rows('[0,1,[null,[]],[],[]]')],
+          'a list as a cell and one list less': [one, rows('[0,1,[null,[]],[]]')],
+          'no lists of places': [one, rows('[0,1,[null,1]]')],
+          'half a row': [one, rows('[0,1,[],[]]')],
+          'no list': [one, rows('5')],
+          'cells that are a text': [one, rows('[0,1,"abc",[],[]]')],
+          'a row that comes twice': [one, rows('[0,2,[null,1],2,[null,1],[],[]]')],
+          'a row that goes back': [one, rows('[0,2,[null,1],[],[]]'), rows('[0,1,[null,1],[],[]]')],
+          'a row that is no number': [one, rows('[0,"1",[null,1],[],[]]')],
+          'half a number of a row': [one, rows('[0,1.5,[null,1],[],[]]')],
+          'a wrong count of formulas': [one, rows('[5,1,[null,1],[],[]]')],
+          'a count that is no number': [one, rows('[null,1,[null,1],[],[]]')],
+          'too many columns': [one, rows(`[0,1,[${Array(16386).fill(1)}],[],[]]`)],
+          'too many rows': [one, rows(`[0,${Array.from({length: 1001}, (item, i) => `${i + 1},[1]`)},[],[]]`)],
+          'too much in many rows': [one, rows(`[0,${Array.from({length: 20}, (item, i) => `${i + 1},[${Array(16000).fill('null')}]`)},[],[]]`)],
+          'a date in a row that is not there': [one, rows('[0,1,[null,1],[1,1],[]]')],
+          'a date in a row that is a name': [one, rows('[0,1,[null,1],["length",1],[]]')],
+          'a date in a row that is a method': [one, rows('[0,1,[null,1],["map",1],[]]')],
+          'a date in a column that is not there': [one, rows('[0,1,[null,1],[0,2],[]]')],
+          'a date in a column that is a name': [one, rows('[0,1,[null,1],[0,"length"],[]]')],
+          'a date in a column before the first': [one, rows('[0,1,[null,1],[0,-1],[]]')],
+          'half a place of a date': [one, rows('[0,1,[null,1],[0],[]]')],
+          'a date twice': [one, rows('[0,1,[null,1],[0,1,0,1],[]]')],
+          'a date that is a text': [one, rows('[0,1,[null,"1"],[0,1],[]]')],
+          'an error that is a number': [one, rows('[0,1,[null,1],[],[0,1]]')],
+          'half a place of an error': [one, rows('[0,1,[null,"a"],[],[0]]')],
+          'an error in a column that is not there': [one, rows('[0,1,[null,"a"],[],[0,2]]')],
+          'an error twice': [one, rows('[0,1,[null,"a"],[],[0,1,0,1]]')],
+          'an end that has something': [one, [5, '{}']],
+          'a sheet of a type that has no rows': [[2, '[1,"one","visible","chartsheet"]']],
+          'a sheet with more': [[2, '[1,"one","visible","worksheet",1]']],
+          'a sheet without a name': [[2, '[1,5,"visible","worksheet"]']],
+          'warnings after a sheet': [one, [6, '[]']],
+          'that it does not know the file, but after a sheet': [one, [8, '"no"']],
+          'warnings that are no list': [[6, '{}'], one],
+          'an error without a text': [[4, '{"message":{}}']],
+        };
+        Object.entries(wrong).forEach(([name, frames]) => {
+          it(`and sends ${name}`, async () => {
+            expect(await codeFor(frames)).to.equal('OXCEL_CRASHED');
+          });
+        });
+
+        it('and sends a frame that is too long, or lists without an end', async () => {
+          expect(await codeFor([one, rows(`[0,1,[null,${'['.repeat(1e5)}${']'.repeat(1e5)}],[],[]]`)])).to.equal('OXCEL_CRASHED');
+          expect(await codeFor([[2, ' '.repeat(5 * MB)]])).to.equal('OXCEL_CRASHED');
+          expect(await codeFor([one, rows(`[0,1,[${'1,'.repeat(3 * MB)}1],[],[]]`)])).to.equal('OXCEL_CRASHED');
+        });
+
+        it('and sends more than the limits', async () => {
+          const some = [one, rows('[0,1,[null,1,2],[],[]]'), [2, '[2,"two","visible","worksheet"]'], rows('[0,1,[null,1,2],[],[]]'), end];
+          expect(await codeFor(some)).to.equal('no error');
+          expect(await codeFor(some, {maxSheets: 2, maxCells: 4, maxCols: 2, maxRows: 1})).to.equal('no error');
+          for (const limit of [{maxSheets: 1}, {maxCells: 1}, {maxCols: 1}, {maxRows: 0.5}, {maxResultMB: 0.00005}]) {
+            expect(await codeFor(some, limit), JSON.stringify(limit)).to.equal('OXCEL_CRASHED');
+          }
+          // over many frames too, and never two times as much
+          const many = [one, ...Array.from({length: 30}, (item, i) => rows(`[0,${i + 1},[null,1,"a long text"],[],[]]`)), end];
+          expect(await codeFor(many, {maxCells: 60})).to.equal('no error');
+          expect(await codeFor(many, {maxCells: 29})).to.equal('OXCEL_CRASHED');
+          expect(await codeFor(many, {maxResultMB: 0.0005})).to.equal('OXCEL_CRASHED');
+        });
+      });
     });
   });
 
@@ -1602,6 +1706,73 @@ describe('Reading in another process', () => {
   });
 
   describe('the caller', () => {
+    // as an async generator
+    ['plain', 'cell'].forEach(kind => {
+      describe(`has an iterator (${kind === 'plain' ? 'plain values' : 'values of cells'}) that`, () => {
+        const options = {...SMALL, maxProcesses: 1, ...(kind === 'plain' && {values: 'plain'})};
+        const rowsOf = names => {
+          const workbook = new ExcelJS.Workbook();
+          names.forEach(name => workbook.addWorksheet(name).addRow([name]));
+          return workbook.xlsx.writeBuffer().then(Buffer.from);
+        };
+        const over = {value: undefined, done: true};
+        // with one process at a time this waits for ever if somebody still has the place
+        const isFree = async file => expect(Object.keys((await all(file, options)).sheets)).to.have.length(3);
+
+        it('has what each async iterator has', () => {
+          const iterator = readRows(Buffer.from('a'), options);
+          expect(iterator[Symbol.asyncIterator]()).to.equal(iterator);
+          const generator = (async function*() {
+            yield 1;
+          })();
+          if (Symbol.asyncDispose) expect(typeof iterator[Symbol.asyncDispose]).to.equal(typeof generator[Symbol.asyncDispose]);
+        });
+
+        it('answers one call after the other', async () => {
+          const file = await rowsOf(['a', 'b', 'c']);
+          const iterator = readRows(file, options);
+          const results = await Promise.all([iterator.next(), iterator.next(), iterator.next(), iterator.next(), iterator.next()]);
+          expect(results.map(({value, done}) => (done ? value : value.sheet.name))).to.deep.equal(['a', 'b', 'c', undefined, undefined]);
+          // one more comes when the first has its answer, and the second waits
+          const other = readRows(file, options);
+          const third = [];
+          const first = other.next().then(() => third.push(other.next()));
+          const second = other.next();
+          await first;
+          expect((await second).value.sheet.name).to.equal('b');
+          expect((await third[0]).value.sheet.name).to.equal('c');
+          expect(await other.return(5)).to.deep.equal({value: 5, done: true});
+          await isFree(file);
+        });
+
+        it('ends before it began, and in the middle', async () => {
+          const file = await rowsOf(['a', 'b', 'c']);
+          const early = readRows(file, options);
+          expect(await early.return()).to.deep.equal(over);
+          expect(await early.next()).to.deep.equal(over);
+          const middle = readRows(file, options);
+          expect((await middle.next()).value.sheet.name).to.equal('a');
+          const [next, ended] = await Promise.all([middle.next(), middle.return()]);
+          expect([next.value.sheet.name, ended]).to.deep.equal(['b', over]);
+          expect(await middle.next()).to.deep.equal(over);
+          const thrown = readRows(file, options);
+          await thrown.next();
+          const problem = new Error('of the caller');
+          expect(await thrown.throw(problem).catch(error => error)).to.equal(problem);
+          expect(await thrown.next()).to.deep.equal(over);
+          await isFree(file);
+        });
+
+        it('has nothing more after an error', async () => {
+          const broken = readRows(Buffer.from('PK no file'), options);
+          const error = await broken.next().catch(problem => problem);
+          expect(error.code).to.equal('OXCEL_INVALID_FILE');
+          expect(await broken.next()).to.deep.equal(over);
+          await isFree(await rowsOf(['a', 'b', 'c']));
+        });
+      });
+    });
+
     let file;
     before(async () => {
       const rows = [];

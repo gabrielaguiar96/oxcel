@@ -108,7 +108,7 @@ use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// As in lib/isolated/native.js
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const REPEATS: u8 = 1;
 const ALL_WARNINGS: u8 = 2;
 /// The memory that the system gives besides that of the file. As in lib/engine/native.js
@@ -217,12 +217,12 @@ pub struct File {
 }
 
 impl File {
-    fn send(&self, request: &Request, is_kept: bool) -> std::result::Result<(), Failure> {
+    fn send(&mut self, request: &Request, is_kept: bool) -> std::result::Result<(), Failure> {
         let mut out = Out::new(request.max_result, request.limits);
         if !is_kept {
             out.no_limit()?;
         }
-        for (of, sheet) in self.book.sheets.iter().zip(&self.sheets) {
+        for (of, sheet) in self.book.sheets.iter().zip(&mut self.sheets) {
             out.sheet(of.id, &of.name, &of.state)?;
             out.rows(sheet, &self.book, request.repeats)?;
         }
@@ -254,17 +254,19 @@ fn main() {
     let _ = rayon::ThreadPoolBuilder::new().num_threads(1).use_current_thread().build_global();
     // the server needs no words about a file that the other reader gets
     std::panic::set_hook(Box::new(|_| {}));
-    let request = match request() {
+    let mut request = match request() {
         Ok(request) => request,
         Err(_) => return out::refuse("unusual request"),
     };
-    let file = match catch_unwind(AssertUnwindSafe(|| read_file(&request))) {
+    let mut file = match catch_unwind(AssertUnwindSafe(|| read_file(&request))) {
         Ok(Ok(file)) => file,
         Ok(Err(Fail::Over(name))) => return out::fail(&out::over(&request.limits, name)),
         Ok(Err(Fail::Refused(why) | Fail::Error(why))) => return out::refuse(&why),
         Ok(Err(_)) => return out::refuse("damaged"),
         Err(_) => return out::refuse("a panic"),
     };
+    // the server gets memory for the rows, and this process gives back what it does not need
+    request.bytes = Vec::new();
     if let Err(failure) = file.send(&request, is_kept) {
         out::fail(&failure);
     }
