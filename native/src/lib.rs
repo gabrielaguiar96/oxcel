@@ -7,6 +7,7 @@ mod own;
 mod pack;
 mod read;
 mod stream;
+mod system;
 mod write;
 mod xls;
 mod xls_api;
@@ -308,26 +309,6 @@ pub struct JoinedTexts {
     pub lengths: Uint32Array,
 }
 
-/// how many bytes the first `units` UTF-16 units of this UTF-8 text have
-pub(crate) fn bytes_of(text: &[u8], units: usize) -> usize {
-    // only this text decides, not the ones around it
-    if text.get(..units).is_some_and(<[u8]>::is_ascii) {
-        return units;
-    }
-    let (mut at, mut left) = (0, units);
-    while left > 0 {
-        let (bytes, units) = match text[at] {
-            0..=0x7f => (1, 1),
-            0x80..=0xdf => (2, 1),
-            0xe0..=0xef => (3, 1),
-            _ => (4, 2),
-        };
-        at += bytes;
-        left -= units;
-    }
-    at
-}
-
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
         let mut more = self.more.iter().flatten();
@@ -348,7 +329,7 @@ impl JoinedTexts {
                 let to = from
                     + match ascii.has(from, from + units) {
                         true => units,
-                        false => bytes_of(&text.as_bytes()[from..], units),
+                        false => read::bytes_of(&text.as_bytes()[from..], units),
                     };
                 at = to + 1;
                 &text[from..to]

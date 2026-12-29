@@ -2,6 +2,7 @@
 use crate::kinds::MaxFilled;
 use crate::own::{Bytes, Numbers};
 use crate::read::Limits;
+use crate::xls::Wish;
 use crate::xls_drawing::Medium;
 use crate::{guard, xls, ReadLimits, ReadSheet, Texts};
 use napi::bindgen_prelude::*;
@@ -63,6 +64,7 @@ pub struct XlsTask {
     limits: Limits,
     only: Option<Vec<u32>>,
     may_lack: bool,
+    is_only_cells: bool,
 }
 
 impl Task for XlsTask {
@@ -70,7 +72,12 @@ impl Task for XlsTask {
     type JsValue = XlsWorkbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        guard(|| xls::read(&self.input, self.limits, self.only.as_deref(), self.may_lack))
+        let wish = Wish {
+            only: self.only.as_deref(),
+            may_lack: self.may_lack,
+            is_only_cells: self.is_only_cells,
+        };
+        guard(|| xls::read(&self.input, self.limits, wish))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -124,9 +131,15 @@ fn limits_of(limits: ReadLimits) -> Limits {
     }
 }
 
-/// `only`: the places of the sheets whose cells somebody wants. `may_lack`: see `xls::read`
+/// `only`, `may_lack` and `only_cells` are what `Wish` has
 #[napi]
-pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>, may_lack: Option<bool>) -> AsyncTask<XlsTask> {
+pub fn read_xls(
+    input: &[u8],
+    limits: ReadLimits,
+    only: Option<Vec<u32>>,
+    may_lack: Option<bool>,
+    only_cells: Option<bool>,
+) -> AsyncTask<XlsTask> {
     // a copy, as in `read`
     let input = input.to_vec();
     AsyncTask::new(XlsTask {
@@ -134,6 +147,7 @@ pub fn read_xls(input: &[u8], limits: ReadLimits, only: Option<Vec<u32>>, may_la
         limits: limits_of(limits),
         only,
         may_lack: may_lack == Some(true),
+        is_only_cells: only_cells == Some(true),
     })
 }
 

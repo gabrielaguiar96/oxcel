@@ -70,3 +70,4 @@ enpm-lock.yaml
 # Rust
 native/target
 *.node
+native/oxcel-rows.*

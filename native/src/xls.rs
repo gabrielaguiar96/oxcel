@@ -67,11 +67,31 @@ pub struct Workbook {
     pub signature: Vec<u8>,
     /// XML that a program put in the file: each one, and what is said about it
     pub attached: Vec<Vec<u8>>,
+    /// what `meta` says too, for a program without JavaScript
+    pub dates: Dates,
+    /// the names of what is not read
+    pub lost: Vec<&'static str>,
+}
+
+/// What says which numbers are dates
+#[derive(Default)]
+pub struct Dates {
+    pub is_1904: bool,
+    pub country: u16,
+    /// the number formats of the file. Of two with a number, the last one counts
+    pub formats: Vec<(u16, String)>,
+    /// the number format of each cell format
+    pub of_styles: Vec<u16>,
 }
 
 pub struct Sheet {
     /// as in `SheetName`
     pub kind: u8,
+    pub name: String,
+    pub state: u8,
+    pub is_dialog: bool,
+    /// if the name in the file is another one
+    pub is_renamed: bool,
     pub meta: String,
     /// what can be long: the shapes and the comments
     pub more: String,
@@ -234,10 +254,14 @@ struct Globals<'a> {
     runs: Vec<u32>,
     phonetics: String,
     not_read: NotRead,
+    dates: Dates,
+    /// what the sheets lack
+    lost: Vec<&'static str>,
     /// how many cell formats there are, and which of them may be those of others
     styles: u32,
     doubts: HashSet<u32>,
     is_bare: bool,
+    is_only_cells: bool,
     drawings: Vec<u8>,
     /// the same for the pictures of the headers, that have numbers of their own
     header_drawings: Vec<u8>,
@@ -283,20 +307,31 @@ impl Context {
     }
 }
 
-/// The workbook of these bytes. `only` has the places of the sheets that somebody wants. The others
-/// are there without cells. `may_lack`: the file may lack some of its cells, and then the sheets say
-/// what is not there
-pub fn read(input: &[u8], limits: Limits, only: Option<&[u32]>, may_lack: bool) -> Result<Workbook> {
+/// What somebody wants of a file
+#[derive(Clone, Copy, Default)]
+pub struct Wish<'a> {
+    /// the places of some sheets. The others are there without cells
+    pub only: Option<&'a [u32]>,
+    /// the file may lack some of its cells, and then the sheets say what is not there
+    pub may_lack: bool,
+    /// Only the values of the cells, their styles, merges and links. What is wrong with something else does
+    /// not matter then
+    pub is_only_cells: bool,
+}
+
+/// The workbook of these bytes
+pub fn read(input: &[u8], limits: Limits, wish: Wish) -> Result<Workbook> {
+    let Wish { only, may_lack, .. } = wish;
     if may_lack {
         return with_stream(input, true, |stream, container| {
-            let workbook = workbook(stream, container, limits, only, true, true, &mut budget(input, limits))?;
+            let workbook = workbook(stream, container, limits, wish, true, &mut budget(input, limits))?;
             need(workbook, "a sheet is not where the file says")
         });
     }
     with_stream(input, false, |stream, container| {
         // Where all the sheets start costs time. If all of them are read, each one ends where the next
         // one starts, and only if not, they are read once more
-        let read = |is_careful| workbook(stream, container, limits, only, is_careful, false, &mut budget(input, limits));
+        let read = |is_careful| workbook(stream, container, limits, wish, is_careful, &mut budget(input, limits));
         if only.is_none() {
             match read(false) {
                 Ok(Some(workbook)) => return Ok(workbook),
@@ -334,7 +369,7 @@ fn is_dialog(stream: &[u8], bound: &Bound) -> bool {
 pub fn sheets(input: &[u8], limits: Limits, may_lack: bool) -> Result<(Vec<SheetName>, bool)> {
     let mut budget = budget(input, limits);
     with_stream(input, may_lack, |stream, container| {
-        let mut globals = globals(stream, container.is_none(), true, true, may_lack, &mut budget)?;
+        let mut globals = globals(stream, container.is_none(), Part::Sheets, true, may_lack, &mut budget)?;
         // those of Excel 4.0 are in a sheet, and those of Excel 95 have one too
         let has_macros = globals.bounds.iter().any(|bound| !matches!(bound.kind, 0 | 2))
             || container.is_some_and(|container| MACROS.iter().any(|name| is_folder(container, name)));
@@ -477,16 +512,16 @@ fn workbook(
     stream: &[u8],
     container: Option<&Container>,
     limits: Limits,
-    only: Option<&[u32]>,
+    Wish { only, may_lack, is_only_cells }: Wish,
     is_careful: bool,
-    may_lack: bool,
     budget: &mut Budget,
 ) -> Result<Option<Workbook>> {
-    let mut globals = globals(stream, container.is_none(), false, is_careful, may_lack, budget)?;
+    let what = if is_only_cells { Part::Cells } else { Part::All };
+    let mut globals = globals(stream, container.is_none(), what, is_careful, may_lack, budget)?;
     let mut macros = None;
     let mut signature = None;
     let mut attached = Vec::new();
-    if let Some(container) = container {
+    if let Some(container) = container.filter(|_| !is_only_cells) {
         if ["User Names", "Revision Log"].iter().any(|name| container.find(name).is_some()) {
             globals.not_read.add("sharedWorkbook", 1);
         }
@@ -606,6 +641,7 @@ fn workbook(
         globals.not_read.add("images", 1);
     }
     globals.not_read.json(&mut meta);
+    globals.lost.extend(globals.not_read.0.iter().map(|(what, _)| *what));
     if !gone.is_empty() {
         meta.push_str(",\"goneSheets\":");
         meta.push_str(&gone);
@@ -630,8 +666,8 @@ fn workbook(
     meta.push_str(&drawing::usual(&globals.drawings, budget)?);
     meta.push_str(",\"props\":");
     match container {
-        Some(container) => xls_props::read(container, &mut meta),
-        None => meta.push_str("{}"),
+        Some(container) if !is_only_cells => xls_props::read(container, &mut meta),
+        _ => meta.push_str("{}"),
     }
     meta.push('}');
     Ok(Some(Workbook {
@@ -645,6 +681,8 @@ fn workbook(
         macros: macros.unwrap_or_default(),
         signature: signature.unwrap_or_default(),
         attached,
+        dates: globals.dates,
+        lost: globals.lost,
     }))
 }
 
@@ -773,10 +811,20 @@ fn free_names(g: &mut Globals) {
 }
 
 /// `only_sheets`: all but their names stays out
+/// What to read of what is before the sheets
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    All,
+    /// what the cells need
+    Cells,
+    /// the names of the sheets
+    Sheets,
+}
+
 fn globals<'a>(
     stream: &'a [u8],
     may_be_bare: bool,
-    only_sheets: bool,
+    part: Part,
     is_careful: bool,
     may_lack: bool,
     budget: &mut Budget,
@@ -812,9 +860,12 @@ fn globals<'a>(
         runs: Vec::new(),
         phonetics: String::new(),
         not_read: NotRead::default(),
+        dates: Dates::default(),
+        lost: Vec::new(),
         styles: 0,
         doubts: HashSet::new(),
         is_bare,
+        is_only_cells: part == Part::Cells,
         drawings: Vec::new(),
         header_drawings: Vec::new(),
         theme: Vec::new(),
@@ -849,8 +900,17 @@ fn globals<'a>(
             formats_in_doubt.has_lost_format = true;
             g.not_read.add("repairs", usize::from(r.kind > LAST_KIND));
         }
-        // the end, a password, the code page and a sheet
-        if only_sheets && !matches!(r.kind, EOF | 0x002f | 0x0042 | 0x0085) {
+        let is_wanted = match part {
+            Part::All => true,
+            // also the fonts, the formats and the styles, the texts, and what says how the dates are
+            Part::Cells => matches!(
+                r.kind,
+                EOF | 0x000e | 0x0022 | 0x002f | 0x0031 | 0x0042 | 0x005c | 0x0085 | 0x008c | 0x00e0 | 0x00fc | 0x041e
+            ),
+            // the end, a password, the code page and a sheet
+            Part::Sheets => matches!(r.kind, EOF | 0x002f | 0x0042 | 0x0085),
+        };
+        if !is_wanted {
             continue;
         }
         match r.kind {
@@ -866,10 +926,12 @@ fn globals<'a>(
             }
             0x0022 => {
                 has_dates = true;
-                let _ = write!(g.meta, ",\"date1904\":{}", need(r.u16(0), "the first year of its dates is cut")? == 1);
+                g.dates.is_1904 = need(r.u16(0), "the first year of its dates is cut")? == 1;
+                let _ = write!(g.meta, ",\"date1904\":{}", g.dates.is_1904);
             }
             0x008c => {
-                let _ = write!(g.meta, ",\"country\":{}", r.u16(0).unwrap_or(0));
+                g.dates.country = r.u16(0).unwrap_or(0);
+                let _ = write!(g.meta, ",\"country\":{}", g.dates.country);
             }
             0x003d => list(&mut g.meta, "window", words(&r, 7)),
             // the numbers that the views have for the sheets
@@ -935,6 +997,7 @@ fn globals<'a>(
                 }
                 quote(&text, &mut formats);
                 formats.push(']');
+                g.dates.formats.push((id, text));
             }
             0x00e0 => {
                 // so are these, and one of them may be missing here
@@ -1146,6 +1209,7 @@ fn globals<'a>(
         }
     }
     g.doubts = formats_in_doubt.all();
+    g.dates.of_styles = formats_in_doubt.formats.iter().map(|format| format.unwrap_or(0)).collect();
     if formats_in_doubt.from.is_some() {
         g.not_read.add("styles", 1);
     }
@@ -1814,6 +1878,7 @@ fn sheet<'a>(
     let mut strings = Texts::default();
     let mut rows: Vec<RowInfo> = Vec::new();
     let mut default_height = 0;
+    let mut options = None;
     let mut groups: Vec<Group> = Vec::new();
     let mut group_at: HashMap<(u16, u16), usize> = HashMap::new();
     let mut merges: Vec<[u16; 4]> = Vec::new();
@@ -1846,6 +1911,7 @@ fn sheet<'a>(
     let mut inner = Drawing::default();
     let mut media = Vec::new();
     let is_chart = bound.kind == 2;
+    let is_only_cells = g.is_only_cells;
     // where each of the last records ends, and how many cells there were before it
     let mut trail: VecDeque<(usize, usize)> = VecDeque::new();
     loop {
@@ -1859,8 +1925,10 @@ fn sheet<'a>(
                 plain_cell(&r, g.strings.ends.len(), &mut cells, &mut strings, budget)?;
                 continue;
             }
-            budget.spend(ROW_SIZE)?;
-            rows.extend(row_info(&r));
+            if !is_only_cells {
+                budget.spend(ROW_SIZE)?;
+                rows.extend(row_info(&r));
+            }
         }
         let r = match (next(records, "the end of a sheet is not there"), &mut lost) {
             (Err(Fail::Damaged(_)), Some(lost)) => {
@@ -1888,7 +1956,15 @@ fn sheet<'a>(
         if depth == 0 && views.add(&g.context, &r, &mut media, &mut not_read, budget)? {
             continue;
         }
-        if is_chart && depth == 0 && chart.add(&g.context, &r, budget)? {
+        if is_only_cells && depth > 0 {
+            match r.kind {
+                BOF => depth += 1,
+                EOF => depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        if is_chart && !is_only_cells && depth == 0 && chart.add(&g.context, &r, budget)? {
             continue;
         }
         if depth > 0 {
@@ -2009,6 +2085,11 @@ fn sheet<'a>(
                     Some(_) => {}
                 }
             }
+        }
+        // merged cells, links, the text of a formula and the options of the sheet
+        let is_about_cells = matches!(r.kind, EOF | BOF | 0x0081 | 0x00e5 | 0x01b8 | 0x0207) || is_of_cells(r.kind);
+        if is_only_cells && !is_about_cells {
+            continue;
         }
         match r.kind {
             EOF if !r.data.is_empty() => return damaged(WRONG_END),
@@ -2176,7 +2257,10 @@ fn sheet<'a>(
             HEADER_PICTURE => header.go_on(&[&r.whole(HEADER_START)], budget)?,
             0x002a => list(&mut meta, "headings", words(&r, 1)),
             0x002b => list(&mut meta, "gridLines", words(&r, 1)),
-            0x0081 => list(&mut meta, "options", words(&r, 1)),
+            0x0081 => {
+                options = r.u16(0);
+                list(&mut meta, "options", words(&r, 1));
+            }
 
             // protection
             0x0012 => list(&mut meta, "protect", words(&r, 1)),
@@ -2358,6 +2442,11 @@ fn sheet<'a>(
     look_at_styles(g, &mut cells, lost.as_deref_mut())?;
     let mut out = read::Sheet::default();
     out.strings = strings;
+    if is_only_cells {
+        // their results are values as all others
+        cells.formulas.clear();
+        cells.types.iter_mut().for_each(|kind| *kind &= !FORMULA);
+    }
     let data_table_list = formulas(&g.context, &mut cells, &groups, &group_at, &mut data_tables, &mut out, &mut not_read, budget)?;
     // those without their first cell
     not_read.add("dataTables", data_tables.len());
@@ -2426,6 +2515,7 @@ fn sheet<'a>(
         not_read.add("shapes", 1);
     }
     not_read.json(&mut meta);
+    g.lost.extend(not_read.0.iter().map(|(what, _)| *what));
     if let Some(lost) = lost {
         lost.json(&mut meta);
     }
@@ -2453,6 +2543,10 @@ fn sheet<'a>(
     );
     Ok(Sheet {
         kind: bound.kind,
+        name: g.context.sheets[index].clone(),
+        state: bound.state,
+        is_dialog: bound.kind == 0 && options.is_some_and(|options| options & 16 != 0),
+        is_renamed: g.context.renamed_sheets.contains_key(&index),
         meta,
         more,
         background,
