@@ -779,9 +779,9 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
 
       it('names with a sign that Excel does not take in an .xlsx, or not at the start', async () => {
-        const olds = ['a»b', 'Marca®', '100€', '÷a', 'a°½', '٣a', 'a٣', 'ação', '하나', 'a←b', '😀'];
+        const olds = ['a»b', 'Marca®', '100€', '÷a', 'a°½', '٣a', 'a٣', 'ação', '하나', 'a←b', '😀', '\uf8f7a', 'a\uf8f7', 'c\u2060d', '\ue000a'];
         const workbook = await load(X.file([X.number(0, 0, 1)], {after: [...own, ...olds.map((text, i) => name(text, place(i)))]}));
-        const news = ['a_b', 'Marca_', '_100€', '÷a', 'a°½', '_٣a', 'a٣', 'ação', '하나', 'a←b', '😀'];
+        const news = ['a_b', 'Marca_', '_100€', '÷a', 'a°½', '_٣a', 'a٣', 'ação', '하나', 'a←b', '😀', '_\uf8f7a', 'a\uf8f7', 'c_d', '\ue000a'];
         expect(workbook.model.definedNames.map(one => one.name)).to.deep.equal(news);
       });
 
