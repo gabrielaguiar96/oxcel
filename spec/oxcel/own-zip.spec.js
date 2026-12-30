@@ -1,6 +1,6 @@
 // zip-reader.js and zip-builder.js next to JSZip, whose place they have: what opens, the messages, all the options
 // and the bytes of the headers
-/* global Blob */
+/* global Blob, Bun */
 const {Readable, PassThrough} = require('stream');
 const vm = require('vm');
 const zlib = require('zlib');
@@ -257,6 +257,8 @@ describe('zip-reader.js corrects JSZip', () => {
   it('a file that says less than it has takes no memory', async () => {
     const content = zlib.deflateRawSync(Buffer.alloc(3e8), {level: 1});
     const {files} = await ZipReader.load(rawZip([{name: 'a', content, size: 10}]));
+    // Bun counts the bytes above only when it collects, and that may be in the middle of the reading
+    if (process.versions.bun) Bun.gc(true);
     let peak = 0;
     const timer = setInterval(() => (peak = Math.max(peak, process.memoryUsage().external)), 1);
     const start = process.memoryUsage().external;
