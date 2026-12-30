@@ -768,7 +768,7 @@ describe('the last things that a file lost', () => {
       const ExcelJS = require('./excel');
       const JSZip = require('jszip');
       require('v8').setFlagsFromString('--expose-gc');
-      const gc = require('vm').runInNewContext('gc');
+      const gc = process.versions.bun ? () => Bun.gc(true) : require('vm').runInNewContext('gc');
       const used = () => { gc(); return process.memoryUsage().heapUsed / 1e6; };
       const part = 'xl/worksheets/sheet1.xml';
       (async () => {
