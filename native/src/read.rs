@@ -53,7 +53,7 @@ impl Texts {
             }
             next += count;
             let end = self.ends[next - 1];
-            let to = from + crate::bytes_of(&self.text.as_bytes()[from..], (end - start) as usize);
+            let to = from + bytes_of(&self.text.as_bytes()[from..], (end - start) as usize);
             pieces.push(self.text[from..to].to_string());
             (from, start) = (to, end);
         }
@@ -68,6 +68,26 @@ impl Texts {
         self.ends.extend(other.ends.iter().map(|end| end + at));
         self.at += other.at;
     }
+}
+
+/// how many bytes the first `units` UTF-16 units of this UTF-8 text have
+pub fn bytes_of(text: &[u8], units: usize) -> usize {
+    // only this text decides, not the ones around it
+    if text.get(..units).is_some_and(<[u8]>::is_ascii) {
+        return units;
+    }
+    let (mut at, mut left) = (0, units);
+    while left > 0 {
+        let (bytes, units) = match text[at] {
+            0..=0x7f => (1, 1),
+            0x80..=0xdf => (2, 1),
+            0xe0..=0xef => (3, 1),
+            _ => (4, 2),
+        };
+        at += bytes;
+        left -= units;
+    }
+    at
 }
 
 /// The t, si and ref in the tag of a formula
@@ -102,7 +122,7 @@ impl Shares {
         let Some(text) = text else {
             return 0;
         };
-        let text = String::from_utf8_lossy(text);
+        let text = text_of(text);
         if let Some(number) = self.numbers.get(text.as_ref()) {
             return *number;
         }
@@ -173,7 +193,7 @@ pub struct Limits {
 }
 
 fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    text_of(bytes).into_owned()
 }
 
 fn is_space(byte: u8) -> bool {
@@ -212,6 +232,15 @@ fn is_plain(bytes: &[u8]) -> bool {
         .fold(true, |plain, byte| plain & matches!(byte, b' '..=b'~') & !matches!(byte, b'&' | b']'))
 }
 
+/// As `String::from_utf8_lossy`, that looks at one byte at a time. Nearly all texts are right, and these need less
+fn text_of(bytes: &[u8]) -> Cow<'_, str> {
+    if bytes.is_ascii() {
+        // SAFETY: ASCII is UTF-8
+        return Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) });
+    }
+    std::str::from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes), Cow::Borrowed)
+}
+
 /// text of an XML node
 pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if is_plain(bytes) {
@@ -221,7 +250,7 @@ pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if is_bad(bytes) {
         return refuse("bad character");
     }
-    let mut text = String::from_utf8_lossy(bytes);
+    let mut text = text_of(bytes);
     if memchr(b'\r', bytes).is_some() {
         text = Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"));
     }
@@ -321,7 +350,7 @@ fn attributes<'a>(tag: &'a [u8], mut f: impl FnMut(&'a [u8], &'a [u8]) -> Result
     }
 }
 
-fn to_integer(bytes: &[u8]) -> Option<u32> {
+pub fn to_integer(bytes: &[u8]) -> Option<u32> {
     if bytes.is_empty() || bytes.len() > 9 {
         return None;
     }
@@ -336,7 +365,7 @@ fn to_integer(bytes: &[u8]) -> Option<u32> {
 }
 
 /// a number that parseFloat reads in the same way
-fn to_number(bytes: &[u8]) -> Option<f64> {
+pub fn to_number(bytes: &[u8]) -> Option<f64> {
     if bytes.len() < 16 && bytes.iter().all(u8::is_ascii_digit) {
         return Some(bytes.iter().fold(0u64, |n, byte| n * 10 + (byte - b'0') as u64) as f64);
     }
@@ -879,7 +908,7 @@ fn parse_cell(
 }
 
 /// If a text has a character that is written as its number: `_x000D_`
-fn has_code(text: &[u8]) -> bool {
+pub fn has_code(text: &[u8]) -> bool {
     memchr::memchr_iter(b'_', text).any(|at| {
         matches!(&text[at..text.len().min(at + 7)], [b'_', b'x', digits @ .., b'_'] if digits.len() == 4 && digits.iter().all(u8::is_ascii_hexdigit))
     })
@@ -943,7 +972,7 @@ pub fn prefix_of<'a>(bytes: &'a [u8], tag: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// Some programs write <x:row>: gives the same XML with <row>, if there is no <name> without a prefix
-fn without_prefix<'a>(bytes: &'a [u8], name: &str) -> Result<Cow<'a, [u8]>> {
+pub fn without_prefix<'a>(bytes: &'a [u8], name: &str) -> Result<Cow<'a, [u8]>> {
     if find_tag(bytes, format!("<{name}").as_bytes()).is_some() {
         return Ok(Cow::Borrowed(bytes));
     }
@@ -965,7 +994,7 @@ fn without_prefix<'a>(bytes: &'a [u8], name: &str) -> Result<Cow<'a, [u8]>> {
     Ok(Cow::Owned(plain))
 }
 
-fn read_sheet(bytes: &[u8], limits: Limits) -> Result<SheetFile> {
+pub fn read_sheet(bytes: &[u8], limits: Limits) -> Result<SheetFile> {
     if !bytes.starts_with(b"<") && !bytes.starts_with(b"\xef\xbb\xbf<") {
         return refuse("not utf8");
     }

@@ -44,6 +44,14 @@ const fs = require('fs');
   for await (const {rows} of ExcelJS.readRows('a.xlsx', {memoryMB: 128})) isolated += rows.length;
   if ((await ExcelJS.listSheets('a.xlsx')).hasMacros !== false) throw new Error('listSheets');
   assert.strictEqual(isolated, 5000);
+  if (engine.name === 'rust') {
+    // the small program alone: without the file of the child, the reader in JavaScript cannot start
+    process.env.OXCEL_CHILD = 'none.js';
+    let plain = 0;
+    const read = ExcelJS.readRows('a.xlsx', {values: 'plain', warnings: 'cells', memoryMB: 64});
+    for await (const {rows} of read) plain += rows.filter(({number, values}) => values[1] === number && values[4] instanceof Date).length;
+    assert.strictEqual(plain, 5000);
+  }
   const writer = new ExcelJS.stream.xlsx.WorkbookWriter({filename: 'b.xlsx'});
   writer.addWorksheet('x').addRow(['ok']).commit();
   await writer.commit();

@@ -136,7 +136,12 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
     Ok(entries)
 }
 
-impl Entry<'_> {
+impl<'a> Entry<'a> {
+    /// The bytes in the zip, and if they are not compressed
+    pub fn packed(&self) -> (&'a [u8], bool) {
+        (self.data, self.stored)
+    }
+
     /// if `content` is what was packed
     pub fn is_same(&self, content: &[u8]) -> bool {
         crc32fast::hash(content) as usize == self.crc

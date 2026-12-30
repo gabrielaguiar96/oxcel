@@ -242,8 +242,11 @@ const damage = (bytes, records, next) => {
 };
 
 // `more` is for what is around the cells
+const basesOf = (files, more) =>
+  [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name)), ...(more ? MORE.map(name => fs.readFileSync(path.join(FOLDER, name))).concat(around(), around(), around(), ...charts()) : [])].map(bytes => ({bytes, records: recordsOf(bytes)}));
+
 const fuzz = async (first, count, files = [], more = false) => {
-  const bases = [fs.readFileSync(FILE), own(), ...[...files].sort().map(name => fs.readFileSync(name)), ...(more ? MORE.map(name => fs.readFileSync(path.join(FOLDER, name))).concat(around(), around(), around(), ...charts()) : [])].map(bytes => ({bytes, records: recordsOf(bytes)}));
+  const bases = basesOf(files, more);
   // one that does not open before it is damaged tests nothing
   for (const {bytes} of bases) await new ExcelJS.Workbook().xlsx.load(bytes);
   const result = {workbooks: 0, errors: 0, others: 0, bad: [], slowest: 0};
@@ -284,7 +287,7 @@ const fuzz = async (first, count, files = [], more = false) => {
   return result;
 };
 
-module.exports = fuzz;
+module.exports = Object.assign(fuzz, {basesOf, damage});
 
 if (require.main === module) {
   process.env.OXCEL_MAX_UNPACKED_MB = process.env.OXCEL_MAX_UNPACKED_MB || MAX_MB;

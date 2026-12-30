@@ -9,6 +9,23 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 /// how much XML one block may have, if a single row does not have more
 const FULL: usize = 1 << 22;
 
+/// How somebody reads
+#[derive(Clone, Copy)]
+pub struct Way {
+    /// for the cells
+    pub limits: Limits,
+    /// as `FULL`
+    pub full: usize,
+    /// if somebody asks for the crc of what was read
+    pub has_sum: bool,
+}
+
+const USUAL: Way = Way {
+    limits: LIMITS,
+    full: FULL,
+    has_sum: false,
+};
+
 /// XML that may wait for the end of a row or string. A longer one goes to the parser of ExcelJS
 const MOST: usize = 1 << 25;
 
@@ -43,6 +60,11 @@ pub struct Reader {
     /// there is no end of an item before this place in `xml`
     seen: usize,
     last_row: u32,
+    way: Way,
+    sum: crc32fast::Hasher,
+    size: usize,
+    /// if all the rows or strings came as such, up to their end
+    is_whole: bool,
 }
 
 const LIMITS: Limits = Limits {
@@ -57,6 +79,10 @@ const LIMITS: Limits = Limits {
 
 impl Reader {
     pub fn new(is_sheet: bool, is_stored: bool) -> Self {
+        Reader::with(is_sheet, is_stored, USUAL)
+    }
+
+    pub fn with(is_sheet: bool, is_stored: bool, way: Way) -> Self {
         Reader {
             is_sheet,
             inflate: (!is_stored).then(|| Decompress::new(false)),
@@ -64,7 +90,25 @@ impl Reader {
             xml: vec![],
             seen: 0,
             last_row: 0,
+            way,
+            sum: crc32fast::Hasher::new(),
+            size: 0,
+            is_whole: false,
         }
+    }
+
+    /// The crc and the size of all that was unpacked
+    pub fn sum(self) -> (u32, usize) {
+        (self.sum.finalize(), self.size)
+    }
+
+    /// The size of what was unpacked until now
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    pub fn is_whole(&self) -> bool {
+        self.is_whole
     }
 
     pub fn stop(&mut self) {
@@ -74,7 +118,12 @@ impl Reader {
     /// `input` without bytes says that there are no more
     pub fn read(&mut self, input: &[u8]) -> Result<Block> {
         let mut block = Block::default();
+        let before = self.xml.len();
         self.unpack(input, &mut block)?;
+        self.size += self.xml.len() - before;
+        if self.way.has_sum {
+            self.sum.update(&self.xml[before..]);
+        }
         if self.place == Place::Nowhere {
             self.xml.clear();
         }
@@ -101,8 +150,8 @@ impl Reader {
             return Ok(());
         };
         let start = inflate.total_in();
-        let full = self.xml.len() + FULL;
-        self.xml.reserve((input.len() * 8).min(FULL));
+        let full = self.xml.len() + self.way.full;
+        self.xml.reserve((input.len() * 8).min(self.way.full));
         loop {
             let used = (inflate.total_in() - start) as usize;
             let made = inflate.total_out();
@@ -120,7 +169,7 @@ impl Reader {
                 if self.xml.len() >= full {
                     return Ok(());
                 }
-                self.xml.reserve(1 << 18);
+                self.xml.reserve((1 << 18).min(self.way.full));
             } else if block.used == input.len() {
                 if input.is_empty() {
                     return Err(Fail::Error("unexpected end of file".into()));
@@ -203,7 +252,7 @@ impl Reader {
             if self.is_sheet {
                 let limits = Limits {
                     after: self.last_row,
-                    ..LIMITS
+                    ..self.way.limits
                 };
                 return read_rows(&self.xml[..to], limits).map(|sheet| block.sheet = Some(sheet));
             }
@@ -230,6 +279,7 @@ impl Reader {
         self.seen = self.xml.len();
         if is_last.is_some() {
             self.place = Place::Text;
+            self.is_whole = true;
         }
     }
 }

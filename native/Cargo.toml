@@ -8,6 +8,11 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+# The program that reads the rows of a file for lib/isolated
+[[bin]]
+name = "oxcel-rows"
+path = "src/rows/main.rs"
+
 [dependencies]
 crc32fast = "1"
 foldhash = "0.2"

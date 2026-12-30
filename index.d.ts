@@ -2188,6 +2188,10 @@ export interface ReadRowsOptions {
 	password?: string;
 	/** `plain`: the result of a formula, the text of a link, and null for an empty cell */
 	values?: 'plain';
+	/** `false`: only the first one of merged cells has the value, and a row with nothing else is not there. The default is `true` */
+	repeatMerged?: boolean;
+	/** `cells`: only the warnings about what is in the cells and the names of the sheets. The default is all */
+	warnings?: 'cells';
 	/** without it, a path that ends with .csv is a CSV, and all else is an Excel file */
 	format?: 'excel' | 'csv';
 	/**
