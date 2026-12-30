@@ -162,6 +162,13 @@ describe('reading', function() {
     await same(await wb.xlsx.writeBuffer());
   });
 
+  // the tags of all the rows come as one text, from many threads
+  it('gives the same height, level and style to each of many rows', async () => {
+    const tags = ['ht="20.5" customHeight="1"', 'outlineLevel="2"', 'x="ação 😀" ht="7" hidden="1"', '', 's="1" customFormat="1"', 'x="é" ht="9"'];
+    const rows = Array.from({length: 9000}, (_, i) => `<row r="${i + 1}" ${tags[(i * 7 + (i >> 8)) % 6]}><c r="A${i + 1}"><v>${i}</v></c></row>`);
+    await same(await file({data: rows.join('')}));
+  });
+
   it('gives the same limits', async () => {
     const files = ['fibonacci.xlsx', 'many-columns.xlsx'].map(name => fs.readFileSync(path.join(DATA, name)));
     for (const buffer of files) {

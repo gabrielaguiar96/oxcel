@@ -2,9 +2,15 @@
 use crate::kinds::*;
 use crate::pack::{Mark, Packer};
 use crate::zip::{self, Piece};
-use crate::WriteRowAttributes;
 use rayon::prelude::*;
 use std::collections::HashMap;
+
+pub struct RowAttributes<'a> {
+    pub row: u32,
+    pub before: &'a str,
+    pub middle: &'a str,
+    pub after: &'a str,
+}
 
 pub struct Sheet<'a> {
     pub head: &'a str,
@@ -12,7 +18,7 @@ pub struct Sheet<'a> {
     pub rows: &'a [u32],
     pub ends: &'a [u32],
     pub spans: &'a [u32],
-    pub attributes: &'a [WriteRowAttributes],
+    pub attributes: Vec<RowAttributes<'a>>,
     pub cols: &'a [u32],
     pub types: &'a [u8],
     pub values: &'a [f64],

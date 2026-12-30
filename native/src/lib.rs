@@ -121,10 +121,10 @@ impl From<read::Texts> for Texts {
     }
 }
 
-#[napi(object)]
-pub struct RowText {
-    pub row: u32,
-    pub text: String,
+#[napi(object, object_from_js = false)]
+pub struct ReadRowAttributes {
+    pub rows: Numbers<u32>,
+    pub texts: Texts,
 }
 
 #[napi(object)]
@@ -144,12 +144,12 @@ pub struct ReadSheet {
     pub count: u32,
     pub rows: Numbers<u32>,
     pub ends: Numbers<u32>,
-    pub attributes: Vec<RowText>,
     pub cols: Numbers<u32>,
     pub types: Numbers<u8>,
     pub values: Numbers<f64>,
     pub styles: Numbers<u32>,
     // nothing if there are none, as in most sheets: a file may have many small ones
+    pub attributes: Option<ReadRowAttributes>,
     pub strings: Option<Texts>,
     pub formulas: Option<Texts>,
     pub shares: Option<Shares>,
@@ -163,11 +163,10 @@ impl From<read::Sheet> for ReadSheet {
             count: s.cols.len() as u32,
             rows: shared.place(s.rows),
             ends: shared.place(s.ends),
-            attributes: s
-                .attributes
-                .into_iter()
-                .map(|(row, text)| RowText { row, text })
-                .collect(),
+            attributes: (!s.attributes.rows.is_empty()).then(|| ReadRowAttributes {
+                rows: shared.place(s.attributes.rows),
+                texts: Texts::with(s.attributes.texts, &shared),
+            }),
             cols: shared.place(s.cols),
             types: shared.place(s.types),
             values: shared.place(s.values),
@@ -300,6 +299,10 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
 #[napi]
 pub const TAKES_PIECES: bool = true;
 
+/// `write` takes the attributes of the rows as one text
+#[napi]
+pub const JOINS_ATTRIBUTES: bool = true;
+
 /// Many strings as one. Each one has `lengths[i]` UTF-16 units, and one more character after it
 /// that keeps the surrogates of two strings apart
 #[napi(object)]
@@ -339,12 +342,11 @@ impl JoinedTexts {
     }
 }
 
+/// Three texts for each of `rows`: what is before `spans`, after it, and at the end
 #[napi(object)]
 pub struct WriteRowAttributes {
-    pub row: u32,
-    pub before: String,
-    pub middle: String,
-    pub after: String,
+    pub rows: Uint32Array,
+    pub texts: JoinedTexts,
 }
 
 #[napi(object)]
@@ -373,7 +375,7 @@ pub struct WriteSheet {
     /// where its four numbers are in `places`, or the columns of its own
     pub place: Option<u32>,
     pub columns: Option<WriteColumns>,
-    pub attributes: Option<Vec<WriteRowAttributes>>,
+    pub attributes: Option<WriteRowAttributes>,
     // nothing if there are none, as in most sheets
     pub xml: Option<JoinedTexts>,
     pub strings: Option<JoinedTexts>,
@@ -420,7 +422,18 @@ impl WritePart {
                 rows: &columns.rows[rows.clone()],
                 ends: &columns.ends[rows.clone()],
                 spans: &columns.spans[rows.start * 2..rows.end * 2],
-                attributes: s.attributes.as_deref().unwrap_or(&[]),
+                attributes: s.attributes.as_ref().map_or_else(Vec::new, |all| {
+                    all.rows
+                        .iter()
+                        .zip(all.texts.list().chunks_exact(3))
+                        .map(|(row, texts)| write::RowAttributes {
+                            row: *row,
+                            before: texts[0],
+                            middle: texts[1],
+                            after: texts[2],
+                        })
+                        .collect()
+                }),
                 cols: &columns.cols[cells.clone()],
                 types: &columns.types[cells.clone()],
                 values: &columns.values[cells.clone()],

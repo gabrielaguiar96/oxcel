@@ -62,6 +62,18 @@ impl Texts {
         Ok(())
     }
 
+    /// all of them, before `cut`
+    #[allow(dead_code)] // only for oxcel-rows
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let (mut from, mut start) = (0, 0);
+        self.ends.iter().map(move |end| {
+            let to = from + bytes_of(&self.text.as_bytes()[from..], (end - start) as usize);
+            let text = &self.text[from..to];
+            (from, start) = (to, *end);
+            text
+        })
+    }
+
     fn append(&mut self, other: Texts) {
         self.text.push_str(&other.text);
         let at = self.at;
@@ -142,11 +154,18 @@ impl Shares {
     }
 }
 
+/// The tags of the rows that have more than a number: their places in `rows` of the sheet, and their texts
+#[derive(Default)]
+pub struct Tags {
+    pub rows: Vec<u32>,
+    pub texts: Texts,
+}
+
 #[derive(Default)]
 pub struct Sheet {
     pub rows: Vec<u32>,
     pub ends: Vec<u32>,
-    pub attributes: Vec<(u32, String)>,
+    pub attributes: Tags,
     pub cols: Vec<u32>,
     pub types: Vec<u8>,
     pub values: Vec<f64>,
@@ -617,7 +636,8 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
             last = number;
             cells_in_row = 0;
             if keep {
-                s.attributes.push((s.rows.len() as u32, lossy(tag)));
+                s.attributes.rows.push(s.rows.len() as u32);
+                s.attributes.texts.push(&text_of(tag));
             }
             s.rows.push(row);
             i = close + 1;
@@ -1062,8 +1082,8 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
         );
         all.rows.extend(part.rows);
         all.ends.extend(part.ends.iter().map(|end| end + cells));
-        all.attributes
-            .extend(part.attributes.into_iter().map(|(row, text)| (row + rows, text)));
+        all.attributes.rows.extend(part.attributes.rows.iter().map(|row| row + rows));
+        all.attributes.texts.append(part.attributes.texts);
         all.cols.extend(part.cols);
         all.types.extend(part.types);
         all.styles.extend(part.styles);
@@ -1266,6 +1286,7 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<File>> {
                     check_texts(sheet.xml.iter(), max)?;
                     sheet.strings.cut(max)?;
                     sheet.formulas.cut(max)?;
+                    sheet.attributes.texts.cut(max)?;
                 }
                 Content::Sheet(Box::new(file))
             } else if entry.name == "xl/sharedStrings.xml" {

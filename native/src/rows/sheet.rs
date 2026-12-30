@@ -88,7 +88,7 @@ impl<'a> Maker<'a> {
     /// Without the styles of the file, a row that has one needs a warning
     fn check_rows(&self, sheet: &read::Sheet) -> Result<()> {
         let has_style = |tag: &str| attribute(tag.trim_end_matches('/').as_bytes(), "s").map(|style| style.is_some_and(|style| style != "0"));
-        for (_, tag) in sheet.attributes.iter().filter(|_| self.looks.is_none()) {
+        for tag in sheet.attributes.texts.iter().filter(|_| self.looks.is_none()) {
             if has_style(tag)? {
                 return refuse("no styles");
             }
