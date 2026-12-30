@@ -2,7 +2,7 @@
 // and the columns have changed.
 const JSZip = require('jszip');
 const {build, check, chart, drawing, anchor, chartFrame, rels, types} = require('./package');
-const {THREAD, MAIN, SHEET, REL} = require('./everything');
+const {everything, THREAD, MAIN, SHEET, REL} = require('./everything');
 const {patch, fileOf, SHEET: SHEET1} = require('./edit-xml');
 const {load, write, all, loadAll, replace, features, sheetText, byType, only, MACROS} = require('./kept');
 
@@ -860,6 +860,126 @@ describe('a table of a file', function() {
     expect(only(file, /slicerCache\+xml/)).to.include('Slicer_Region');
     expect(byType(file, /queryTable/)).to.deep.equal([]);
     expect(features(wb)).to.include('slicers');
+  });
+
+  // Excel repairs the file if one of these is not right
+  describe('with a query', () => {
+    const look = async (change, more) => {
+      const wb = await loadAll(more);
+      const sheet = wb.getWorksheet('Data');
+      const table = sheet.getTable('Sales');
+      await change(table, sheet, wb);
+      const file = await write(wb);
+      const own = byType(file, /\.table\+xml/).map(file.text).find(text => text.includes('name="Sales"')) || '';
+      const columns = (own.match(/<tableColumn [^>]*>/g) || []).map(text =>
+        ['id', 'uniqueName', 'queryTableFieldId'].map(name => (new RegExp(` ${name}="([^"]*)"`).exec(text) || [])[1]).join()
+      );
+      const queries = byType(file, /queryTable\+xml/).map(file.text);
+      const [query = ''] = queries;
+      const fields = (query.match(/<queryTableField [^>]*>/g) || []).map(text => {
+        const [id, column] = ['id', 'tableColumnId'].map(name => new RegExp(` ${name}="(\\d+)"`).exec(text)[1]);
+        return `${id}${text.includes('dataBound="0"') ? '-' : '+'}${column}`;
+      });
+      const names = (file.text('xl/workbook.xml').match(/<definedName name="ExternalData_1"[^>]*>[^<]*/g) || []).map(text =>
+        text.replace(/^.*localSheetId="(\d+)".*>/, '$1 ').replace(/&apos;|\$/g, '')
+      );
+      return {wb, own, columns, query, queries, fields, names};
+    };
+    const FIELDS = ['1+3', '2+4', '3+5', '4-6'];
+
+    it('is as it was, and has the name of its data', async () => {
+      const {columns, fields, names, query} = await look(() => {});
+      expect(columns).to.deep.equal(['3,3,1', '4,4,2', '5,5,3', '6,6,4']);
+      expect(fields).to.deep.equal(FIELDS);
+      expect(query).to.equal(everything()['xl/queryTables/queryTable1.xml'][0]);
+      expect(names).to.deep.equal(['0 Data!A1:D4']);
+    });
+
+    it('gets new columns, that are not of the query', async () => {
+      const add = at => table => {
+        table.addColumn({name: 'New'}, [1, 2, 3], at);
+        table.commit();
+      };
+      const end = await look(add());
+      expect(end.columns[4]).to.equal('7,7,7');
+      expect(end.fields).to.deep.equal([...FIELDS, '7-7']);
+      expect(end.query).to.include(' nextId="8" unboundColumnsRight="1"').and.to.include('<queryTableFields count="5">');
+      expect(end.names).to.deep.equal(['0 Data!A1:D4']);
+      const start = await look(add(0));
+      expect(start.columns[0]).to.equal('7,7,7');
+      expect(start.fields).to.deep.equal(['7-7', ...FIELDS]);
+      expect(start.query).to.include(' nextId="8" unboundColumnsLeft="1"');
+      expect(start.names).to.deep.equal(['0 Data!B1:E4']);
+      const middle = await look(add(1));
+      expect(middle.fields).to.deep.equal(['1+3', '7-7', '2+4', '3+5', '4-6']);
+      expect(middle.query).not.to.include('unboundColumns');
+      expect(middle.names).to.deep.equal(['0 Data!A1:E4']);
+    });
+
+    it('loses columns, that do not come back with the next answer', async () => {
+      const sorted = parts => replace(parts, 'xl/queryTables/queryTable1.xml', '</queryTableFields>',
+        '</queryTableFields><queryTableDeletedFields count="1"><deletedField name="Old"/></queryTableDeletedFields><sortState ref="A2:C4"><sortCondition ref="B2:B4"/></sortState>');
+      const {columns, fields, query, names} = await look(table => {
+        table.removeColumns(1, 1);
+        table.commit();
+      }, sorted);
+      expect(columns).to.deep.equal(['3,3,1', '5,5,3', '6,6,4']);
+      expect(fields).to.deep.equal(['1+3', '3+5', '4-6']);
+      expect(query).to.include(
+        '</queryTableFields><queryTableDeletedFields count="2"><deletedField name="Old"/><deletedField name="Day"/></queryTableDeletedFields></queryTableRefresh>'
+      );
+      expect(names).to.deep.equal(['0 Data!A1:C4']);
+    });
+
+    it('has the name of its data if a program wrote none', async () => {
+      const {names} = await look(() => {}, parts => {
+        replace(parts, 'xl/workbook.xml', '<definedName name="ExternalData_1" localSheetId="0" hidden="1">Data!$A$1:$D$4</definedName>', '');
+      });
+      expect(names).to.deep.equal(['0 Data!A1:D4']);
+    });
+
+    it('has the name of its data where the data is', async () => {
+      const rows = await look(table => {
+        table.addRow(['x', new Date(), 1, 2]);
+        table.commit();
+      });
+      expect(rows.names).to.deep.equal(['0 Data!A1:D5']);
+      // the totals are not of the query
+      const totals = await look(table => {
+        table.totalsRow = true;
+        table.commit();
+      });
+      expect(totals.own).to.include('ref="A1:D5"');
+      expect(totals.names).to.deep.equal(['0 Data!A1:D4']);
+      const other = await look((table, sheet) => (sheet.name = 'Other one'));
+      expect(other.names).to.deep.equal(['0 Other one!A1:D4']);
+    });
+
+    it('is not connected without a column of the query', async () => {
+      const {wb, own, columns, queries} = await look(table => {
+        table.removeColumns(0, 3);
+        table.commit();
+      });
+      expect(queries).to.deep.equal([]);
+      expect(columns).to.deep.equal(['6,6,']);
+      expect(own).not.to.include('tableType');
+      expect(features(wb)).to.include('queryTables');
+    });
+
+    it('is another one in a copy of the sheet', async () => {
+      const {queries, names} = await look((table, sheet, wb) => (wb.addWorksheet('Copy').model = {...sheet.model, name: 'Copy'}));
+      expect(queries).to.have.length(2);
+      expect(names).to.have.length(2);
+      expect(names[1]).to.match(/ Copy!A1:D4$/);
+    });
+
+    it('gets names for its columns if a program wrote none', async () => {
+      const {columns} = await look(() => {}, parts => {
+        replace(parts, 'xl/tables/table1.xml', 'uniqueName="3" ', '');
+        replace(parts, 'xl/tables/table1.xml', 'uniqueName="4"', 'uniqueName="3"');
+      });
+      expect(columns).to.deep.equal(['3,New3,1', '4,3,2', '5,5,3', '6,6,4']);
+    });
   });
 });
 

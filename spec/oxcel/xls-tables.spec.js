@@ -422,12 +422,24 @@ const PRICES = {area: [1, 4, 1, 2], name: 'Prices', totals: 1, flags: FLAGS.filt
       const {xml, parts, warnings, saved} = await open([...CELLS, query(3), table(from)], {after});
       expect(warnings).to.deep.equal([]);
       expect(attributesOf(xml, 'table').tableType).to.equal('queryTable');
-      expect(xml).to.match(/<tableColumn id="7" name="Name"[^>]* queryTableFieldId="1"\/><tableColumn id="4" name="Price"[^>]* queryTableFieldId="2"\/>/);
+      expect(xml).to.match(
+        /<tableColumn id="7" name="Name"[^>]* queryTableFieldId="1" uniqueName="7"\/><tableColumn id="4" name="Price"[^>]* queryTableFieldId="2" uniqueName="4"\/>/
+      );
       expect(parts[QUERY]).to.include('<queryTableField id="1" name="a" tableColumnId="7"/><queryTableField id="2" name="b" tableColumnId="4"/>');
       expect(parts[PARTS[0]]).to.include('Target="../queryTables/queryTable1.xml"');
       expect(parts[PARTS[1]]).not.to.include('queryTable');
       const again = await partsOf(saved);
       [...PARTS, QUERY, 'xl/connections.xml', 'xl/tables/table1.xml'].forEach(name => expect(again[name], name).to.equal(parts[name]));
+    });
+
+    it('has its connection with the XML that a program put in the file', async () => {
+      const Workbook = X.stream({sheets: [{name: 'Sheet1', records: [...CELLS, query(3), table(from)]}], after});
+      const workbook = await load(X.container({Workbook, MsoDataStore: {one: {Item: Buffer.from('<a/>'), Properties: undefined}}}));
+      const parts = await partsOf(workbook);
+      const inBook = parts['xl/_rels/workbook.xml.rels'];
+      expect(inBook).to.include('Target="connections.xml"').and.to.include('Target="../customXml/item1.xml"');
+      expect(parts['xl/connections.xml']).to.include('<connection id="1"');
+      expect(parts['customXml/item1.xml']).to.equal('<a/>');
     });
 
     it('that is gone takes the query with it, and leaves the connection', async () => {
