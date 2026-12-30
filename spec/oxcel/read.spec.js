@@ -169,6 +169,17 @@ describe('reading', function() {
     await same(await file({data: rows.join('')}));
   });
 
+  // the strings that are more than a text come as one too
+  it('gives each of many cells its own string', async () => {
+    const strings = ['<t>ação 😀</t>', '<t>a_b é</t>', '<r><t>é </t></r><r><rPr><b/></rPr><t>😀</t></r>', '<t xml:space="preserve"> x </t>', '<r><rPr><i/></rPr><t>ß&amp;</t></r>'];
+    const list = Array.from({length: 9000}, (_, i) => `<si>${strings[(i * 3 + (i >> 9)) % 5].replace(/<\/t>/, `${i}</t>`)}</si>`);
+    const rows = list.map((_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="s"><v>${i}</v></c></row>`);
+    const bytes = await file({data: rows.join(''), strings: list.join('')});
+    await same(bytes);
+    const wb = await load(ExcelJS, bytes);
+    await same(await wb.xlsx.writeBuffer());
+  });
+
   it('gives the same limits', async () => {
     const files = ['fibonacci.xlsx', 'many-columns.xlsx'].map(name => fs.readFileSync(path.join(DATA, name)));
     for (const buffer of files) {

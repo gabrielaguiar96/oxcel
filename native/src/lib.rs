@@ -122,15 +122,19 @@ impl From<read::Texts> for Texts {
 }
 
 #[napi(object, object_from_js = false)]
-pub struct ReadRowAttributes {
-    pub rows: Numbers<u32>,
+pub struct Placed {
+    pub places: Numbers<u32>,
     pub texts: Texts,
 }
 
-#[napi(object)]
-pub struct IndexText {
-    pub index: u32,
-    pub text: String,
+impl Placed {
+    /// nothing if there are none
+    fn with(all: read::Placed, shared: &Rc<Shared>) -> Option<Self> {
+        (!all.places.is_empty()).then(|| Placed {
+            places: shared.place(all.places),
+            texts: Texts::with(all.texts, shared),
+        })
+    }
 }
 
 #[napi(object, object_from_js = false)]
@@ -149,11 +153,11 @@ pub struct ReadSheet {
     pub values: Numbers<f64>,
     pub styles: Numbers<u32>,
     // nothing if there are none, as in most sheets: a file may have many small ones
-    pub attributes: Option<ReadRowAttributes>,
+    pub attributes: Option<Placed>,
     pub strings: Option<Texts>,
     pub formulas: Option<Texts>,
     pub shares: Option<Shares>,
-    pub xml: Vec<String>,
+    pub xml: Option<Texts>,
 }
 
 impl From<read::Sheet> for ReadSheet {
@@ -163,10 +167,7 @@ impl From<read::Sheet> for ReadSheet {
             count: s.cols.len() as u32,
             rows: shared.place(s.rows),
             ends: shared.place(s.ends),
-            attributes: (!s.attributes.rows.is_empty()).then(|| ReadRowAttributes {
-                rows: shared.place(s.attributes.rows),
-                texts: Texts::with(s.attributes.texts, &shared),
-            }),
+            attributes: Placed::with(s.attributes, &shared),
             cols: shared.place(s.cols),
             types: shared.place(s.types),
             values: shared.place(s.values),
@@ -177,7 +178,7 @@ impl From<read::Sheet> for ReadSheet {
                 data: shared.place(s.shares.data),
                 names: s.shares.names,
             }),
-            xml: s.xml,
+            xml: (!s.xml.ends.is_empty()).then(|| Texts::with(s.xml, &shared)),
         }
     }
 }
@@ -190,7 +191,7 @@ pub struct ReadEntry {
     pub tail: Option<String>,
     pub sheet: Option<ReadSheet>,
     pub strings: Option<Texts>,
-    pub xml: Option<Vec<IndexText>>,
+    pub xml: Option<Placed>,
     /// true, or nothing
     pub is_changed: Option<bool>,
     /// the crc of a picture
@@ -233,13 +234,7 @@ fn to_entry(file: read::File) -> ReadEntry {
             entry.head = Some(strings.head);
             entry.tail = Some(strings.tail);
             entry.strings = Some(strings.strings.into());
-            entry.xml = Some(
-                strings
-                    .xml
-                    .into_iter()
-                    .map(|(index, text)| IndexText { index, text })
-                    .collect(),
-            );
+            entry.xml = Placed::with(strings.xml, &Rc::default());
         }
         read::Content::Sheet(file) => {
             let file = *file;
@@ -299,9 +294,9 @@ pub fn read(input: &[u8], limits: ReadLimits) -> AsyncTask<ReadTask> {
 #[napi]
 pub const TAKES_PIECES: bool = true;
 
-/// `write` takes the attributes of the rows as one text
+/// `write` takes the attributes of the rows, and the strings with fonts, as one text
 #[napi]
-pub const JOINS_ATTRIBUTES: bool = true;
+pub const JOINS_ALL: bool = true;
 
 /// Many strings as one. Each one has `lengths[i]` UTF-16 units, and one more character after it
 /// that keeps the surrogates of two strings apart
@@ -382,12 +377,19 @@ pub struct WriteSheet {
     pub formulas: Option<JoinedTexts>,
 }
 
+/// The XML of the strings with fonts, and which ones of the list these are
+#[napi(object)]
+pub struct WriteRich {
+    pub places: Uint32Array,
+    pub texts: JoinedTexts,
+}
+
 #[napi(object)]
 pub struct WriteStrings {
     pub count: u32,
     pub has_repeats: bool,
     pub list: JoinedTexts,
-    pub rich: Vec<IndexText>,
+    pub rich: Option<WriteRich>,
 }
 
 #[napi(object)]
@@ -449,11 +451,9 @@ impl WritePart {
                 pieces: [&s.list.text].into_iter().chain(s.list.more.iter().flatten()).map(String::as_str).collect(),
                 has_repeats: s.has_repeats,
                 list: s.list.list(),
-                rich: s
-                    .rich
-                    .iter()
-                    .map(|x| (x.index as usize, x.text.as_str()))
-                    .collect(),
+                rich: s.rich.as_ref().map_or_else(Vec::new, |all| {
+                    all.places.iter().map(|place| *place as usize).zip(all.texts.list()).collect()
+                }),
             });
         }
         write::Data::Bytes(match (&self.text, &self.bytes) {
@@ -575,7 +575,7 @@ pub struct Block {
     pub before: Option<Bytes>,
     pub sheet: Option<ReadSheet>,
     pub strings: Option<Texts>,
-    pub xml: Option<Vec<IndexText>>,
+    pub xml: Option<Placed>,
     pub after: Option<Bytes>,
 }
 
@@ -609,13 +609,7 @@ impl Task for BlockTask {
             after: bytes(block.after),
         };
         if let Some(strings) = block.strings {
-            out.xml = Some(
-                strings
-                    .xml
-                    .into_iter()
-                    .map(|(index, text)| IndexText { index, text })
-                    .collect(),
-            );
+            out.xml = Placed::with(strings.xml, &Rc::default());
             out.strings = Some(strings.strings.into());
         }
         Ok(out)
