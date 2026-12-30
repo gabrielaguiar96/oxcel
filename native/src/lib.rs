@@ -8,6 +8,7 @@ mod pack;
 mod read;
 mod stream;
 mod system;
+mod text;
 mod write;
 mod xls;
 mod xls_api;
@@ -38,13 +39,14 @@ mod zip;
 
 use kinds::Fail;
 use napi::bindgen_prelude::*;
-use napi::{Env, Task};
+use napi::{sys, Env, Task};
 use napi_derive::napi;
 use own::{Bytes, Numbers, Shared};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use text::Text;
 
 /// lib/engine/native.js looks for these
 const REFUSED: &str = "REFUSED ";
@@ -298,20 +300,26 @@ pub const TAKES_PIECES: bool = true;
 #[napi]
 pub const JOINS_ALL: bool = true;
 
+/// For Bun: see text.rs
+#[napi]
+pub fn makes_bytes_fast() {
+    text::makes_bytes_fast();
+}
+
 /// Many strings as one. Each one has `lengths[i]` UTF-16 units, and one more character after it
 /// that keeps the surrogates of two strings apart
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct JoinedTexts {
-    pub text: String,
+    pub text: Text,
     /// what comes after `text`, in as many pieces as the caller likes. None of them ends in the middle of a string
-    pub more: Option<Vec<String>>,
+    pub more: Option<Vec<Text>>,
     pub lengths: Uint32Array,
 }
 
 impl JoinedTexts {
     fn list(&self) -> Vec<&str> {
         let mut more = self.more.iter().flatten();
-        let (mut text, mut at) = (self.text.as_str(), 0);
+        let (mut text, mut at) = (&*self.text, 0);
         let is_ascii = |byte: u8| byte.is_ascii();
         let mut ascii = write::Good::new(text, is_ascii);
         self.lengths
@@ -319,7 +327,7 @@ impl JoinedTexts {
             .map(|length| {
                 // there is a character after each string, so this is the end of a piece
                 if at == text.len() {
-                    text = more.next().map_or("", String::as_str);
+                    text = more.next().map_or("", |text| text);
                     ascii = write::Good::new(text, is_ascii);
                     at = 0;
                 }
@@ -338,7 +346,7 @@ impl JoinedTexts {
 }
 
 /// Three texts for each of `rows`: what is before `spans`, after it, and at the end
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct WriteRowAttributes {
     pub rows: Uint32Array,
     pub texts: JoinedTexts,
@@ -363,10 +371,10 @@ pub struct WriteBlock {
     pub places: Uint32Array,
 }
 
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct WriteSheet {
-    pub head: String,
-    pub tail: String,
+    pub head: Text,
+    pub tail: Text,
     /// where its four numbers are in `places`, or the columns of its own
     pub place: Option<u32>,
     pub columns: Option<WriteColumns>,
@@ -378,13 +386,13 @@ pub struct WriteSheet {
 }
 
 /// The XML of the strings with fonts, and which ones of the list these are
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct WriteRich {
     pub places: Uint32Array,
     pub texts: JoinedTexts,
 }
 
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct WriteStrings {
     pub count: u32,
     pub has_repeats: bool,
@@ -392,13 +400,41 @@ pub struct WriteStrings {
     pub rich: Option<WriteRich>,
 }
 
-#[napi(object)]
+/// On the heap, for what few of many things have. A workbook with pictures is hundreds of parts, and only some of them
+/// are sheets: with a sheet in each `WritePart`, the memory for all of them came from the system again each time
+pub struct Rare<T>(Box<T>);
+
+impl<T> std::ops::Deref for Rare<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: TypeName> TypeName for Rare<T> {
+    fn type_name() -> &'static str {
+        T::type_name()
+    }
+    fn value_type() -> ValueType {
+        T::value_type()
+    }
+}
+
+impl<T: FromNapiValue> ValidateNapiValue for Rare<T> where T: TypeName {}
+
+impl<T: FromNapiValue> FromNapiValue for Rare<T> {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        T::from_napi_value(env, value).map(|value| Rare(Box::new(value)))
+    }
+}
+
+#[napi(object, object_to_js = false)]
 pub struct WritePart {
     pub name: String,
-    pub text: Option<String>,
+    pub text: Option<Text>,
     pub bytes: Option<Buffer>,
-    pub sheet: Option<WriteSheet>,
-    pub strings: Option<WriteStrings>,
+    pub sheet: Option<Rare<WriteSheet>>,
+    pub strings: Option<Rare<WriteStrings>>,
 }
 
 pub struct WriteTask {
@@ -448,7 +484,7 @@ impl WritePart {
         if let Some(s) = &self.strings {
             return write::Data::Strings(write::Strings {
                 count: s.count,
-                pieces: [&s.list.text].into_iter().chain(s.list.more.iter().flatten()).map(String::as_str).collect(),
+                pieces: [&s.list.text].into_iter().chain(s.list.more.iter().flatten()).map(|text| &**text).collect(),
                 has_repeats: s.has_repeats,
                 list: s.list.list(),
                 rich: s.rich.as_ref().map_or_else(Vec::new, |all| {
