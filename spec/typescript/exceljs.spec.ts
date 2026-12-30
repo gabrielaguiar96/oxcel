@@ -1,5 +1,3 @@
-import 'regenerator-runtime/runtime';
-
 import { PassThrough } from 'stream';
 import { expect } from 'chai';
 import * as ExcelJS from '../../index';

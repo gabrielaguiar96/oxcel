@@ -242,7 +242,7 @@ describe('Files of other programs', () => {
         wb.addWorksheet('Two');
         wb.addWorksheet('Three');
       });
-      const warn = console.warn; // eslint-disable-line no-console
+      const {warn} = console;
       const warnings = [];
       console.warn = text => warnings.push(text); // eslint-disable-line no-console
       try {

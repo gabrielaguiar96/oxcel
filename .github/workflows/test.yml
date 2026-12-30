@@ -7,11 +7,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # of grunt-contrib-jasmine. Nothing here needs a browser
-  PUPPETEER_SKIP_DOWNLOAD: 'true'
-  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
-
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
@@ -79,4 +74,6 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm install --no-save --no-audit --no-fund workerd@1.20261217.1
       - run: npm run build
+      - run: npm run test:browser
+      - run: npm run test:dist
       - run: node scripts/try-workers.js

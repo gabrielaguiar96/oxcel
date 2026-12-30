@@ -7,11 +7,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # of grunt-contrib-jasmine. Nothing here needs a browser
-  PUPPETEER_SKIP_DOWNLOAD: 'true'
-  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
-
 concurrency:
   group: packages-${{ github.ref }}
   cancel-in-progress: true

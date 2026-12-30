@@ -1,8 +1,7 @@
-// The `crypto` of Node for the files in dist/. The one of browserify has every cipher and signature, and was a quarter of
+// The `crypto` of Node for the files in dist/. The package crypto-browserify has every cipher and signature, and was a quarter of
 // these files. A workbook needs the hash of a password, AES if the whole file has one, and random bytes.
 // The browser has these too, but gives them later: with 100,000 in a row, that takes much longer. And a page without
 // https does not get them
-/* eslint-disable max-classes-per-file, no-bitwise, no-mixed-operators */
 
 // The constants of FIPS 180-4, 64 bits each
 const wordsOf = hex => Int32Array.from(hex.match(/.{8}/g), word => parseInt(word, 16));

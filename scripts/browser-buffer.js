@@ -1,6 +1,6 @@
-// The `buffer` of Node for the files in dist/. The one of browserify goes through a text or its bytes one by one in
+// The `buffer` of Node for the files in dist/. The package with this name goes through a text or its bytes one by one in
 // JavaScript. A browser has faster ways, and the JavaScript engine (lib/engine) needs two methods that only Node has
-const buffer = require('buffer/'); // eslint-disable-line node/no-extraneous-require,import/no-extraneous-dependencies
+const buffer = require('buffer/');
 
 const {Buffer: Bytes} = buffer;
 const {prototype} = Bytes;
