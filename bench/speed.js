@@ -4,8 +4,8 @@
 // base and head are commits, or folders that already have a binary. Both run the cases of this
 // folder, one process at a time, and change who goes first.
 // --release is for the last release against the next one: more rounds and laps find smaller losses.
-// SPEED_CASES=links,notes measures only these, and SPEED_PART=2/4 the second of 4 parts of the programs without
-// `read`, that has many files: SPEED_PART=read is only that.
+// SPEED_CASES=links,notes measures only these, and SPEED_PART=2/4 the second of 4 parts of the programs. With --release
+// `read` is in none of them, because it has many files: SPEED_PART=read is only that.
 // On Linux, BENCH_PREFIX="taskset -c 1" keeps it on one core.
 const {execFileSync} = require('child_process');
 const fs = require('fs');
@@ -109,7 +109,7 @@ const isLoss = step => !/^lap | (2-3|3\+|6-10)$/.test(step);
 
 // A time is slower if the middle pair is over the limit, and head loses in this many of the pairs. What
 // looks slower is measured again, with more pairs: of so many steps, some look slower by chance, but
-// not two times. The numbers come from the same commit on both sides, on 4 machines of GitHub with
+// not two times. This second time ends for a program when no more pairs could make a loss of it. The numbers come from the same commit on both sides, on 4 machines of GitHub with
 // Node and 4 with Bun: about 1 in 100 runs without a change fails. Bun goes up and down more, so it
 // finds less of the small losses. These machines do not count instructions: all is time.
 // ofSize are the pairs for each of SIZES.
@@ -210,6 +210,16 @@ const shiftedLook = (runs, step, {limit}) => {
   return {shifts, over, change: mean(shifts), forgiven: mean(shifts) <= limit};
 };
 
+// Can the pairs that are left not make a loss of this step any more? A loss needs `lost` of all the pairs, and a middle
+// one over the limit. So when head won too many of them, or half are inside the limit, more pairs change nothing: the
+// answer is the one that all of them would give. changes: those of the pairs so far, of `rounds` in the end
+const cannotLose = (changes, rounds, {limit, pairs, lost: most}) => {
+  const lost = Math.ceil((most * rounds) / pairs);
+  const won = changes.filter(change => !(change > 0)).length;
+  const inside = changes.filter(change => !(change > limit)).length;
+  return won > rounds - lost || inside * 2 > rounds;
+};
+
 const meanNote = sizes => (sizes > 1 ? `  mean of ${sizes} sizes` : '');
 
 const main = () => {
@@ -225,9 +235,11 @@ const main = () => {
   const all = [...cases, ...many, ...edits, 'small'];
   const names = all
     .filter(program => !SPEED_CASES || SPEED_CASES.split(',').includes(caseOf(program)))
-    .filter(program => SPEED_PART === '1/1' || (program === 'read') === (SPEED_PART === 'read'))
+    .filter(program => !release || SPEED_PART === '1/1' || (program === 'read') === (SPEED_PART === 'read'))
     .filter((_, i) => SPEED_PART === 'read' || i % parts === part - 1);
   if (SPEED_CASES && !names.length) throw new Error(`There is no case ${SPEED_CASES}. Give the name before the "-", as links`);
+  const processor = os.cpus()[0].model.trim();
+  console.log(`On ${processor}: ${names.join(' ')}`);
   const sides = {base: checkout(base), head: checkout(head)};
   const one = (side, program, laps, {isEmptied, shift = 0} = {}) => {
     const [name, size = 1] = program.split('@');
@@ -259,12 +271,20 @@ const main = () => {
     const order = k % 2 ? ['head', 'base'] : ['base', 'head'];
     return Object.fromEntries(order.map(side => [side, JSON.parse(one(side, program, laps, how))]));
   };
-  // all the cases in each round, so that a slow minute of the machine is not of one case
-  const measure = (list, rule, how = {}) => {
+  // all the cases in each round, so that a slow minute of the machine is not of one case.
+  // suspects: only these steps can be a loss. A program without one that still can does not run again
+  const measure = (list, rule, {suspects, ...how} = {}) => {
     const samples = Object.fromEntries(list.flatMap(programsOf).map(program => [program, []]));
-    const isEnough = (program, k) => program.includes('@') && k >= rule.ofSize;
+    const roundsOf = name => (programsOf(name).length > 1 ? rule.ofSize : rule.pairs);
+    const isOpen = name => {
+      if (!suspects || !samples[programsOf(name)[0]].length) return true;
+      const each = programsOf(name).map(program => changesOf(samples[program]));
+      const soFar = each.length > 1 ? meanOf(each) : each[0];
+      return suspects.some(row => row.name === name && !cannotLose(soFar[row.step].changes, roundsOf(name), rule));
+    };
     for (let k = 0; k < rule.pairs; k++) {
-      Object.keys(samples).forEach(program => isEnough(program, k) || samples[program].push(pair(program, k, how)));
+      const open = list.filter(name => k < roundsOf(name) && isOpen(name));
+      open.flatMap(programsOf).forEach(program => samples[program].push(pair(program, k, how)));
     }
     const rows = compare(samples, rule, losesBreaks ? isComparable : undefined);
     // the last time is only for the warm steps
@@ -289,7 +309,7 @@ const main = () => {
   let slower = [];
   if (slow.length) {
     console.log('\nThe slower ones again:');
-    results.push(measure([...new Set(slow.map(({name}) => name))], sure));
+    results.push(measure([...new Set(slow.map(({name}) => name))], sure, {suspects: slow}));
     slower = results[1].slow.filter(({name, step}) => slow.some(row => row.name === name && row.step === step));
   }
   const warm = [...new Set(slower.filter(({step}) => isWarm(step)).map(({name}) => name))];
@@ -314,8 +334,7 @@ const main = () => {
     );
   }
   if (output) {
-    const cpu = os.cpus()[0].model.trim();
-    fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu, results: results.map(({samples}) => samples), shifted}));
+    fs.writeFileSync(output, JSON.stringify({base, head, runtime, cpu: processor, results: results.map(({samples}) => samples), shifted}));
   }
   const percent = ({change, lost, pairs}) => `${(change * 100).toFixed(1)}% (${lost} of ${pairs})`;
   const ofMean = row => percent({...row, change: row.mean});
@@ -336,4 +355,4 @@ const main = () => {
 };
 
 if (require.main === module) main();
-module.exports = {RULES, compare, isComparable, lastLook, shiftedLook};
+module.exports = {RULES, cannotLose, compare, isComparable, lastLook, shiftedLook};

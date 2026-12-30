@@ -1,7 +1,7 @@
 # Is a pull request slower than main? Both do the same work on the same machine, by turns.
 # Before each release it must run by hand against the last one, because many small losses do not show in
 # any of the pull requests: gh workflow run speed.yml -f base=v0.2.0
-# By hand it has more rounds, more laps and a lower limit (bench/speed.js), and 5 machines for each runtime:
+# By hand it has more rounds, more laps and a lower limit (bench/speed.js), and 9 machines for each runtime:
 # one only for `read`, that has files of 13 sizes.
 name: Speed
 on:
@@ -26,7 +26,8 @@ env:
   BENCH_PREFIX: taskset -c 1
 
 concurrency:
-  group: speed-${{ github.ref }}
+  # by hand, one with other cases does not stop this one
+  group: speed-${{ github.ref }}-${{ inputs.base }}-${{ inputs.cases }}
   cancel-in-progress: true
 
 jobs:
@@ -35,8 +36,8 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [node, bun]
-        part: ${{ fromJSON(inputs.base && !inputs.cases && '[1, 2, 3, 4, "read"]' || '[1]') }}
-    name: speed (${{ matrix.runtime }}${{ inputs.base && (inputs.cases && format(', {0}', inputs.cases) || matrix.part == 'read' && ', read' || format(', {0} of 4', matrix.part)) }})
+        part: ${{ fromJSON(inputs.cases && '["1/1"]' || inputs.base && '["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8", "read"]' || '["1/2", "2/2"]') }}
+    name: speed (${{ matrix.runtime }}, ${{ inputs.cases || matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.base && 350 || 60 }}
     steps:
@@ -54,11 +55,12 @@ jobs:
         env:
           BASE: ${{ inputs.base || 'HEAD^1' }}
           RELEASE: ${{ inputs.base && '--release' }}
-          SPEED_PART: ${{ inputs.base && !inputs.cases && (matrix.part == 'read' && 'read' || format('{0}/4', matrix.part)) || '1/1' }}
+          SPEED_PART: ${{ matrix.part }}
           SPEED_CASES: ${{ inputs.cases }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: speed-${{ matrix.runtime }}${{ inputs.base && format('-{0}', matrix.part) }}
+          # a name cannot have the / of 1/8
+          name: speed-${{ matrix.runtime }}-${{ strategy.job-index }}
           path: speed.json
           retention-days: 30

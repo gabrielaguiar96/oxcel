@@ -22,7 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runtime: node, engines: 'rust,js,legacy'}
+          - {runtime: node, engines: rust}
+          - {runtime: node, engines: 'js,legacy'}
           - {runtime: bun, engines: 'auto,rust'}
     name: ${{ matrix.runtime }} (${{ matrix.engines }})
     runs-on: ubuntu-latest
@@ -36,7 +37,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
       - run: npm install --no-audit --no-fund
       - name: Types
-        if: matrix.runtime == 'node'
+        if: matrix.runtime == 'node' && matrix.engines == 'rust'
         run: npx --no-install tsc --noEmit --target es2019 --moduleResolution node --types node index.d.ts
       - run: npm run build:native
       - run: node scripts/test.js ${{ matrix.engines }} ${{ matrix.runtime }}
