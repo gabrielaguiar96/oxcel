@@ -19,7 +19,7 @@ pub struct Sheet<'a> {
     pub ends: &'a [u32],
     pub spans: &'a [u32],
     pub attributes: Vec<RowAttributes<'a>>,
-    pub cols: &'a [u32],
+    pub cols: &'a [u16],
     pub types: &'a [u8],
     pub values: &'a [f64],
     pub styles: &'a [u32],
@@ -319,7 +319,7 @@ impl Sheet<'_> {
         if self.rows.is_empty() {
             return vec![packing.pack([self.head, self.tail].concat().into_bytes(), true, true)];
         }
-        let max_col = self.cols.iter().max().copied().unwrap_or(0);
+        let max_col = self.cols.iter().max().copied().unwrap_or(0) as u32;
         let max_style = self.styles.iter().max().copied().unwrap_or(0);
         let common = Common {
             opens: (0..=max_col)
@@ -449,7 +449,7 @@ impl Sheet<'_> {
         for i in cursor.cell..self.ends[r] as usize {
             let (kind, value) = (self.types[i], self.values[i]);
             let mut mark = Mark {
-                col: self.cols[i],
+                col: self.cols[i] as u32,
                 number: out.len(),
                 more: 0,
                 value: 0,

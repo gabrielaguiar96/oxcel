@@ -39,9 +39,10 @@ mod zip;
 
 use kinds::Fail;
 use napi::bindgen_prelude::*;
-use napi::{sys, Env, Task};
+use napi::{check_status, sys, Env, Task};
 use napi_derive::napi;
 use own::{Bytes, Numbers, Shared};
+use std::ffi::CStr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -357,7 +358,7 @@ pub struct WriteColumns {
     pub rows: Uint32Array,
     pub ends: Uint32Array,
     pub spans: Uint32Array,
-    pub cols: Uint32Array,
+    pub cols: Uint16Array,
     pub types: Uint8Array,
     pub values: Float64Array,
     pub styles: Uint32Array,
@@ -428,13 +429,50 @@ impl<T: FromNapiValue> FromNapiValue for Rare<T> {
     }
 }
 
-#[napi(object, object_to_js = false)]
+/// `text` or `bytes` or `sheet` or `strings`
 pub struct WritePart {
     pub name: String,
     pub text: Option<Text>,
     pub bytes: Option<Buffer>,
     pub sheet: Option<Rare<WriteSheet>>,
     pub strings: Option<Rare<WriteStrings>>,
+}
+
+impl TypeName for WritePart {
+    fn type_name() -> &'static str {
+        "WritePart"
+    }
+    fn value_type() -> ValueType {
+        ValueType::Object
+    }
+}
+
+impl ValidateNapiValue for WritePart {}
+
+/// A part has only one content, so after that nobody looks for the others: a workbook with pictures is hundreds of
+/// parts, and to ask an object for a property that it does not have takes time too
+impl FromNapiValue for WritePart {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        let get = |name: &CStr| {
+            let mut found = std::ptr::null_mut();
+            check_status!(sys::napi_get_named_property(env, value, name.as_ptr(), &mut found)).map(|()| found)
+        };
+        let mut part = WritePart {
+            name: Text::from_napi_value(env, get(c"name")?)?.0,
+            text: Option::from_napi_value(env, get(c"text")?)?,
+            bytes: None,
+            sheet: None,
+            strings: None,
+        };
+        if part.text.is_none() {
+            part.bytes = Option::from_napi_value(env, get(c"bytes")?)?;
+        }
+        if part.text.is_none() && part.bytes.is_none() {
+            part.sheet = Option::from_napi_value(env, get(c"sheet")?)?;
+            part.strings = Option::from_napi_value(env, get(c"strings")?)?;
+        }
+        Ok(part)
+    }
 }
 
 pub struct WriteTask {
