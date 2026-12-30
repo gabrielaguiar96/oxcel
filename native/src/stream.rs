@@ -98,15 +98,18 @@ impl Reader {
     }
 
     /// The crc and the size of all that was unpacked
+    #[allow(dead_code)] // only for oxcel-rows
     pub fn sum(self) -> (u32, usize) {
         (self.sum.finalize(), self.size)
     }
 
     /// The size of what was unpacked until now
+    #[allow(dead_code)] // only for oxcel-rows
     pub fn size(&self) -> usize {
         self.size
     }
 
+    #[allow(dead_code)] // only for oxcel-rows
     pub fn is_whole(&self) -> bool {
         self.is_whole
     }

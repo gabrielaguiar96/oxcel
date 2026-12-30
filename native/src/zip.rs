@@ -138,6 +138,7 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry<'_>>> {
 
 impl<'a> Entry<'a> {
     /// The bytes in the zip, and if they are not compressed
+    #[allow(dead_code)] // only for oxcel-rows
     pub fn packed(&self) -> (&'a [u8], bool) {
         (self.data, self.stored)
     }

@@ -50,6 +50,7 @@ const MERGED_CELL_SIZE: usize = 200;
 const LINK_SIZE: usize = 200;
 const SHEET_SIZE: usize = 64 << 10;
 
+#[allow(dead_code)] // `dates` and `lost` are only for oxcel-rows
 pub struct Workbook {
     pub meta: String,
     pub strings: Texts,
@@ -84,6 +85,7 @@ pub struct Dates {
     pub of_styles: Vec<u16>,
 }
 
+#[allow(dead_code)] // what `meta` says too is only for oxcel-rows
 pub struct Sheet {
     /// as in `SheetName`
     pub kind: u8,
