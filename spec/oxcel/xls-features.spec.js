@@ -687,6 +687,10 @@ describe('what an .xls has around its cells', () => {
       // without the data of a printer the copies mean nothing
       const plainOne = await pageOf(2 | 4 | 512, 3);
       expect(plainOne).to.include({cellComments: 'None', errors: 'displayed'}).and.not.have.property('copies');
+      // Excel does not open an .xlsx with these
+      expect(await pageOf(2, 48911)).to.not.have.property('copies');
+      const scaleOf = async scale => (await save([X.number(0, 0, 1), record(0xa1, u16(9, scale, 1, 1, 1, 2, 600, 600), f64(0.5), f64(0.5), u16(1))])).sheet.pageSetup.scale;
+      expect([await scaleOf(9), await scaleOf(10), await scaleOf(400), await scaleOf(401)]).to.deep.equal([100, 10, 400, 100]);
       const {xml} = await save([X.number(0, 0, 1), setup(2 | 32 | 512 | (2 << 10), 2)]);
       expect(find(xml, 'pageSetup')).to.match(/ cellComments="atEnd" errors="dash".* copies="2"/);
     });

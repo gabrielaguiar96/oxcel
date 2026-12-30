@@ -519,4 +519,29 @@ const PRICES = {area: [1, 4, 1, 2], name: 'Prices', totals: 1, flags: FLAGS.filt
       await isLost([table({...PRICES, area: [4, 1, 1, 2]})]);
     });
   });
+
+  it('the style that new tables get', async () => {
+    const wide = text => Buffer.from(text, 'utf16le');
+    const dataOf = (table_, pivot) => Buffer.concat([
+      u16(0x88e, 0), Buffer.alloc(8), u32(144), u16(table_.length, pivot.length), wide(table_), wide(pivot),
+    ]);
+    const newStyles = (table_, pivot) => record(0x88e, dataOf(table_, pivot));
+    const styleOf = async (...globals) => {
+      const {parts, saved, warnings} = await open(CELLS, {globals});
+      expect(warnings).to.deep.equal([]);
+      const [found] = /<tableStyles[^>]*>/.exec(parts['xl/styles.xml']);
+      expect((await partsOf(saved))['xl/styles.xml']).to.include(found);
+      return /defaultTableStyle="(\w+)" defaultPivotStyle="(\w+)"/.exec(found).slice(1);
+    };
+    const USUAL = ['TableStyleMedium2', 'PivotStyleLight16'];
+    expect(await styleOf(newStyles('TableStyleMedium9', 'PivotStyleDark3'))).to.deep.equal(['TableStyleMedium9', 'PivotStyleDark3']);
+    expect(await styleOf(newStyles(...USUAL))).to.deep.equal(USUAL);
+    expect(await styleOf()).to.deep.equal(USUAL);
+    // one that a user made is not read, and Excel repairs a file with a name that it does not find
+    expect(await styleOf(newStyles('Mine', 'PivotStyleDark3'))).to.deep.equal(USUAL);
+    // a name that is cut
+    const whole = dataOf('TableStyleMedium9', 'PivotStyleDark3');
+    // eslint-disable-next-line no-await-in-loop
+    for (let size = 0; size < whole.length; size += 7) expect(await styleOf(record(0x88e, whole.subarray(0, size)))).to.deep.equal(USUAL);
+  });
 });
