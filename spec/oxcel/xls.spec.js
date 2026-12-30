@@ -431,6 +431,14 @@ describe('the .xls of Excel 97 to 2003', () => {
       });
     });
 
+    it('leaves out the end of a number format that is cut, for Excel repairs a file with it', async () => {
+      const list = {'0 _': '0 ', '#,##0;-* "-" _D_': '#,##0;-* "-" _D', '0*': '0', '0;[Re': '0', '0.0_)': '0.0_)'};
+      const texts = Object.keys(list);
+      const globals = [X.font('Arial'), ...texts.map((text, i) => X.format(164 + i, text)), ...texts.map((text, i) => X.xf({format: 164 + i}))];
+      const sheet = await sheetOf(texts.map((text, i) => X.number(i, 0, 1, i)), {globals});
+      expect(texts.map((text, i) => sheet.getCell(i + 1, 1).numFmt)).to.deep.equal(Object.values(list));
+    });
+
     it('reads a number format with one character less than it says', async () => {
       const cut = record(0x41e, u16(164), u16(6, 0).subarray(0, 3), Buffer.from('0.000'));
       const sheet = await sheetOf([X.number(0, 0, 1)], {globals: [X.font('Arial'), cut, X.xf({format: 164})]});
@@ -768,6 +776,13 @@ describe('the .xls of Excel 97 to 2003', () => {
         const [sheet] = workbook.worksheets;
         expect(sheet.getCell('A1').formula).to.equal('_my_tax');
         expect(sheet.getCell('D1').hyperlink).to.equal('#_my_tax');
+      });
+
+      it('names with a sign that Excel does not take in an .xlsx, or not at the start', async () => {
+        const olds = ['a»b', 'Marca®', '100€', '÷a', 'a°½', '٣a', 'a٣', 'ação', '하나', 'a←b', '😀'];
+        const workbook = await load(X.file([X.number(0, 0, 1)], {after: [...own, ...olds.map((text, i) => name(text, place(i)))]}));
+        const news = ['a_b', 'Marca_', '_100€', '÷a', 'a°½', '_٣a', 'a٣', 'ação', '하나', 'a←b', '😀'];
+        expect(workbook.model.definedNames.map(one => one.name)).to.deep.equal(news);
       });
 
       it('names that start as the place of a cell, like R2D2', async () => {

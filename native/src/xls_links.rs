@@ -32,7 +32,12 @@ pub struct Links {
     by_path: HashMap<String, usize>,
     /// if the values belong to a sheet that is known
     has_sheet: bool,
+    /// how many sheets have another name now
+    renamed: usize,
 }
+
+/// Excel repairs an .xlsx with a formula about a sheet of another workbook that has one of these in its name
+const NOT_IN_SHEET: [char; 3] = ['[', ']', '\\'];
 
 /// No sheet has a longer name, and Excel does not open an .xlsx with one
 fn short(name: String) -> String {
@@ -111,6 +116,15 @@ fn values(context: &Context, reader: &mut Reader, count: usize, budget: &mut Bud
 }
 
 impl Links {
+    /// The name that a sheet can have in a formula
+    fn right(&mut self, name: String) -> String {
+        if !name.contains(NOT_IN_SHEET) {
+            return short(name);
+        }
+        self.renamed += 1;
+        short(name.replace(NOT_IN_SHEET, "_"))
+    }
+
     fn push(&mut self, path: String, is_dde: bool, sheets: Vec<String>) -> usize {
         self.list.push(Link {
             path,
@@ -152,7 +166,7 @@ impl Links {
                         break;
                     };
                     budget.spend(name.len() * 4 + VALUE_SIZE)?;
-                    sheets.push(short(name));
+                    sheets.push(self.right(name));
                 }
                 budget.spend(path.len() * 2 + 1000)?;
                 book.is_library(&path);
@@ -186,7 +200,7 @@ impl Links {
                 let mut sheet = None;
                 if let (Some(from), Some(to)) = (path.find('['), path.rfind(']')) {
                     if from < to {
-                        sheet = Some(short(path[to + 1..].to_string()));
+                        sheet = Some(self.right(path[to + 1..].to_string()));
                         path = format!("{}{}", &path[..from], &path[from + 1..to]);
                     }
                 }
@@ -332,9 +346,10 @@ impl Links {
         out.push(']');
     }
 
-    /// Those that could not be read
-    pub fn count_lost(books: &[Book], not_read: &mut NotRead) {
+    /// Those that could not be read, and the names that are not those of the file
+    pub fn count_lost(&self, books: &[Book], not_read: &mut NotRead) {
         let lost = books.iter().filter(|book| book.source == Source::External && book.link == 0).count();
         not_read.add("externalLinks", lost);
+        not_read.add("externalNames", self.renamed);
     }
 }

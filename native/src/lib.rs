@@ -22,6 +22,7 @@ mod xls_formula;
 mod xls_functions;
 mod xls_links;
 mod xls_macros;
+mod xls_names;
 mod xls_old_objects;
 mod xls_parts;
 mod xls_pivots;

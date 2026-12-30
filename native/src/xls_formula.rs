@@ -7,6 +7,7 @@
 //! The text of a formula. The file has it as tokens in postfix order. MS-XLS 2.5.198
 use crate::xls_cfb::{u16_at, u32_at};
 use crate::xls_functions::{command, FUNCTIONS};
+use crate::xls_names::{is_first_in_name, is_in_name};
 use crate::xls_text::{latin1, utf16, CodePage};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -355,10 +356,6 @@ fn cut(text: &str, max: usize) -> &str {
     &text[..end.map_or(text.len(), |(at, _)| at)]
 }
 
-fn is_in_name(c: char) -> bool {
-    if c.is_ascii() { c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?') } else { !c.is_whitespace() && !c.is_control() }
-}
-
 /// If Excel takes this name. One of a cell is not looked at here. It reads R2D2 and C3_x as a row and a column, and
 /// then something that is no name
 fn is_known_name(name: &str) -> bool {
@@ -367,7 +364,7 @@ fn is_known_name(name: &str) -> bool {
         let after = |letters: &str| upper.strip_prefix(letters).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
         matches!(&*upper, "R" | "C" | "RC") || after("R") || after("C") || after("RC")
     };
-    !is_row_or_column(name) && name.chars().all(is_in_name) && name.chars().next().is_some_and(|c| !c.is_ascii_digit() && !matches!(c, '.' | '?'))
+    !is_row_or_column(name) && name.chars().all(is_in_name) && name.chars().next().is_some_and(is_first_in_name)
 }
 
 /// Check if Excel quotes a sheet name in a formula.

@@ -63,6 +63,9 @@ mod xls_links;
 #[path = "../xls_macros.rs"]
 mod xls_macros;
 #[allow(dead_code)]
+#[path = "../xls_names.rs"]
+mod xls_names;
+#[allow(dead_code)]
 #[path = "../xls_old_objects.rs"]
 mod xls_old_objects;
 #[allow(dead_code)]

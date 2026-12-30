@@ -1238,7 +1238,7 @@ fn globals<'a>(
     g.context.rename(|i| own.get(i).is_some_and(|name| !name.is_built_in && name.flags & 4 == 0));
     g.context.find_names_of_sheets();
     g.context.rename_sheets();
-    Links::count_lost(&g.context.books, &mut g.not_read);
+    links.count_lost(&g.context.books, &mut g.not_read);
     let _ = write!(g.meta, ",\"connections\":[{connections}]");
     g.meta.push_str(",\"links\":");
     links.json(&mut g.meta);
