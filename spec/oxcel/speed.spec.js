@@ -1,4 +1,4 @@
-const {RULES, compare, isComparable, lastLook, shiftedLook} = require('../../bench/speed');
+const {RULES, cannotLose, compare, isComparable, lastLook, shiftedLook} = require('../../bench/speed');
 
 // one process: 10 laps where write takes this time in each
 const laps = (time, count = 10) => Array(count).fill(time);
@@ -259,6 +259,53 @@ describe('The speed check of a pull request', () => {
       // a collection more that is in the time of 6 of the 13
       const {forgiven, over} = look([...Array(6).fill(5), ...Array(7).fill(0)]);
       expect([forgiven, over]).to.deep.equal([false, 6]);
+    });
+  });
+
+  describe('ends the second time early', () => {
+    // [change of each pair] of a step, with numbers that do not change from run to run
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const isLoss = (changes, rule) => {
+      const only = change => ({load: [0], cpu: [1000 * (1 + change)], run: laps(100)});
+      const rows = compare({links: changes.map(change => ({base: only(0), head: only(change)}))}, rule);
+      return rows.find(({step}) => step === 'cpu').slower;
+    };
+    // what is measured: the pairs until no loss is possible
+    const until = (changes, rule) => {
+      const end = changes.findIndex((_, k) => cannotLose(changes.slice(0, k + 1), changes.length, rule));
+      return end < 0 ? changes : changes.slice(0, end + 1);
+    };
+
+    it('only when all the pairs would give the same answer', () => {
+      const seen = {loss: 0, none: 0, early: 0};
+      Object.values(RULES).forEach(([, rule]) =>
+        [rule.pairs, rule.ofSize].forEach(rounds => {
+          for (let i = 0; i < 500; i++) {
+            // from a clear win to a clear loss, and the most near the limit
+            const middle = rule.limit * (random() * 4 - 1);
+            const changes = Array.from({length: rounds}, () => middle + (random() - 0.5) * rule.limit * 6);
+            const some = until(changes, rule);
+            const loses = isLoss(changes, rule);
+            expect(isLoss(some, rule)).to.equal(loses);
+            if (loses) expect(some.length).to.equal(rounds);
+            seen[loses ? 'loss' : 'none']++;
+            if (some.length < rounds) seen.early++;
+          }
+        })
+      );
+      expect(Math.min(...Object.values(seen))).to.be.above(200);
+    });
+
+    it('and not before', () => {
+      const [, rule] = RULES.release;
+      // 30 of 40 have to lose, so 10 wins are not enough
+      expect(cannotLose(Array(10).fill(-0.05), 40, rule)).to.equal(false);
+      expect(cannotLose(Array(11).fill(-0.05), 40, rule)).to.equal(true);
+      // behind in all of them, but inside the limit of 1%
+      expect(cannotLose(Array(20).fill(0.009), 40, rule)).to.equal(false);
+      expect(cannotLose(Array(21).fill(0.009), 40, rule)).to.equal(true);
+      expect(cannotLose(Array(40).fill(0.011), 40, rule)).to.equal(false);
     });
   });
 

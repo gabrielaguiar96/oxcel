@@ -12,8 +12,13 @@ const [engines = 'js,rust,auto,legacy', runtimes = 'node,bun'] = process.argv.sl
 const SUITES = {
   unit: ['--require', './spec/config/setup-unit', 'spec/unit'],
   integration: ['spec/integration', 'spec/end-to-end'],
-  oxcel: ['spec/oxcel'],
 };
+// the longest one, in parts of about the same number of files
+const PARTS = 3;
+const files = fs.readdirSync(path.join(root, 'spec/oxcel')).filter(name => name.endsWith('.spec.js'));
+for (let part = 0; part < PARTS; part++) {
+  SUITES[`oxcel ${part + 1}/${PARTS}`] = files.filter((_, i) => i % PARTS === part).map(name => `spec/oxcel/${name}`);
+}
 
 const folder = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxcel-suite-'));
