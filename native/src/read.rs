@@ -114,12 +114,14 @@ pub struct Shares {
     pub data: Vec<u32>,
     pub names: Vec<String>,
     numbers: HashMap<String, u32>,
+    /// the last t and the last si: most formulas have the ones of the formula before
+    last: [u32; 2],
 }
 
 impl Shares {
     pub fn push(&mut self, formula: u32, [kind, si, reference]: Share) {
-        let kind = self.number(kind);
-        let si = self.number(si);
+        let kind = self.number(kind, 0);
+        let si = self.number(si, 1);
         // each one is another
         let reference = reference.map_or(0, |text| self.add(lossy(text)));
         self.data.extend([formula, kind, si, reference]);
@@ -130,10 +132,19 @@ impl Shares {
         self.names.len() as u32
     }
 
-    fn number(&mut self, text: Option<&[u8]>) -> u32 {
+    fn number(&mut self, text: Option<&[u8]>, which: usize) -> u32 {
         let Some(text) = text else {
             return 0;
         };
+        let last = self.last[which];
+        if last > 0 && self.names[last as usize - 1].as_bytes() == text {
+            return last;
+        }
+        self.last[which] = self.number_of(text);
+        self.last[which]
+    }
+
+    fn number_of(&mut self, text: &[u8]) -> u32 {
         let text = text_of(text);
         if let Some(number) = self.numbers.get(text.as_ref()) {
             return *number;
