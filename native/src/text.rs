@@ -10,16 +10,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Bun makes the bytes as fast as it copies the text, so there one walk is best
 static MAKES_BYTES_FAST: AtomicBool = AtomicBool::new(false);
-/// longer texts do not get a second copy, not even for a moment
+/// longer texts do not get a second copy, not even for a moment, and their room is not kept for the next one
 const LONG: usize = 1 << 20;
+
+/// how many bytes `to_utf8` makes at once
+const PART: usize = 1 << 14;
 
 pub fn makes_bytes_fast() {
     MAKES_BYTES_FAST.store(true, Ordering::Relaxed);
 }
 
 thread_local! {
-    /// the UTF-16 units of the last text
+    /// The UTF-16 units of the last text, and its bytes. The room stays for the next one: a text of a megabyte would get
+    /// new pages from the system each time, and these take longer than the text
     static UNITS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A text from JavaScript, in UTF-8. Half of a surrogate pair comes as U+FFFD
@@ -54,21 +59,21 @@ impl FromNapiValue for Text {
         if count == 0 {
             return Ok(Text(String::new()));
         }
-        if count > LONG || MAKES_BYTES_FAST.load(Ordering::Relaxed) {
-            // room for the longest that it can be, and what is not used goes back at once
-            let mut bytes: Vec<u8> = Vec::with_capacity(count * 3 + 1);
-            let mut size = 0;
-            check_status!(sys::napi_get_value_string_utf8(
-                env,
-                value,
-                bytes.as_mut_ptr().cast(),
-                count * 3 + 1,
-                &mut size
-            ))?;
-            bytes.set_len(size);
-            bytes.shrink_to_fit();
-            // SAFETY: the engine of JavaScript makes only good UTF-8
-            return Ok(Text(String::from_utf8_unchecked(bytes)));
+        if count > LONG {
+            return String::from_napi_value(env, value).map(Text);
+        }
+        if MAKES_BYTES_FAST.load(Ordering::Relaxed) {
+            return BYTES.with_borrow_mut(|bytes| {
+                // room for the longest that it can be
+                bytes.clear();
+                bytes.reserve(count * 3 + 1);
+                let mut size = 0;
+                let room = count * 3 + 1;
+                check_status!(sys::napi_get_value_string_utf8(env, value, bytes.as_mut_ptr().cast(), room, &mut size))?;
+                bytes.set_len(size);
+                // SAFETY: the engine of JavaScript makes only good UTF-8
+                Ok(Text(std::str::from_utf8_unchecked(bytes).to_owned()))
+            });
         }
         UNITS.with_borrow_mut(|units| {
             units.clear();
@@ -76,18 +81,18 @@ impl FromNapiValue for Text {
             let mut size = 0;
             check_status!(sys::napi_get_value_string_utf16(env, value, units.as_mut_ptr(), count + 1, &mut size))?;
             units.set_len(size);
-            Ok(Text(to_utf8(units)))
+            Ok(Text(BYTES.with_borrow_mut(|some| to_utf8(units, some))))
         })
     }
 }
 
-/// The same as `String::from_utf16_lossy`, that takes many times as long
-fn to_utf8(units: &[u16]) -> String {
+/// The same as `String::from_utf16_lossy`, that takes many times as long. `some` is room for a part of it
+fn to_utf8(units: &[u16], some: &mut Vec<u8>) -> String {
     let mut text = String::with_capacity(units.len() + units.len() / 16);
-    let mut some = [0; 1 << 14];
+    some.resize(PART, 0);
     let mut at = 0;
     while at < units.len() {
-        let (read, written) = convert_utf16_to_utf8_partial(&units[at..], &mut some);
+        let (read, written) = convert_utf16_to_utf8_partial(&units[at..], some);
         // SAFETY: what it writes is good UTF-8, and it stops only between two characters
         text.push_str(unsafe { std::str::from_utf8_unchecked(&some[..written]) });
         at += read;
@@ -97,7 +102,9 @@ fn to_utf8(units: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::to_utf8;
+    fn to_utf8(units: &[u16]) -> String {
+        super::to_utf8(units, &mut Vec::new())
+    }
 
     #[test]
     fn makes_the_same_bytes_as_the_slow_way() {
