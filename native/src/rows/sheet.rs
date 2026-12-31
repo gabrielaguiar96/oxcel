@@ -88,7 +88,7 @@ impl<'a> Maker<'a> {
     /// Without the styles of the file, a row that has one needs a warning
     fn check_rows(&self, sheet: &read::Sheet) -> Result<()> {
         let has_style = |tag: &str| attribute(tag.trim_end_matches('/').as_bytes(), "s").map(|style| style.is_some_and(|style| style != "0"));
-        for (_, tag) in sheet.attributes.iter().filter(|_| self.looks.is_none()) {
+        for tag in sheet.attributes.texts.iter().filter(|_| self.looks.is_none()) {
             if has_style(tag)? {
                 return refuse("no styles");
             }
@@ -157,6 +157,7 @@ impl<'a> Maker<'a> {
             ..Block::default()
         };
         block.texts.append(&sheet.strings)?;
+        let xml: Vec<&str> = sheet.xml.iter().collect();
         let mut i = 0;
         for (row, end) in sheet.rows.iter().zip(&sheet.ends) {
             if *row <= self.last_row || *row > MAX_ROW {
@@ -171,7 +172,7 @@ impl<'a> Maker<'a> {
                     return refuse("cells without order");
                 }
                 last = col;
-                let (kind, value) = self.cell(&sheet, i, &mut block.texts)?;
+                let (kind, value) = self.cell(&sheet, &xml, i, &mut block.texts)?;
                 if kind > EMPTY {
                     counter.cell(col)?;
                 }
@@ -187,7 +188,7 @@ impl<'a> Maker<'a> {
         Ok(block)
     }
 
-    fn cell(&mut self, sheet: &read::Sheet, i: usize, texts: &mut List) -> Result<(u8, f64)> {
+    fn cell(&mut self, sheet: &read::Sheet, xml: &[&str], i: usize, texts: &mut List) -> Result<(u8, f64)> {
         let (kind, value, style) = (sheet.types[i], sheet.values[i], sheet.styles[i]);
         let is_formula = kind & FORMULA != 0;
         Ok(match kind & !FORMULA {
@@ -206,7 +207,7 @@ impl<'a> Maker<'a> {
             kinds::ERROR => (ERROR, value),
             _ => {
                 let look = self.look(style)?;
-                let (value, share) = read_cell(&sheet.xml[value as usize], look, self.is_1904)?;
+                let (value, share) = read_cell(xml[value as usize], look, self.is_1904)?;
                 if let Some(share) = share {
                     self.share(&share.si, share.is_first, share.has_text)?;
                 }

@@ -674,17 +674,17 @@ pub fn codes(text: String) -> Result<String> {
 /// Some strings, in the order of the file
 fn add_strings(book: &mut Book, strings: &read::Strings) -> Result<()> {
     let first = book.strings.len();
-    if strings.xml.is_empty() {
+    if strings.xml.places.is_empty() {
         return book.strings.append(&strings.strings);
     }
     // those with more than a text have none of their own in the list, so the others come in pieces
     let all = &strings.strings;
     let bytes = all.text.as_bytes();
-    let mut others = strings.xml.iter().peekable();
+    let mut others = strings.xml.places.iter().zip(strings.xml.texts.iter()).peekable();
     let (mut at, mut last) = (0, 0);
     for (i, end) in all.ends.iter().enumerate() {
         let to = at + read::bytes_of(&bytes[at..], (end - last) as usize);
-        if let Some((_, xml)) = others.next_if(|(index, _)| *index as usize == i) {
+        if let Some((_, xml)) = others.next_if(|(index, _)| **index as usize == i) {
             match text_of_string(xml)? {
                 Some(text) => book.strings.push(&text)?,
                 None => {

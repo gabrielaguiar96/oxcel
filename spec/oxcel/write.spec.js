@@ -224,6 +224,28 @@ describe('writing', function() {
     }
   });
 
+  // what the rows have goes to the engine as one text
+  it('gives the same height, level and style to each of many rows', async () => {
+    const make = lib => {
+      const wb = new lib.Workbook();
+      ['a', 'b', 'c'].forEach((name, k) => {
+        const ws = wb.addWorksheet(name);
+        for (let i = 1; i <= (k ? 12 : 9000); i++) {
+          const row = ws.getRow(i);
+          row.getCell(1).value = i;
+          if (i % 3 === 0) row.height = 10 + (i % 50) / 4;
+          // not a height, but it is what ExcelJS writes
+          if (i % 1000 === 7) row.height = 'ação 😀';
+          if (i % 4 === 0) row.outlineLevel = i % 8;
+          if (i % 5 === 0) row.hidden = true;
+          if (i % 7 === 0) row.font = {bold: true};
+        }
+      });
+      return wb;
+    };
+    await compare(make(ExcelJS), make(Original));
+  });
+
   it('gives the same style to a date that has the style object of its row', async () => {
     const build = lib => {
       const wb = new lib.Workbook();

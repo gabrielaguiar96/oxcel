@@ -239,6 +239,10 @@ const box = (props, more = {}) => ({type: 1, anchor, props: [[896, wide('It')], 
       });
     });
 
+    it('have both numbers of a hexagon, or Excel repairs the file', () => {
+      expect(shapes.hexagon.xml).to.match(/<a:avLst><a:gd name="adj" fmla="val \d+"\/><a:gd name="vf" fmla="val 115470"\/><\/a:avLst>/);
+    });
+
     it('have the lines of the file if it has them, and not only a number', () => {
       expect(find(shapes.heart.xml, 'a:path')).to.match(/^<a:path w="21600" h="21600"/).and.to.include('<a:pt x="10800" y="21599"/>');
     });

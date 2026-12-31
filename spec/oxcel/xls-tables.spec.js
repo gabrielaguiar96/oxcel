@@ -422,12 +422,24 @@ const PRICES = {area: [1, 4, 1, 2], name: 'Prices', totals: 1, flags: FLAGS.filt
       const {xml, parts, warnings, saved} = await open([...CELLS, query(3), table(from)], {after});
       expect(warnings).to.deep.equal([]);
       expect(attributesOf(xml, 'table').tableType).to.equal('queryTable');
-      expect(xml).to.match(/<tableColumn id="7" name="Name"[^>]* queryTableFieldId="1"\/><tableColumn id="4" name="Price"[^>]* queryTableFieldId="2"\/>/);
+      expect(xml).to.match(
+        /<tableColumn id="7" name="Name"[^>]* queryTableFieldId="1" uniqueName="7"\/><tableColumn id="4" name="Price"[^>]* queryTableFieldId="2" uniqueName="4"\/>/
+      );
       expect(parts[QUERY]).to.include('<queryTableField id="1" name="a" tableColumnId="7"/><queryTableField id="2" name="b" tableColumnId="4"/>');
       expect(parts[PARTS[0]]).to.include('Target="../queryTables/queryTable1.xml"');
       expect(parts[PARTS[1]]).not.to.include('queryTable');
       const again = await partsOf(saved);
       [...PARTS, QUERY, 'xl/connections.xml', 'xl/tables/table1.xml'].forEach(name => expect(again[name], name).to.equal(parts[name]));
+    });
+
+    it('has its connection with the XML that a program put in the file', async () => {
+      const Workbook = X.stream({sheets: [{name: 'Sheet1', records: [...CELLS, query(3), table(from)]}], after});
+      const workbook = await load(X.container({Workbook, MsoDataStore: {one: {Item: Buffer.from('<a/>'), Properties: undefined}}}));
+      const parts = await partsOf(workbook);
+      const inBook = parts['xl/_rels/workbook.xml.rels'];
+      expect(inBook).to.include('Target="connections.xml"').and.to.include('Target="../customXml/item1.xml"');
+      expect(parts['xl/connections.xml']).to.include('<connection id="1"');
+      expect(parts['customXml/item1.xml']).to.equal('<a/>');
     });
 
     it('that is gone takes the query with it, and leaves the connection', async () => {
@@ -518,5 +530,30 @@ const PRICES = {area: [1, 4, 1, 2], name: 'Prices', totals: 1, flags: FLAGS.filt
       await isLost([table({...PRICES, area: [1, 4, 1, 3]})]);
       await isLost([table({...PRICES, area: [4, 1, 1, 2]})]);
     });
+  });
+
+  it('the style that new tables get', async () => {
+    const wide = text => Buffer.from(text, 'utf16le');
+    const dataOf = (table_, pivot) => Buffer.concat([
+      u16(0x88e, 0), Buffer.alloc(8), u32(144), u16(table_.length, pivot.length), wide(table_), wide(pivot),
+    ]);
+    const newStyles = (table_, pivot) => record(0x88e, dataOf(table_, pivot));
+    const styleOf = async (...globals) => {
+      const {parts, saved, warnings} = await open(CELLS, {globals});
+      expect(warnings).to.deep.equal([]);
+      const [found] = /<tableStyles[^>]*>/.exec(parts['xl/styles.xml']);
+      expect((await partsOf(saved))['xl/styles.xml']).to.include(found);
+      return /defaultTableStyle="(\w+)" defaultPivotStyle="(\w+)"/.exec(found).slice(1);
+    };
+    const USUAL = ['TableStyleMedium2', 'PivotStyleLight16'];
+    expect(await styleOf(newStyles('TableStyleMedium9', 'PivotStyleDark3'))).to.deep.equal(['TableStyleMedium9', 'PivotStyleDark3']);
+    expect(await styleOf(newStyles(...USUAL))).to.deep.equal(USUAL);
+    expect(await styleOf()).to.deep.equal(USUAL);
+    // one that a user made is not read, and Excel repairs a file with a name that it does not find
+    expect(await styleOf(newStyles('Mine', 'PivotStyleDark3'))).to.deep.equal(USUAL);
+    // a name that is cut
+    const whole = dataOf('TableStyleMedium9', 'PivotStyleDark3');
+    // eslint-disable-next-line no-await-in-loop
+    for (let size = 0; size < whole.length; size += 7) expect(await styleOf(record(0x88e, whole.subarray(0, size)))).to.deep.equal(USUAL);
   });
 });

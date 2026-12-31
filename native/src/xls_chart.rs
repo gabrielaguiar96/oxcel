@@ -35,6 +35,9 @@ pub struct Chart {
     pub external: usize,
     /// or that is not known
     unknown: usize,
+    /// how it is printed alone, if it is in a sheet: what `xls_views::page` says
+    pub page: String,
+    pub margins: [Option<f64>; 4],
 }
 
 impl Chart {
@@ -201,6 +204,12 @@ impl Chart {
         for _ in 0..self.depth {
             self.tree.push_str("]]");
         }
-        format!("\"unknown\":{},\"tree\":[{}],\"values\":[{}]", self.unknown, self.tree, self.values)
+        let mut json = format!("\"unknown\":{},\"tree\":[{}],\"values\":[{}]", self.unknown, self.tree, self.values);
+        if !self.page.is_empty() || self.margins.iter().any(Option::is_some) {
+            json.push_str(",\"page\":{\"margins\":[");
+            json.push_str(&self.margins.map(|size| size.map_or("null".into(), |size| size.to_string())).join(","));
+            let _ = write!(json, "]{}}}", self.page);
+        }
+        json
     }
 }

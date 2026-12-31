@@ -27,7 +27,7 @@ use crate::xls_queries::{self as queries, Queries};
 use crate::xls_records::{is_impossible, is_of_cells, is_strange, least, size_of, Known, Reader, Record, Records};
 use crate::xls_rules::Rules;
 use crate::xls_tables::Tables;
-use crate::xls_text::{hex, quote, CodePage};
+use crate::xls_text::{hex, quote, utf16, CodePage};
 use crate::xls_views;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
@@ -50,6 +50,7 @@ const MERGED_CELL_SIZE: usize = 200;
 const LINK_SIZE: usize = 200;
 const SHEET_SIZE: usize = 64 << 10;
 
+#[allow(dead_code)] // `dates` and `lost` are only for oxcel-rows
 pub struct Workbook {
     pub meta: String,
     pub strings: Texts,
@@ -84,6 +85,7 @@ pub struct Dates {
     pub of_styles: Vec<u16>,
 }
 
+#[allow(dead_code)] // what `meta` says too is only for oxcel-rows
 pub struct Sheet {
     /// as in `SheetName`
     pub kind: u8,
@@ -1175,6 +1177,20 @@ fn globals<'a>(
                 g.pivots.add(r, budget)?;
                 continue;
             }
+            0x088e => {
+                // the style that new tables and pivot tables get
+                let [table, pivot] = [16, 18].map(|at| usize::from(r.u16(at).unwrap_or(0)) * 2);
+                if let Some(names) = r.data.get(20..20 + table + pivot) {
+                    g.meta.push_str(",\"newStyles\":[");
+                    for (i, bytes) in <[&[u8]; 2]>::from(names.split_at(table)).into_iter().enumerate() {
+                        let mut name = String::new();
+                        utf16(bytes, &mut name);
+                        g.meta.push_str(if i > 0 { "," } else { "" });
+                        quote(&name, &mut g.meta);
+                    }
+                    g.meta.push(']');
+                }
+            }
             0x088f => g.not_read.add("tableStyles", 1),
             0x0876 => {
                 match queries::connection(&r, budget)? {
@@ -1222,7 +1238,7 @@ fn globals<'a>(
     g.context.rename(|i| own.get(i).is_some_and(|name| !name.is_built_in && name.flags & 4 == 0));
     g.context.find_names_of_sheets();
     g.context.rename_sheets();
-    Links::count_lost(&g.context.books, &mut g.not_read);
+    links.count_lost(&g.context.books, &mut g.not_read);
     let _ = write!(g.meta, ",\"connections\":[{connections}]");
     g.meta.push_str(",\"links\":");
     links.json(&mut g.meta);
@@ -1971,7 +1987,15 @@ fn sheet<'a>(
         }
         if depth > 0 {
             if depth == 1 && !chart.add(&g.context, &r, budget)? {
+                let before = chart.page.len();
+                if xls_views::page(&g.context, &r, None, &mut chart.page, &mut chart.margins, &mut not_read, budget)? {
+                    budget.spend(chart.page.len() - before)?;
+                }
                 let result = match r.kind {
+                    HEADER_PICTURE if r.data.len() > HEADER_START => {
+                        not_read.add("headerImages", 1);
+                        Ok(())
+                    }
                     0x00ec => inner.add(&r, budget),
                     0x005d => inner.object(&g.context, &r, &Stores::default(), &mut media, budget),
                     0x01b6 => inner.text(&g.context, &r, budget),
@@ -2255,6 +2279,8 @@ fn sheet<'a>(
             0x0014 | 0x0015 | 0x001a | 0x001b | 0x0026..=0x0029 | 0x0083 | 0x0084 | 0x00a1 | 0x089c => {
                 xls_views::page(&g.context, &r, None, &mut meta, &mut margins, &mut not_read, budget)?;
             }
+            // how big the chart is on its page
+            0x0033 if is_chart => list(&mut meta, "printSize", words(&r, 1)),
             // each record says again what it is, also if it only goes on
             HEADER_PICTURE => header.go_on(&[&r.whole(HEADER_START)], budget)?,
             0x002a => list(&mut meta, "headings", words(&r, 1)),

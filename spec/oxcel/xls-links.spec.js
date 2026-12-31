@@ -312,6 +312,14 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
       expect(again.warnings).to.deep.equal([]);
     });
 
+    it('writes an item once, for Excel repairs a file with two that are only different in their capitals', async () => {
+      const items = ['KRDMA.SON', 'krdma.SON', 'AYEN.SON'];
+      const globals = [...styles, book('MTX\x03DATA'), ...items.map(text => record(0x23, u16(2, 0, 0), X.text8(text))), refs([0, 0xfffe, 0xfffe])];
+      const {workbook, link} = await save(X.file(items.map((text, i) => X.formula(i, 0, nameOf(0, i + 1))), {globals}));
+      expect(formulasOf(workbook)).to.deep.equal({A1: '[1]!KRDMA.SON', A2: '[1]!krdma.SON', A3: '[1]!AYEN.SON'});
+      expect(all(link, /<ddeItem name="([^"]*)"/g).join()).to.equal('KRDMA.SON,AYEN.SON');
+    });
+
     it('reads a link to a document of another program (OLE), with its last values', async () => {
       const item = (text, flags, more = u8()) => record(0x23, u16(flags), u32(7), X.text8(text), more);
       const values = cat(u8(0), u16(0), u8(1), f64(5));
@@ -399,6 +407,16 @@ const nameOf = (ref, number) => cat(u8(0x59), u16(ref), u32(number));
         {target: 'file:///C:\\files\\a.xls', sheets: ['One', 'My sheet'], values: [['A1', undefined, '4'], ['B1', 'str', 'é'], ['A2', 'b', '1']]},
         {target: 'b.xls', sheets: ['Sheet1'], values: []},
       ]);
+    });
+
+    it('gives a workbook and a sheet a name that Excel takes in a formula, and says it', async () => {
+      const globals = [...styles, book('\x01a[1]\x03sales[1].xls', 'a]b[c\\d', 'e:f?'), refs([0, 0, 0], [0, 1, 1])];
+      const {workbook, texts, again} = await save(X.file([X.formula(0, 0, cellOf(0, 0, 0)), X.formula(1, 0, cellOf(1, 0, 0))], {globals}));
+      expect(linksOf(texts).map(({target, sheets}) => [target, sheets])).to.deep.equal([['a[1]/sales(1).xls', ['a_b_c_d', 'e:f?']]]);
+      const formulas = {A1: '[1]a_b_c_d!$A$1', A2: '\'[1]e:f?\'!$A$1'};
+      expect(formulasOf(workbook)).to.deep.equal(formulas);
+      expect(formulasOf(again)).to.deep.equal(formulas);
+      expect(warningsOf(workbook)).to.deep.equal([['externalNames', 2]]);
     });
 
     describe('that are damaged', () => {

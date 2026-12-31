@@ -20,13 +20,14 @@ const median = list => [...list].sort((a, b) => a - b)[list.length >> 1]; // esl
   for (let i = 0; i < 14; i++) await read();
   const left = [];
   global.gc();
-  for (let i = 0; i < 7; i++) {
+  // The full collection drops names and code that the program had, and the first readings after it make them again
+  for (let i = 0; i < 12; i++) {
     const before = used();
     await read();
     await new Promise(resolve => setTimeout(resolve, 5));
     global.gc({type: 'minor'});
     global.gc({type: 'minor'});
-    left.push(used() - before);
+    if (i >= 5) left.push(used() - before);
   }
   global.gc();
   const before = used();

@@ -408,6 +408,51 @@ const summaryOf = ({sheet, place, xml}) => {
       expect(chartsOf(again).map(summaryOf)).to.deep.equal(charts.map(summaryOf));
     });
 
+    it('the page of a chart in a sheet, for when it is printed alone', async () => {
+      const setup = (paper, flags) => record(0xa1, u16(paper, 100, 7, 1, 1, flags, 600, 600), f64(0.6), f64(0.2), u16(2));
+      const settingsOf = async (...page) => {
+        const {texts, workbook} = await read([X.drawing([C.shape([...page, ...C.chart({groups: [BAR]})])])]);
+        const again = await save(await load(await workbook.xlsx.writeBuffer()));
+        const [found] = all(parse(chartsOf(texts)[0].xml), 'printSettings');
+        expect(all(parse(chartsOf(again)[0].xml), 'printSettings')).to.deep.equal(found ? [found] : []);
+        return {found, warnings: warningsOf(workbook)};
+      };
+      const {found, warnings} = await settingsOf(
+        record(0x14, X.text16('&CTop & more')),
+        record(0x15, X.text16('&RPage &P')),
+        record(0x26, f64(1.25)),
+        record(0x28, f64(1.5)),
+        setup(9, 8 | 16 | 128),
+        record(0x33, u16(3))
+      );
+      expect(warnings).to.deep.equal([]);
+      expect(found.children.map(({name}) => name)).to.deep.equal(['headerFooter', 'pageMargins', 'pageSetup']);
+      expect(all(found, 'oddHeader')[0].text).to.equal('&CTop & more');
+      expect(all(found, 'oddFooter')[0].text).to.equal('&RPage &P');
+      // what the file does not say is as in Excel 2003
+      expect(all(found, 'pageMargins')[0].attributes).to.deep.equal({l: '1.25', r: '0.75', t: '1.5', b: '1', header: '0.6', footer: '0.2'});
+      expect(all(found, 'pageSetup')[0].attributes).to.deep.equal({
+        paperSize: '9', firstPageNumber: '7', orientation: 'landscape', blackAndWhite: '1', draft: '1', useFirstPageNumber: '1', copies: '2',
+      });
+      // without the data of a printer the paper means nothing
+      const plain = await settingsOf(setup(9, 4));
+      expect(all(plain.found, 'pageSetup')[0].attributes).to.deep.equal({orientation: 'portrait'});
+      expect((await settingsOf()).found).to.equal(undefined);
+      // a picture in the header
+      expect((await settingsOf(record(0x866, Buffer.alloc(30)))).warnings.map(([feature]) => feature)).to.deep.equal(['headerImages']);
+    });
+
+    it('how big a sheet that is only a chart is on the paper has a warning', async () => {
+      const warningsWith = async (...size) => {
+        const big = {name: 'Big', kind: 2, bof: 0x20, records: [...size, ...C.chart({groups: [BAR]})]};
+        return warningsOf(await load(X.container({Workbook: X.stream({globals, sheets: [{name: 'Cells', records: cells}, big]})})));
+      };
+      const size = code => record(0x33, u16(code));
+      expect(await warningsWith()).to.deep.equal([]);
+      for (const code of [0, 1]) expect(await warningsWith(size(code))).to.deep.equal([]); // eslint-disable-line no-await-in-loop
+      for (const code of [2, 3]) expect(await warningsWith(size(code))).to.deep.equal([['chartSizes', 'Big', 1]]); // eslint-disable-line no-await-in-loop
+    });
+
     it('a chart of Excel 5.0', async () => {
       const anchor = [1, 512, 2, 128, 5, 0, 12, 0];
       const object = record(0x5d, u32(1), u16(5, 7, 0x614, ...anchor, 0), Buffer.alloc(8));

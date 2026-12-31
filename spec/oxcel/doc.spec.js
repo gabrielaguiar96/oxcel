@@ -127,6 +127,44 @@ describe('compact rows', () => {
     expect(ws.getCell('C1').border).to.deep.equal({top: {style: 'thin'}});
   });
 
+  it('make the style of a row when somebody asks for it, and then keep that one', async () => {
+    const book = Library => {
+      const workbook = new Library.Workbook();
+      const ws = workbook.addWorksheet('a');
+      const seen = [];
+      for (let i = 0; i < 4; i++) ws.addRow([i, new Date(1e12)]);
+      const {style} = ws.getRow(1);
+      seen.push({...style}, ws.getRow(1).style === style);
+      style.font = {bold: true};
+      seen.push(ws.getRow(1).font, ws.getRow(1).getCell(1).font);
+      // new cells have it, and the ones that were there do not
+      ws.getRow(1).getCell(4).value = 'new';
+      seen.push(ws.getRow(1).getCell(4).style);
+      // a date that has the same object as a row without a style
+      ws.getRow(2).getCell(2).style = ws.getRow(2).style;
+      ws.getRow(3).style = {numFmt: '0.0'};
+      ws.duplicateRow(3, 1, true);
+      ws.getRow(6).values = ['after'];
+      ws.spliceRows(1, 0, ['first']);
+      ws.eachRow(row => seen.push({...row.style}, row.model.style));
+      return {workbook, seen};
+    };
+    const mine = book(ExcelJS);
+    const other = book(Original);
+    expect(mine.seen).to.deep.equal(other.seen);
+    const cellsOf = async ({workbook}) => {
+      const again = new Original.Workbook();
+      await again.xlsx.load(await workbook.xlsx.writeBuffer());
+      const all = [];
+      again.worksheets[0].eachRow(row => {
+        all.push(row.style);
+        row.eachCell(cell => all.push(cell.address, cell.value, cell.style));
+      });
+      return all;
+    };
+    expect(await cellsOf(mine)).to.deep.equal(await cellsOf(other));
+  });
+
   it('do not make cells for plain values', () => {
     const ws = new ExcelJS.Workbook().addWorksheet('a');
     const row = ws.addRow([1, 'a', true, new Date(), null]);

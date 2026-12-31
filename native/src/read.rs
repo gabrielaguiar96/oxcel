@@ -62,6 +62,18 @@ impl Texts {
         Ok(())
     }
 
+    /// all of them, before `cut`
+    #[allow(dead_code)] // only for oxcel-rows
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let (mut from, mut start) = (0, 0);
+        self.ends.iter().map(move |end| {
+            let to = from + bytes_of(&self.text.as_bytes()[from..], (end - start) as usize);
+            let text = &self.text[from..to];
+            (from, start) = (to, *end);
+            text
+        })
+    }
+
     fn append(&mut self, other: Texts) {
         self.text.push_str(&other.text);
         let at = self.at;
@@ -102,12 +114,14 @@ pub struct Shares {
     pub data: Vec<u32>,
     pub names: Vec<String>,
     numbers: HashMap<String, u32>,
+    /// the last t and the last si: most formulas have the ones of the formula before
+    last: [u32; 2],
 }
 
 impl Shares {
     pub fn push(&mut self, formula: u32, [kind, si, reference]: Share) {
-        let kind = self.number(kind);
-        let si = self.number(si);
+        let kind = self.number(kind, 0);
+        let si = self.number(si, 1);
         // each one is another
         let reference = reference.map_or(0, |text| self.add(lossy(text)));
         self.data.extend([formula, kind, si, reference]);
@@ -118,10 +132,19 @@ impl Shares {
         self.names.len() as u32
     }
 
-    fn number(&mut self, text: Option<&[u8]>) -> u32 {
+    fn number(&mut self, text: Option<&[u8]>, which: usize) -> u32 {
         let Some(text) = text else {
             return 0;
         };
+        let last = self.last[which];
+        if last > 0 && self.names[last as usize - 1].as_bytes() == text {
+            return last;
+        }
+        self.last[which] = self.number_of(text);
+        self.last[which]
+    }
+
+    fn number_of(&mut self, text: &[u8]) -> u32 {
         let text = text_of(text);
         if let Some(number) = self.numbers.get(text.as_ref()) {
             return *number;
@@ -142,11 +165,33 @@ impl Shares {
     }
 }
 
+/// Texts of some of the rows or strings, and the places of these in the list of all. An object for each of them would
+/// take longer than all the rest
+#[derive(Default)]
+pub struct Placed {
+    pub places: Vec<u32>,
+    pub texts: Texts,
+}
+
+impl Placed {
+    fn push(&mut self, place: usize, text: &[u8]) {
+        self.places.push(place as u32);
+        self.texts.push(&text_of(text));
+    }
+
+    /// `before` is how many rows or strings come before the first one of `other`
+    fn append(&mut self, other: Placed, before: u32) {
+        self.places.extend(other.places.iter().map(|place| place + before));
+        self.texts.append(other.texts);
+    }
+}
+
 #[derive(Default)]
 pub struct Sheet {
     pub rows: Vec<u32>,
     pub ends: Vec<u32>,
-    pub attributes: Vec<(u32, String)>,
+    /// the tags of the rows that have more than a number
+    pub attributes: Placed,
     pub cols: Vec<u32>,
     pub types: Vec<u8>,
     pub values: Vec<f64>,
@@ -154,7 +199,7 @@ pub struct Sheet {
     pub strings: Texts,
     pub formulas: Texts,
     pub shares: Shares,
-    pub xml: Vec<String>,
+    pub xml: Texts,
 }
 
 pub struct SheetFile {
@@ -168,7 +213,7 @@ pub struct Strings {
     pub head: String,
     pub tail: String,
     pub strings: Texts,
-    pub xml: Vec<(u32, String)>,
+    pub xml: Placed,
 }
 
 pub enum Content {
@@ -617,7 +662,7 @@ fn parse_rows(bytes: &[u8], limits: Limits, mut last: Option<u32>) -> Result<She
             last = number;
             cells_in_row = 0;
             if keep {
-                s.attributes.push((s.rows.len() as u32, lossy(tag)));
+                s.attributes.push(s.rows.len(), tag);
             }
             s.rows.push(row);
             i = close + 1;
@@ -878,8 +923,7 @@ fn parse_cell(
 
         if !known {
             kind = XML;
-            value = s.xml.len() as f64;
-            s.xml.push(lossy(&bytes[start..i]));
+            value = s.xml.push(&text_of(&bytes[start..i])) as f64;
         } else if has_formula {
             kind |= FORMULA;
             let text = formula.as_deref().unwrap_or("");
@@ -1049,7 +1093,7 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
         let rows = all.rows.len() as u32;
         let strings = all.strings.ends.len() as f64;
         let formulas = all.formulas.ends.len() as u32;
-        let xml = all.xml.len() as f64;
+        let xml = all.xml.ends.len() as f64;
         all.values.extend(
             part.values
                 .iter()
@@ -1062,15 +1106,14 @@ pub fn read_rows(body: &[u8], limits: Limits) -> Result<Sheet> {
         );
         all.rows.extend(part.rows);
         all.ends.extend(part.ends.iter().map(|end| end + cells));
-        all.attributes
-            .extend(part.attributes.into_iter().map(|(row, text)| (row + rows, text)));
+        all.attributes.append(part.attributes, rows);
         all.cols.extend(part.cols);
         all.types.extend(part.types);
         all.styles.extend(part.styles);
         all.strings.append(part.strings);
         all.formulas.append(part.formulas);
         all.shares.append(part.shares, formulas);
-        all.xml.extend(part.xml);
+        all.xml.append(part.xml);
     }
     Ok(all)
 }
@@ -1137,8 +1180,8 @@ fn parse_strings(bytes: &[u8]) -> Result<Strings> {
             return refuse("unusual shared strings");
         }
         if bytes[open - 1] == b'/' {
-            let index = out.strings.push("") as u32;
-            out.xml.push((index, lossy(&bytes[i..=open])));
+            let index = out.strings.push("");
+            out.xml.push(index, &bytes[i..=open]);
             i = open + 1;
             continue;
         }
@@ -1152,8 +1195,8 @@ fn parse_strings(bytes: &[u8]) -> Result<Strings> {
                 out.strings.push(&decode(text)?);
             }
             None => {
-                let index = out.strings.push("") as u32;
-                out.xml.push((index, lossy(&bytes[i..close + 5])));
+                let index = out.strings.push("");
+                out.xml.push(index, &bytes[i..close + 5]);
             }
         }
         i = close + 5;
@@ -1179,8 +1222,7 @@ pub fn read_strings(bytes: &[u8]) -> Result<Strings> {
         all.tail = part.tail;
         let count = all.strings.ends.len() as u32;
         all.strings.append(part.strings);
-        all.xml
-            .extend(part.xml.into_iter().map(|(index, text)| (index + count, text)));
+        all.xml.append(part.xml, count);
     }
     Ok(all)
 }
@@ -1263,14 +1305,15 @@ pub fn read(bytes: &[u8], limits: Limits) -> Result<Vec<File>> {
                 let mut file = read_sheet(&data, limits)?;
                 check_texts([&file.head, &file.tail].into_iter(), max)?;
                 if let Some(sheet) = &mut file.sheet {
-                    check_texts(sheet.xml.iter(), max)?;
+                    sheet.xml.cut(max)?;
                     sheet.strings.cut(max)?;
                     sheet.formulas.cut(max)?;
+                    sheet.attributes.texts.cut(max)?;
                 }
                 Content::Sheet(Box::new(file))
             } else if entry.name == "xl/sharedStrings.xml" {
                 let mut strings = read_strings(&without_prefix(&data, "si")?)?;
-                check_texts(strings.xml.iter().map(|(_, text)| text), max)?;
+                strings.xml.texts.cut(max)?;
                 strings.strings.cut(max)?;
                 Content::Strings(strings)
             } else {
