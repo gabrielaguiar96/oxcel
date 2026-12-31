@@ -7,9 +7,6 @@ permissions:
   contents: read
 
 env:
-  # of grunt-contrib-jasmine. browser.js has its own browsers
-  PUPPETEER_SKIP_DOWNLOAD: 'true'
-  PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: 'true'
   BENCH_PREFIX: taskset -c 1
 
 jobs:

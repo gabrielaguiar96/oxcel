@@ -1,6 +1,5 @@
 // The `zlib` of Node for the files in dist/: only the two streams that lib/utils/flate.js needs, for a browser that has
-// no CompressionStream and for the levels that it does not have. The one of browserify is much bigger
-/* eslint-disable node/no-extraneous-require,import/no-extraneous-dependencies,import/no-unresolved */
+// no CompressionStream and for the levels that it does not have. The package browserify-zlib is much bigger
 const deflate = require('pako/lib/zlib/deflate');
 const inflate = require('pako/lib/zlib/inflate');
 const messages = require('pako/lib/zlib/messages');

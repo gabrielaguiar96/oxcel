@@ -1,8 +1,7 @@
-// The `process` of Node for the files in dist/. browserify brings one whose `nextTick` is a setTimeout, and a browser
-// waits 4 ms before each of these if they follow each other. The streams use many for each piece of a file.
+// The `process` of Node for the files in dist/. The package with this name has one whose `nextTick` is a setTimeout,
+// and a browser waits 4 ms before each of these if they follow each other. The streams use many for each piece of a file.
 // This one does not wait, and the page can still scroll and take clicks between two of them
-// of browserify, like the builtins of the gruntfile
-const process = require('process/browser'); // eslint-disable-line node/no-extraneous-require,import/no-extraneous-dependencies
+const process = require('process/browser');
 
 let queue = [];
 
@@ -16,7 +15,7 @@ const run = () => {
     // after an error, the others still come
     if (i < now.length) {
       queue = [...now.slice(i), ...queue];
-      wake(); // eslint-disable-line no-use-before-define
+      wake();
     }
   }
 };

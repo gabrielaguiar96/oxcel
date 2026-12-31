@@ -115,7 +115,7 @@ describe('data validations', () => {
       const {workbook, sheet} = book();
       sheet.dataValidations.add('A1:B', list('"a"'));
       let message;
-      await workbook.xlsx.writeBuffer().catch(error => (message = error.message));
+      await workbook.xlsx.writeBuffer().catch(error => ({message} = error));
       expect(message).to.equal('Invalid range in data validations: A1:B');
     });
   });

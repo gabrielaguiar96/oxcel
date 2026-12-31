@@ -75,7 +75,7 @@ async function send(port, body, tries = 50) {
   fs.writeFileSync(path.join(folder, 'config.capnp'), CONFIG(port, '2026-01-01'));
   fs.copyFileSync(path.join(__dirname, '../dist/exceljs.min.js'), path.join(folder, 'oxcel.js'));
   // the package gives the path of the program
-  // eslint-disable-next-line import/no-unresolved, node/no-missing-require
+  // eslint-disable-next-line import/no-unresolved, node/no-missing-require, node/no-extraneous-require
   const program = require('workerd').default;
   const child = spawn(program, ['serve', path.join(folder, 'config.capnp')], {stdio: 'inherit'});
   try {
